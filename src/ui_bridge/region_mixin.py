@@ -78,6 +78,9 @@ class RegionPaintMixin:
         return self.region_set_image(paths[0])
 
     def region_set_image(self, path_str: str) -> dict[str, Any]:
+        with self._region_lock:
+            if self.region_running:
+                return {"ok": False, "error": "Region Paint is currently running."}
         path = Path(path_str)
         if not path.is_file():
             return {"ok": False, "error": "Image file not found."}
@@ -85,10 +88,13 @@ class RegionPaintMixin:
         if encoded is None:
             return {"ok": False, "error": "Could not decode image."}
         data_url, orig_w, orig_h = encoded
-        self.region_image_path = path
-        self.region_output_dir = None
-        self.region_last_preview = None
-        self.region_last_heatmap = None
+        with self._region_lock:
+            if self.region_running:
+                return {"ok": False, "error": "Region Paint is currently running."}
+            self.region_image_path = path
+            self.region_output_dir = None
+            self.region_last_preview = None
+            self.region_last_heatmap = None
         self._log_line(f"Region Paint: loaded image {path.name} ({orig_w}×{orig_h}).")
         return {
             "ok": True,
@@ -497,7 +503,7 @@ class RegionPaintMixin:
                 "preview_path": self.region_last_preview,
                 "heatmap_path": self.region_last_heatmap,
                 "is_first_pass": False,
-                "added_layers": region_layers,
+                "added_layers": int(result.get("added_layers") if result.get("added_layers") is not None else region_layers),
             }
         except Exception as exc:
             self._log_line(f"Region Paint pass error: {exc}")
@@ -509,10 +515,14 @@ class RegionPaintMixin:
             self._emit_region_completion(ok_flag, **completion)
 
     def region_restore_checkpoint(self, index: int) -> dict[str, Any]:
-        if not self.region_output_dir or not self.region_output_dir.exists():
-            return {"ok": False, "error": tr(self.lang, "region_no_first_pass")}
+        with self._region_lock:
+            if self.region_running:
+                return {"ok": False, "error": "Region Paint is currently running."}
+            if not self.region_output_dir or not self.region_output_dir.exists():
+                return {"ok": False, "error": tr(self.lang, "region_no_first_pass")}
+            output_dir = self.region_output_dir
         try:
-            result = region_restore_checkpoint(self.region_output_dir, int(index))
+            result = region_restore_checkpoint(output_dir, int(index))
         except Exception as exc:
             self._log_line(f"Region Paint: restore failed — {exc}")
             return {"ok": False, "error": str(exc)}

@@ -166,3 +166,48 @@ def test_render_shapes_to_array_resizes_mismatched_target(tmp_path):
     assert out.shape == (100, 100, 3)
     # BGR pixel at center should reflect overlaid red shape (220, 40, 10 RGB -> 10, 40, 220 BGR)
     assert int(out[50, 50, 2]) > 200
+
+
+def test_finalize_first_pass_ignores_state_and_backup_json(tmp_path):
+    import json
+    import os
+    from region_painter.state_manager import StateManager
+    from region_painter.workflow import finalize_first_pass
+
+    target_png = tmp_path / "target.png"
+    Image.new("RGB", (100, 100), (10, 20, 30)).save(target_png)
+
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    real_json = output_dir / "target.json"
+    real_json.write_text(
+        json.dumps(
+            {
+                "shapes": [
+                    {"type": 1, "data": [0, 0, 100, 100], "color": [10, 20, 30, 255]},
+                    {"type": 1, "data": [50, 50, 20, 20], "color": [200, 40, 40, 255]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.utime(real_json, (1000, 1000))
+
+    for stale_name in ("state.json", "_base_backup.json", "pruned_target.json"):
+        stale = output_dir / stale_name
+        stale.write_text('{"corrupt_meta": true}', encoding="utf-8")
+        os.utime(stale, (2000, 2000))
+
+    state = StateManager(tmp_path)
+    prep = {
+        "output_dir": output_dir,
+        "base_json": output_dir / "base.json",
+        "target_png": target_png,
+        "preview_png": output_dir / "preview.png",
+        "max_preview_size": 100,
+        "state": state,
+    }
+    res = finalize_first_pass(prep)
+    assert res["ok"] is True
+    assert res["layers"] == 1
+    assert (output_dir / "base.json").is_file()

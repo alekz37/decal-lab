@@ -94,8 +94,6 @@ class DrawMixin:
         }
         if add_to_generate:
             added_res = self.add_image_paths([str(out_path)])
-            if str(out_path) not in added_res.get("added", []):
-                added_res["added"] = [str(out_path)]
             self._emit("images_updated", added_res)
             result.update(added_res)
         return result

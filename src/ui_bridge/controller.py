@@ -201,6 +201,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self.generation_thread: threading.Thread | None = None
         self.current_generator_procs: set[subprocess.Popen] = set()
         self.outputs_lock = threading.Lock()
+        self._game_io_lock = threading.Lock()
+        self._game_io_running = False
 
         self.eta_samples: deque[tuple[int, float]] = deque(maxlen=app_mod.ETA_MAX_PROGRESS_SAMPLES)
         self.eta_display_time: float | None = None
@@ -710,16 +712,25 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         out_path = Path(res["output_path"])
         src_path = Path(path_str)
         if replace_in_queue and src_path in self.images:
-            self.images = [out_path if p == src_path else p for p in self.images]
-            payload = {
-                "images": [{"path": str(p), "name": p.name} for p in self.images],
-                "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
-                "added": [str(out_path)],
-            }
+            remaining = [p for p in self.images if p != src_path]
+            if is_duplicate_image_name(out_path, remaining):
+                warning = tr(self.lang, "duplicate_image_rejected").format(names=out_path.name)
+                self._log_line(warning)
+                payload = {
+                    "images": [{"path": str(p), "name": p.name} for p in self.images],
+                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                    "added": [],
+                    "warning": warning,
+                }
+            else:
+                self.images = [out_path if p == src_path else p for p in self.images]
+                payload = {
+                    "images": [{"path": str(p), "name": p.name} for p in self.images],
+                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                    "added": [str(out_path)],
+                }
         else:
             payload = self.add_image_paths([str(out_path)])
-            if str(out_path) not in payload.get("added", []):
-                payload["added"] = [str(out_path)]
         self._emit("images_updated", payload)
         self._log_line(f"Cropped image: {out_path.name} ({res['width']}×{res['height']})")
         return {**res, **payload}
@@ -915,14 +926,19 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             if not png_bytes:
                 return {"ok": False, "error": tr(self.lang, "preview_unavailable")}
             w, h = 0, 0
-            loaded = app_mod.load_pillow()
-            if loaded:
-                Image, _ImageDraw = loaded
-                try:
-                    with Image.open(io.BytesIO(png_bytes)) as img:
-                        w, h = img.size
-                except Exception:
-                    pass
+            if raw_payload is not None and app_mod.is_typecode_payload(raw_payload):
+                bounds = app_mod.typecode_canvas_bounds(raw_payload)
+                if bounds is not None:
+                    w, h = bounds[2], bounds[3]
+            if w <= 0 or h <= 0:
+                loaded = app_mod.load_pillow()
+                if loaded:
+                    Image, _ImageDraw = loaded
+                    try:
+                        with Image.open(io.BytesIO(png_bytes)) as img:
+                            w, h = img.size
+                    except Exception:
+                        pass
             layer_count = 0
             if isinstance(raw_payload, dict) and isinstance(raw_payload.get("shapes"), list):
                 layer_count = len(raw_payload["shapes"])
@@ -1761,6 +1777,25 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         finally:
             self._unregister_process(proc)
 
+    def _acquire_game_io(self) -> bool:
+        lock = getattr(self, "_game_io_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._game_io_lock = lock
+        with lock:
+            if getattr(self, "_game_io_running", False):
+                return False
+            self._game_io_running = True
+            return True
+
+    def _release_game_io(self) -> None:
+        lock = getattr(self, "_game_io_lock", None)
+        if lock is None:
+            self._game_io_running = False
+            return
+        with lock:
+            self._game_io_running = False
+
     def start_auto_locate(self, payload: dict[str, Any]) -> dict[str, Any]:
         game = str(payload.get("game") or self.selected_game or "fh6")
         pid_text = str(payload.get("pid_text") or self.selected_pid_label)
@@ -1771,20 +1806,27 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         if not pid or not layer_count:
             self._log_line("PID and template layer count are required.")
             return {"ok": False, "error": "PID and template layer count are required."}
+        if not self._acquire_game_io():
+            msg = "Another game memory operation is already running."
+            self._log_line(msg)
+            return {"ok": False, "error": msg}
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
 
         def _worker():
-            ok = self._auto_locate_worker(game, pid, layer_count)
-            session = _app_helpers().load_session_location() if ok else None
-            self._emit(
-                "auto_locate_done",
-                {
-                    "ok": ok,
-                    "count_address": f"0x{int(session['count_address']):x}" if session and "count_address" in session else "",
-                    "table_address": f"0x{int(session['table_address']):x}" if session and "table_address" in session else "",
-                },
-            )
-            self._emit("status", {"state": "done" if ok else "failed", "label": tr(self.lang, "done" if ok else "failed")})
+            try:
+                ok = self._auto_locate_worker(game, pid, layer_count)
+                session = _app_helpers().load_session_location() if ok else None
+                self._emit(
+                    "auto_locate_done",
+                    {
+                        "ok": ok,
+                        "count_address": f"0x{int(session['count_address']):x}" if session and "count_address" in session else "",
+                        "table_address": f"0x{int(session['table_address']):x}" if session and "table_address" in session else "",
+                    },
+                )
+                self._emit("status", {"state": "done" if ok else "failed", "label": tr(self.lang, "done" if ok else "failed")})
+            finally:
+                self._release_game_io()
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}
@@ -1844,11 +1886,21 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         pid = self._ensure_live_game_pid(game, pid_text)
         if not pid:
             return {"ok": False, "error": tr(self.lang, "no_game")}
+        if not self._acquire_game_io():
+            msg = "Another game memory operation is already running."
+            self._log_line(msg)
+            return {"ok": False, "error": msg}
 
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
+
+        def _run_import_guarded():
+            try:
+                self._import_worker(game, pid, layer_count, paths, self.count_address, self.table_address)
+            finally:
+                self._release_game_io()
+
         threading.Thread(
-            target=self._import_worker,
-            args=(game, pid, layer_count, paths, self.count_address, self.table_address),
+            target=_run_import_guarded,
             daemon=True,
         ).start()
         return {"ok": True}

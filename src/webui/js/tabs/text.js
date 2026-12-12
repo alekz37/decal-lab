@@ -316,7 +316,7 @@ export class TextTab {
     this.els.generateBtn.textContent =
       mode === "typed"
         ? this.app.tr("text_generate_typed")
-        : this.app.tr("text_generate_trace");
+        : this.app.tr("text_trace_image");
   }
 
   renderScripts() {

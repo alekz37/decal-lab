@@ -54,6 +54,33 @@ def _clamp_crop_rect(x: int | float, y: int | float, w: int | float, h: int | fl
     return cx, cy, cw, ch
 
 
+def _write_crop_with_fallback(
+    src: Path,
+    cw: int,
+    ch: int,
+    ext: str,
+    output_path: str | Path | None,
+    writer,
+) -> Path:
+    if output_path is not None:
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        writer(out)
+        return out
+    primary = _unique_crop_path(src, cw, ch, ext)
+    try:
+        primary.parent.mkdir(parents=True, exist_ok=True)
+        writer(primary)
+        return primary
+    except OSError:
+        from app_paths import DATA_ROOT
+
+        fallback = _unique_crop_path(src, cw, ch, ext, output_dir=DATA_ROOT / "runtime" / "crops")
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        writer(fallback)
+        return fallback
+
+
 def crop_image_file(
     source_path: str | Path,
     x: int | float,
@@ -76,9 +103,14 @@ def crop_image_file(
         cropped = img.crop((cx, cy, cx + cw, cy + ch))
         if cropped.mode not in ("RGB", "RGBA", "L", "LA"):
             cropped = cropped.convert("RGBA")
-        out = Path(output_path) if output_path is not None else _unique_crop_path(src, cw, ch, ".png")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        cropped.save(out, format="PNG")
+        out = _write_crop_with_fallback(
+            src,
+            cw,
+            ch,
+            ".png",
+            output_path,
+            lambda target: cropped.save(target, format="PNG"),
+        )
 
     return {
         "ok": True,
@@ -146,6 +178,52 @@ def _intersects_crop(aabb: tuple[float, float, float, float], crop_w: int, crop_
     return max_x >= 0.0 and min_x <= float(crop_w) and max_y >= 0.0 and min_y <= float(crop_h)
 
 
+def _build_live_fh6_boundary_masks(cw: int, ch: int) -> list[dict[str, Any]]:
+    from text.layer_masks import MASK_ROLE_BOUNDARY, boundary_mask_center_specs
+
+    masks: list[dict[str, Any]] = []
+    for cx_px, cy_px, bw_px, bh_px in boundary_mask_center_specs(cw, ch):
+        masks.append(
+            {
+                "type": 1048677,
+                "type_word": 0x0065,
+                "data": [
+                    float(cx_px),
+                    float(-cy_px),
+                    round(float(bw_px) / 127.0, 6),
+                    round(float(bh_px) / 127.0, 6),
+                    0.0,
+                    0.0,
+                    1,
+                ],
+                "color": [0, 0, 0, 255],
+                "mask": True,
+                "mask_role": MASK_ROLE_BOUNDARY,
+                "mask_enabled": True,
+                "score": 0,
+            }
+        )
+    return masks
+
+
+def _live_fh6_shape_preview_aabb(app_mod: Any, shape: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    items = app_mod._typecode_preview_shapes_from_payload({"shapes": [shape]})
+    if items:
+        pts = [pt for poly in items[0]["polygons"] for pt in poly]
+        if pts:
+            xs = [pt[0] for pt in pts]
+            ys = [pt[1] for pt in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+    data = list(shape.get("data") or [])
+    if len(data) < 4:
+        return None
+    x = float(data[0])
+    y = -float(data[1])
+    hw = max(0.5, abs(float(data[2])) * 63.5)
+    hh = max(0.5, abs(float(data[3])) * 63.5)
+    return (x - hw, y - hh, x + hw, y + hh)
+
+
 def _crop_typecode_payload(
     raw_payload: dict[str, Any],
     x: int | float,
@@ -153,7 +231,9 @@ def _crop_typecode_payload(
     w: int | float,
     h: int | float,
     mode: str,
-) -> tuple[dict[str, Any], int, int, int, int, int, int, int, int]:
+) -> tuple[dict[str, Any], int, int, int, int, int, int, int, int, int, int]:
+    import app as app_mod
+    from pixel_art_geometry import POSITION_SCALE, SIZE_SCALE, is_scaled_trace_payload
     from text.layer_masks import (
         MASK_ROLE_BOUNDARY,
         build_boundary_mask_shapes,
@@ -164,52 +244,84 @@ def _crop_typecode_payload(
     shapes = list(raw_payload.get("shapes") or [])
     drawables, existing_masks = partition_payload_shapes(shapes)
 
-    canvas = raw_payload.get("canvas") if isinstance(raw_payload.get("canvas"), dict) else {}
-    orig_w = int(raw_payload.get("width") or canvas.get("width") or 1024)
-    orig_h = int(raw_payload.get("height") or canvas.get("height") or 1024)
-    if orig_w <= 0 or orig_h <= 0:
-        orig_w = max(1, orig_w)
-        orig_h = max(1, orig_h)
+    bounds = app_mod.typecode_canvas_bounds(raw_payload)
+    if bounds is not None:
+        min_x, min_y, orig_w, orig_h, coord_kind = bounds
+    else:
+        canvas = raw_payload.get("canvas") if isinstance(raw_payload.get("canvas"), dict) else {}
+        orig_w = max(1, int(raw_payload.get("width") or canvas.get("width") or 1024))
+        orig_h = max(1, int(raw_payload.get("height") or canvas.get("height") or 1024))
+        min_x, min_y = 0.0, 0.0
+        coord_kind = "scaled_trace" if is_scaled_trace_payload(raw_payload) else "live_fh6"
 
     cx, cy, cw, ch = _clamp_crop_rect(x, y, w, h, orig_w, orig_h)
-    before_layers = len(drawables)
+    crop_ox = min_x + float(cx)
+    crop_oy = min_y + float(cy)
+    before_layers = sum(
+        1
+        for s in drawables
+        if not (len(s.get("color") or []) >= 4 and int((s.get("color") or [])[3]) <= 0)
+    )
+
+    def _process_shape(shape: dict[str, Any], check_mode: str) -> dict[str, Any] | None:
+        color = shape.get("color") or []
+        if len(color) >= 4 and int(color[3]) <= 0:
+            return None
+        data = list(shape.get("data") or [])
+        if len(data) < 4:
+            return None
+        new_data = list(data)
+        if coord_kind == "scaled_trace":
+            px = float(data[0]) / POSITION_SCALE
+            py = float(data[1]) / POSITION_SCALE
+            pw = abs(float(data[2])) / SIZE_SCALE
+            ph = abs(float(data[3])) / SIZE_SCALE
+            rot_deg = float(data[4]) if len(data) >= 5 else 0.0
+            skew = float(data[5]) if len(data) >= 6 else 0.0
+            rel_x = px - crop_ox
+            rel_y = py - crop_oy
+            aabb = _shape_aabb(0, [rel_x, rel_y, pw, ph, rot_deg, skew], is_typecode=True)
+            if not _intersects_crop(aabb, cw, ch, check_mode):
+                return None
+            new_data[0] = round(rel_x * POSITION_SCALE, 4)
+            new_data[1] = round(rel_y * POSITION_SCALE, 4)
+        else:
+            world_aabb = _live_fh6_shape_preview_aabb(app_mod, shape)
+            if world_aabb is None:
+                return None
+            rel_aabb = (
+                world_aabb[0] - crop_ox,
+                world_aabb[1] - crop_oy,
+                world_aabb[2] - crop_ox,
+                world_aabb[3] - crop_oy,
+            )
+            if not _intersects_crop(rel_aabb, cw, ch, check_mode):
+                return None
+            new_data[0] = round(float(data[0]) - crop_ox, 4)
+            new_data[1] = round(float(data[1]) + crop_oy, 4)
+        new_shape = dict(shape)
+        new_shape["data"] = new_data
+        return new_shape
 
     kept_drawables: list[dict[str, Any]] = []
     for shape in drawables:
-        color = shape.get("color") or []
-        if len(color) >= 4 and int(color[3]) <= 0:
-            continue
-        data = list(shape.get("data") or [])
-        if len(data) < 4:
-            continue
-        new_data = list(data)
-        new_data[0] = round(float(data[0]) - cx, 4)
-        new_data[1] = round(float(data[1]) - cy, 4)
-        aabb = _shape_aabb(int(shape.get("type", 0) or 0), new_data, is_typecode=True)
-        if not _intersects_crop(aabb, cw, ch, mode):
-            continue
-        new_shape = dict(shape)
-        new_shape["data"] = new_data
-        kept_drawables.append(new_shape)
+        kept = _process_shape(shape, mode)
+        if kept is not None:
+            kept_drawables.append(kept)
 
     kept_non_boundary_masks: list[dict[str, Any]] = []
     for m in existing_masks:
         if shape_mask_role(m) == MASK_ROLE_BOUNDARY:
             continue
-        data = list(m.get("data") or [])
-        if len(data) < 4:
-            continue
-        new_data = list(data)
-        new_data[0] = round(float(data[0]) - cx, 4)
-        new_data[1] = round(float(data[1]) - cy, 4)
-        aabb = _shape_aabb(int(m.get("type", 0) or 0), new_data, is_typecode=True)
-        if not _intersects_crop(aabb, cw, ch, "mask_edge"):
-            continue
-        nm = dict(m)
-        nm["data"] = new_data
-        kept_non_boundary_masks.append(nm)
+        kept_m = _process_shape(m, "mask_edge")
+        if kept_m is not None:
+            kept_non_boundary_masks.append(kept_m)
 
-    boundary_masks = build_boundary_mask_shapes(cw, ch)
+    boundary_masks = (
+        build_boundary_mask_shapes(cw, ch)
+        if coord_kind == "scaled_trace"
+        else _build_live_fh6_boundary_masks(cw, ch)
+    )
     out_payload = dict(raw_payload)
     out_payload["width"] = cw
     out_payload["height"] = ch
@@ -244,8 +356,8 @@ def crop_geometry_json_file(
 ) -> dict[str, Any]:
     """Crop a Forza geometry JSON (standard or typecode) non-destructively.
 
-    Returns exact layer counts (before, after drawable, +4 FH6 boundary masks,
-    total FH6 layers, and recommended FH6 template size).
+    Returns exact layer counts (before, after drawable, optional background,
+    +4 FH6 boundary masks, total FH6 layers, and recommended FH6 template size).
     """
     import app as app_mod
 
@@ -255,6 +367,7 @@ def crop_geometry_json_file(
 
     crop_mode = "inside_only" if str(mode).strip().lower() == "inside_only" else "mask_edge"
     raw_payload = json.loads(src.read_text(encoding="utf-8"))
+    bg_layers = 0
 
     if app_mod.is_typecode_payload(raw_payload):
         (
@@ -309,20 +422,28 @@ def crop_geometry_json_file(
                 }
             )
 
+        bg_color = [int(c) for c in bg.get("color", [0, 0, 0, 0])]
+        bg_layers = 1 if (len(bg_color) >= 4 and bg_color[3] > 0) else 0
         bg_cropped = {
             "type": int(ShapeType.RECTANGLE),
             "data": [0, 0, cw, ch],
-            "color": [int(c) for c in bg.get("color", [0, 0, 0, 0])],
+            "color": bg_color,
             "score": bg.get("score", 0),
         }
         out_payload = {"shapes": [bg_cropped] + kept_drawables}
         after_layers = len(kept_drawables)
         boundary_count = FH6_BOUNDARY_MASK_COUNT
-        total_fh6_layers = after_layers + boundary_count
+        total_fh6_layers = after_layers + bg_layers + boundary_count
 
-    out = Path(output_path) if output_path is not None else _unique_crop_path(src, cw, ch, ".json")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(out_payload, separators=(",", ":")), encoding="utf-8")
+    payload_text = json.dumps(out_payload, separators=(",", ":"))
+    out = _write_crop_with_fallback(
+        src,
+        cw,
+        ch,
+        ".json",
+        output_path,
+        lambda target: target.write_text(payload_text, encoding="utf-8"),
+    )
 
     recommended_template = recommend_fh6_template(total_fh6_layers)
     return {
@@ -340,6 +461,7 @@ def crop_geometry_json_file(
         "before_layers": before_layers,
         "after_layers": after_layers,
         "removed_layers": max(0, before_layers - after_layers),
+        "background_layers": bg_layers,
         "boundary_mask_layers": boundary_count,
         "total_fh6_layers": total_fh6_layers,
         "recommended_template": recommended_template,

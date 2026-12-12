@@ -360,8 +360,8 @@ inline float eval_vertex_spill(
     float cs,
     float skew
 ) {
-    float us[8];
-    float vs[8];
+    float us[12];
+    float vs[12];
     int npts = 0;
 
     if (stype == 16 || stype == 68) {
@@ -384,7 +384,11 @@ inline float eval_vertex_spill(
         us[5] =  1.0f; vs[5] =  0.0f;
         us[6] =  0.0f; vs[6] =  1.0f;
         us[7] = -1.0f; vs[7] =  0.0f;
-        npts = 8;
+        us[8] = -0.5f; vs[8] = -1.0f;
+        us[9] =  0.5f; vs[9] = -1.0f;
+        us[10] = -0.5f; vs[10] = 1.0f;
+        us[11] =  0.5f; vs[11] = 1.0f;
+        npts = 12;
     } else if (stype == 4) {
         us[0] =  0.0f; vs[0] = -1.0f;
         us[1] = -1.0f; vs[1] =  1.0f;
@@ -400,7 +404,11 @@ inline float eval_vertex_spill(
         us[3] = -1.0f; vs[3] =  0.0f;
         us[4] =  0.0f; vs[4] =  1.0f;
         us[5] =  0.0f; vs[5] =  0.0f;
-        npts = 6;
+        us[6] = -0.5f; vs[6] = -0.5f;
+        us[7] =  0.5f; vs[7] =  0.5f;
+        us[8] = -0.5f; vs[8] =  1.0f;
+        us[9] =  0.5f; vs[9] =  1.0f;
+        npts = 10;
     } else if (stype == 66) {
         us[0] = -1.0f; vs[0] = -1.0f;
         us[1] = -1.0f; vs[1] =  1.0f;
@@ -417,7 +425,9 @@ inline float eval_vertex_spill(
         us[3] =  0.41421356f; vs[3] =  0.41421356f;
         us[4] =  0.847759f;  vs[4] = -0.234633f;
         us[5] = -0.234633f;  vs[5] =  0.847759f;
-        npts = 6;
+        us[6] =  0.0f;       vs[6] = -1.0f;
+        us[7] = -1.0f;       vs[7] =  0.0f;
+        npts = 8;
     } else if (stype == 67) {
         us[0] =  1.0f;       vs[0] = -1.0f;
         us[1] = -1.0f;       vs[1] =  1.0f;
@@ -426,7 +436,9 @@ inline float eval_vertex_spill(
         us[4] = -0.234633f;  vs[4] =  0.847759f;
         us[5] =  0.3f;       vs[5] = -1.0f;
         us[6] = -1.0f;       vs[6] =  0.3f;
-        npts = 7;
+        us[7] =  0.96f;      vs[7] = -0.6f;
+        us[8] = -0.6f;      vs[8] =  0.96f;
+        npts = 9;
     } else if (stype == 32) {
         us[0] = -1.0f;       vs[0] = -1.0f;
         us[1] =  1.0f;       vs[1] = -1.0f;
@@ -434,13 +446,19 @@ inline float eval_vertex_spill(
         us[3] = -0.70710678f; vs[3] =  0.41421356f;
         us[4] =  0.70710678f; vs[4] =  0.41421356f;
         us[5] =  0.0f;       vs[5] = -1.0f;
-        npts = 6;
+        us[6] = -0.5f;       vs[6] = -1.0f;
+        us[7] =  0.5f;       vs[7] = -1.0f;
+        npts = 8;
     } else {
         us[0] = -1.0f; vs[0] = -1.0f;
         us[1] =  1.0f; vs[1] = -1.0f;
         us[2] =  1.0f; vs[2] =  1.0f;
         us[3] = -1.0f; vs[3] =  1.0f;
-        npts = 4;
+        us[4] =  0.0f; vs[4] = -1.0f;
+        us[5] =  0.0f; vs[5] =  1.0f;
+        us[6] = -0.5f; vs[6] = -1.0f;
+        us[7] =  0.5f; vs[7] = -1.0f;
+        npts = 8;
     }
 
     float v_spill = 0.0f;

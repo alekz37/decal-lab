@@ -1,6 +1,7 @@
 import { callApi } from "../bridge.js";
 
 const MAX_HISTORY = 40;
+const HISTORY_MEMORY_BUDGET_BYTES = 160 * 1024 * 1024;
 const QUICK_SWATCHES = [
   "#ffffff", "#000000", "#ff3b30", "#ff9500",
   "#ffcc00", "#30d158", "#0a84ff", "#af52de",
@@ -48,6 +49,18 @@ export class DrawTab {
     this.artCanvas.width = this.width;
     this.artCanvas.height = this.height;
     this.artCtx = this.artCanvas.getContext("2d", { willReadFrequently: true });
+
+    // Stroke compositing buffers prevent overlapping alpha blotches on continuous drags
+    this.strokeCanvas = document.createElement("canvas");
+    this.strokeCanvas.width = this.width;
+    this.strokeCanvas.height = this.height;
+    this.strokeCtx = this.strokeCanvas.getContext("2d");
+
+    this._preStrokeCanvas = document.createElement("canvas");
+    this._preStrokeCanvas.width = this.width;
+    this._preStrokeCanvas.height = this.height;
+    this._preStrokeCtx = this._preStrokeCanvas.getContext("2d");
+    this._useStrokeBuffer = false;
 
     this.els = {
       presetSeg: document.getElementById("draw-size-seg"),
@@ -298,6 +311,12 @@ export class DrawTab {
     this.artCtx.clearRect(0, 0, newW, newH);
     this.artCtx.drawImage(prev, 0, 0);
 
+    this.strokeCanvas.width = newW;
+    this.strokeCanvas.height = newH;
+    this._preStrokeCanvas.width = newW;
+    this._preStrokeCanvas.height = newH;
+    this._useStrokeBuffer = false;
+
     this.history = [];
     this.historyIndex = -1;
     this._pushHistory();
@@ -311,13 +330,22 @@ export class DrawTab {
     this.render();
   }
 
+  _maxHistory() {
+    const bytesPerSnap = Math.max(1, this.width * this.height * 4);
+    return Math.max(
+      4,
+      Math.min(MAX_HISTORY, Math.floor(HISTORY_MEMORY_BUDGET_BYTES / bytesPerSnap))
+    );
+  }
+
   _pushHistory() {
     const snap = this.artCtx.getImageData(0, 0, this.width, this.height);
     if (this.historyIndex < this.history.length - 1) {
       this.history = this.history.slice(0, this.historyIndex + 1);
     }
     this.history.push(snap);
-    if (this.history.length > MAX_HISTORY) {
+    const maxHistory = this._maxHistory();
+    while (this.history.length > maxHistory) {
       this.history.shift();
     }
     this.historyIndex = this.history.length - 1;
@@ -413,13 +441,32 @@ export class DrawTab {
     return pts;
   }
 
+  _compositeBufferedStroke() {
+    const art = this.artCtx;
+    art.save();
+    art.clearRect(0, 0, this.width, this.height);
+    art.globalCompositeOperation = "source-over";
+    art.globalAlpha = 1.0;
+    art.drawImage(this._preStrokeCanvas, 0, 0);
+    art.globalCompositeOperation =
+      this.tool === "eraser" ? "destination-out" : "source-over";
+    art.globalAlpha = this.opacity;
+    art.drawImage(this.strokeCanvas, 0, 0);
+    art.restore();
+  }
+
   _strokeSegment(p0, p1, p2) {
-    const ctx = this.artCtx;
+    const buffered = this._useStrokeBuffer;
+    const ctx = buffered ? this.strokeCtx : this.artCtx;
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.lineWidth = this.brushSize;
-    if (this.tool === "eraser") {
+    if (buffered) {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.strokeStyle =
+        this.tool === "eraser" ? "rgba(0,0,0,1)" : this._rgbaString(this.color, 1.0);
+    } else if (this.tool === "eraser") {
       ctx.globalCompositeOperation = "destination-out";
       ctx.strokeStyle = `rgba(0,0,0,${this.opacity})`;
     } else {
@@ -437,12 +484,18 @@ export class DrawTab {
       ctx.stroke();
     }
     ctx.restore();
+    if (buffered) this._compositeBufferedStroke();
   }
 
   _stampDot(pt) {
-    const ctx = this.artCtx;
+    const buffered = this._useStrokeBuffer;
+    const ctx = buffered ? this.strokeCtx : this.artCtx;
     ctx.save();
-    if (this.tool === "eraser") {
+    if (buffered) {
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle =
+        this.tool === "eraser" ? "rgba(0,0,0,1)" : this._rgbaString(this.color, 1.0);
+    } else if (this.tool === "eraser") {
       ctx.globalCompositeOperation = "destination-out";
       ctx.fillStyle = `rgba(0,0,0,${this.opacity})`;
     } else {
@@ -455,6 +508,7 @@ export class DrawTab {
       ctx.fill();
     }
     ctx.restore();
+    if (buffered) this._compositeBufferedStroke();
   }
 
   _rgbaString(hex, alpha) {
@@ -509,82 +563,104 @@ export class DrawTab {
     const y0 = Math.floor(startY);
     if (x0 < 0 || y0 < 0 || x0 >= this.width || y0 >= this.height) return;
 
+    const seenSeeds = new Set();
+    const seeds = [];
+    for (const [mx, my] of this._mirrorPoints(startX, startY)) {
+      const fx = Math.floor(mx);
+      const fy = Math.floor(my);
+      if (fx < 0 || fy < 0 || fx >= this.width || fy >= this.height) continue;
+      const key = `${fx},${fy}`;
+      if (!seenSeeds.has(key)) {
+        seenSeeds.add(key);
+        seeds.push([fx, fy]);
+      }
+    }
+    if (seeds.length === 0) return;
+
     const imgData = this.artCtx.getImageData(0, 0, this.width, this.height);
     const data = imgData.data;
-    const idx0 = (y0 * this.width + x0) * 4;
-    const sr = data[idx0];
-    const sg = data[idx0 + 1];
-    const sb = data[idx0 + 2];
-    const sa = data[idx0 + 3];
 
     const tr = parseInt(this.color.slice(1, 3), 16) || 0;
     const tg = parseInt(this.color.slice(3, 5), 16) || 0;
     const tb = parseInt(this.color.slice(5, 7), 16) || 0;
     const ta = Math.round(this.opacity * 255);
-    if (sr === tr && sg === tg && sb === tb && sa === ta) return;
 
     const tol = this.fillTolerance;
     const visited = new Uint8Array(this.width * this.height);
-    const stack = [x0, y0];
+    let changed = false;
 
-    const matches = (pIdx) => {
-      const i = pIdx * 4;
-      return (
-        Math.abs(data[i] - sr) <= tol &&
-        Math.abs(data[i + 1] - sg) <= tol &&
-        Math.abs(data[i + 2] - sb) <= tol &&
-        Math.abs(data[i + 3] - sa) <= tol
-      );
-    };
+    for (const [sx, sy] of seeds) {
+      const seedPix = sy * this.width + sx;
+      if (visited[seedPix]) continue;
+      const idx0 = seedPix * 4;
+      const sr = data[idx0];
+      const sg = data[idx0 + 1];
+      const sb = data[idx0 + 2];
+      const sa = data[idx0 + 3];
+      if (sr === tr && sg === tg && sb === tb && sa === ta) continue;
 
-    while (stack.length > 0) {
-      const y = stack.pop();
-      const x = stack.pop();
-      let lx = x;
-      while (lx >= 0 && !visited[y * this.width + lx] && matches(y * this.width + lx)) {
-        lx--;
-      }
-      lx++;
-      let rx = x;
-      while (rx < this.width && !visited[y * this.width + rx] && matches(y * this.width + rx)) {
-        rx++;
-      }
-      rx--;
+      changed = true;
+      const stack = [sx, sy];
+      const matches = (pIdx) => {
+        const i = pIdx * 4;
+        return (
+          Math.abs(data[i] - sr) <= tol &&
+          Math.abs(data[i + 1] - sg) <= tol &&
+          Math.abs(data[i + 2] - sb) <= tol &&
+          Math.abs(data[i + 3] - sa) <= tol
+        );
+      };
 
-      let spanAbove = false;
-      let spanBelow = false;
-      for (let cx = lx; cx <= rx; cx++) {
-        const p = y * this.width + cx;
-        visited[p] = 1;
-        const i = p * 4;
-        data[i] = tr;
-        data[i + 1] = tg;
-        data[i + 2] = tb;
-        data[i + 3] = ta;
-
-        if (y > 0) {
-          const up = (y - 1) * this.width + cx;
-          const upMatch = !visited[up] && matches(up);
-          if (!spanAbove && upMatch) {
-            stack.push(cx, y - 1);
-            spanAbove = true;
-          } else if (spanAbove && !upMatch) {
-            spanAbove = false;
-          }
+      while (stack.length > 0) {
+        const y = stack.pop();
+        const x = stack.pop();
+        let lx = x;
+        while (lx >= 0 && !visited[y * this.width + lx] && matches(y * this.width + lx)) {
+          lx--;
         }
-        if (y < this.height - 1) {
-          const dn = (y + 1) * this.width + cx;
-          const dnMatch = !visited[dn] && matches(dn);
-          if (!spanBelow && dnMatch) {
-            stack.push(cx, y + 1);
-            spanBelow = true;
-          } else if (spanBelow && !dnMatch) {
-            spanBelow = false;
+        lx++;
+        let rx = x;
+        while (rx < this.width && !visited[y * this.width + rx] && matches(y * this.width + rx)) {
+          rx++;
+        }
+        rx--;
+
+        let spanAbove = false;
+        let spanBelow = false;
+        for (let cx = lx; cx <= rx; cx++) {
+          const p = y * this.width + cx;
+          visited[p] = 1;
+          const i = p * 4;
+          data[i] = tr;
+          data[i + 1] = tg;
+          data[i + 2] = tb;
+          data[i + 3] = ta;
+
+          if (y > 0) {
+            const up = (y - 1) * this.width + cx;
+            const upMatch = !visited[up] && matches(up);
+            if (!spanAbove && upMatch) {
+              stack.push(cx, y - 1);
+              spanAbove = true;
+            } else if (spanAbove && !upMatch) {
+              spanAbove = false;
+            }
+          }
+          if (y < this.height - 1) {
+            const dn = (y + 1) * this.width + cx;
+            const dnMatch = !visited[dn] && matches(dn);
+            if (!spanBelow && dnMatch) {
+              stack.push(cx, y + 1);
+              spanBelow = true;
+            } else if (spanBelow && !dnMatch) {
+              spanBelow = false;
+            }
           }
         }
       }
     }
 
+    if (!changed) return;
     this.artCtx.putImageData(imgData, 0, 0);
     this._pushHistory();
     this.render();
@@ -650,9 +726,16 @@ export class DrawTab {
     this._midPt = pt;
 
     if (this.tool === "brush" || this.tool === "eraser") {
+      this._useStrokeBuffer = this.opacity < 1.0;
+      if (this._useStrokeBuffer) {
+        this._preStrokeCtx.clearRect(0, 0, this.width, this.height);
+        this._preStrokeCtx.drawImage(this.artCanvas, 0, 0);
+        this.strokeCtx.clearRect(0, 0, this.width, this.height);
+      }
       this._stampDot(pt);
       this.render();
     } else {
+      this._useStrokeBuffer = false;
       this._shapePreview = { p0: pt, p1: pt };
     }
 
@@ -706,6 +789,10 @@ export class DrawTab {
 
     if (this.tool === "brush" || this.tool === "eraser") {
       this._strokeSegment(this._midPt, this._lastPt, this._lastPt);
+      if (this._useStrokeBuffer) {
+        this._useStrokeBuffer = false;
+        this.strokeCtx.clearRect(0, 0, this.width, this.height);
+      }
     } else if (this._shapePreview) {
       this._drawShapeToCtx(this.artCtx, this.tool, this._shapePreview.p0, this._shapePreview.p1);
       this._shapePreview = null;
@@ -722,6 +809,12 @@ export class DrawTab {
 
   _onKeyDown(e) {
     if (this.app.activeTab !== "draw") return;
+    if (
+      (this.app.cropModal && this.app.cropModal.isOpen) ||
+      (this.app.ingamePreview && this.app.ingamePreview.isOpen)
+    ) {
+      return;
+    }
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 

@@ -398,7 +398,7 @@ __kernel void hill_climb_step(
                 s_cnt += w;
                 s_unpainted += w * max(0.0f, 1.0f - crgb.w);
             } else {
-                s_trans_cnt += (-tl.w) * m;
+                s_trans_cnt += (-tl.w) * (is_gradient_shape(stype) ? fmax(m, 0.45f) : m);
             }
         }
     }
@@ -522,8 +522,9 @@ __kernel void hill_climb_step(
         float v_spill = eval_vertex_spill(target_lab, img_w, img_h, l_shape_type, cx, cy, l_w, l_h, l_sn, l_cs, l_skew);
         float spill = smem[9][0] * spill_alpha * 420.0f;
         float v_pen = v_spill * 220.0f;
+        float sliver_pen = ((smem[9][0] > 0.0f || v_spill > 0.0f) && min(l_w, l_h) <= 1 && (is_gradient_shape(l_shape_type) || l_shape_type == 67 || fabs(l_skew) > 0.35f)) ? 600.0f : 0.0f;
         float uncov_pen = smem[10][0] * (1.0f - af) * 85.0f * area_scale;
-        float delta = (smem[0][0] + spill - smem[7][0]) * area_scale + v_pen + uncov_pen;
+        float delta = (smem[0][0] + spill - smem[7][0]) * area_scale + v_pen + uncov_pen + sliver_pen;
         GpuShape out_sh;
         out_sh.x = cx;
         out_sh.y = cy;

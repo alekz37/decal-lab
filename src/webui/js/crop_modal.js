@@ -352,10 +352,13 @@ export class CropModal {
       this.els.jsonEstimate.textContent = `${totalOrig} layers (total calculated on save)`;
       return;
     }
-    const withMasks = est + 4;
+    const hasBg = Array.isArray(this.data.background) && this.data.background.length >= 4 && this.data.background[3] > 0;
+    const bgLayers = hasBg ? 1 : 0;
+    const withMasks = est + bgLayers + 4;
     const tmpl = recommendTemplate(withMasks);
     const tmplText = tmpl ? `${tmpl} template` : ">3000 (over limit)";
-    this.els.jsonEstimate.textContent = `~${est} / ${totalOrig} drawable (+4 masks = ${withMasks} total • ${tmplText})`;
+    const bgNote = bgLayers ? " +1 bg" : "";
+    this.els.jsonEstimate.textContent = `~${est} / ${totalOrig} drawable (${bgNote} +4 masks = ${withMasks} total • ${tmplText})`;
   }
 
   _syncCanvasSize() {
@@ -493,12 +496,23 @@ export class CropModal {
       const sy = Math.max(0, Math.min(maxH, this._dragStart.wy));
       const ex = Math.max(0, Math.min(maxW, pt.wx));
       const ey = Math.max(0, Math.min(maxH, pt.wy));
-      const x = Math.min(sx, ex);
-      const y = Math.min(sy, ey);
-      const w = Math.max(4, Math.abs(ex - sx));
-      const h = this.aspectRatio > 0 ? Math.max(4, w / this.aspectRatio) : Math.max(4, Math.abs(ey - sy));
+      let w = Math.max(4, Math.abs(ex - sx));
+      let h = this.aspectRatio > 0 ? Math.max(4, w / this.aspectRatio) : Math.max(4, Math.abs(ey - sy));
+      let x = ex >= sx ? sx : sx - w;
+      let y = ey >= sy ? sy : sy - h;
+      if (x < 0) {
+        w += x;
+        x = 0;
+        if (this.aspectRatio > 0) h = Math.max(1, w / this.aspectRatio);
+      }
+      if (y < 0) {
+        h += y;
+        y = 0;
+        if (this.aspectRatio > 0) w = Math.max(1, h * this.aspectRatio);
+      }
       this.crop = { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
       this._clampCrop();
+      if (this.aspectRatio > 0) this._enforceAspectRatio();
     } else {
       let x1 = orig.x;
       let y1 = orig.y;
@@ -515,8 +529,26 @@ export class CropModal {
       if (this.aspectRatio > 0) {
         if (m === "n" || m === "s") {
           w = h * this.aspectRatio;
+          if (x1 + w > maxW) {
+            w = maxW - x1;
+            h = w / this.aspectRatio;
+          }
+          if (m === "n") y1 = y2 - h;
         } else {
           h = w / this.aspectRatio;
+          if (m.includes("n")) {
+            y1 = y2 - h;
+            if (y1 < 0) {
+              y1 = 0;
+              h = y2;
+              w = h * this.aspectRatio;
+              if (m.includes("w")) x1 = x2 - w;
+            }
+          } else if (y1 + h > maxH) {
+            h = maxH - y1;
+            w = h * this.aspectRatio;
+            if (m.includes("w")) x1 = x2 - w;
+          }
         }
       }
       this.crop = { x: Math.round(x1), y: Math.round(y1), w: Math.round(w), h: Math.round(h) };
@@ -610,9 +642,18 @@ export class CropModal {
     ctx.restore();
   }
 
+  _showCropError(message) {
+    const { els } = this;
+    els.resultTitle.textContent = "Crop failed";
+    els.resultDetails.textContent = message || "Unable to save cropped file.";
+    if (els.goImportBtn) els.goImportBtn.style.display = "none";
+    els.resultBanner.style.display = "flex";
+  }
+
   async applyCrop() {
     if (!this.sourcePath || !this.data) return;
     this.els.applyBtn.disabled = true;
+    this.els.resultBanner.style.display = "none";
     try {
       if (this.kind === "image") {
         const replace = Boolean(this.els.replaceQueueToggle && this.els.replaceQueueToggle.checked);
@@ -629,6 +670,8 @@ export class CropModal {
         if (res && res.ok) {
           if (this.onComplete) this.onComplete(res);
           this.close();
+        } else {
+          this._showCropError((res && res.error) || "Crop failed");
         }
         return;
       }
@@ -649,10 +692,13 @@ export class CropModal {
         this.lastJsonResult = res;
         this._showJsonCropResult(res);
         if (this.onComplete) this.onComplete(res);
+      } else {
+        this._showCropError((res && res.error) || "Crop failed");
       }
     } catch (err) {
       console.error("Crop error:", err);
       this.els.applyBtn.disabled = false;
+      this._showCropError(String(err));
     }
   }
 
@@ -662,10 +708,12 @@ export class CropModal {
     const tmplLabel = tmpl
       ? `${tmpl} layers`
       : `> 3000 layers (exceeds single FH6 vinyl group limit!)`;
+    const bgNote = res.background_layers ? ` + ${res.background_layers} bg` : "";
+    if (els.goImportBtn) els.goImportBtn.style.display = "inline-flex";
     els.resultTitle.textContent = `Cropped JSON saved: ${res.name} (${res.width}×${res.height})`;
     els.resultDetails.textContent =
       `Final drawable layers: ${res.after_layers} (was ${res.before_layers}, removed ${res.removed_layers})  •  ` +
-      `Total FH6 layers (+${res.boundary_mask_layers} boundary masks): ${res.total_fh6_layers}  •  ` +
+      `Total FH6 layers (${bgNote ? `${bgNote.trim()}, ` : ""}+${res.boundary_mask_layers} boundary masks): ${res.total_fh6_layers}  •  ` +
       `Recommended in-game template: ${tmplLabel}`;
     els.resultBanner.style.display = "flex";
   }

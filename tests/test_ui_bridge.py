@@ -384,6 +384,8 @@ class TestLiquidGlassController:
             assert missing_merged == [], f"Locale {locale} missing merged i18n keys: {missing_merged}"
             missing_new = sorted(k for k in new_keys if k not in i18n.TEXT[locale])
             assert missing_new == [], f"Locale {locale} missing new i18n keys: {missing_new}"
+            missing_parity = sorted(k for k in i18n.TEXT["en"] if k not in i18n.TEXT[locale])
+            assert missing_parity == [], f"Locale {locale} missing English i18n keys: {missing_parity}"
 
     def test_region_pass_worker_clears_running_before_emitting_region_done(self, isolated_prefs, monkeypatch, tmp_path):
         from PIL import Image
@@ -402,3 +404,33 @@ class TestLiquidGlassController:
         assert running_when_emitted is False
         assert payload["state"]["running"] is False
         assert payload["ok"] is False
+
+    def test_polygon_points_quarter_circle_and_arc_parity(self):
+        import app as app_mod
+        from geometry_json import ShapeType
+
+        for shape_type in (ShapeType.QUARTER_CIRCLE, ShapeType.QUARTER_ARC):
+            pts = app_mod._polygon_points_for_shape(int(shape_type), 100.0, 100.0, 40.0, 40.0, 0.0, 1.0)
+            assert pts
+            assert all(80.0 - 1e-6 <= px <= 120.0 + 1e-6 and 80.0 - 1e-6 <= py <= 120.0 + 1e-6 for px, py in pts)
+            assert max(py for _, py in pts) > 119.0
+
+    def test_game_io_concurrency_guard_blocks_concurrent_import(self, isolated_prefs, monkeypatch, tmp_path):
+        ctrl = LiquidGlassController()
+        sample_json = tmp_path / "design.json"
+        sample_json.write_text('{"shapes":[]}', encoding="utf-8")
+        ctrl.json_files = [sample_json]
+        monkeypatch.setattr(ctrl, "_ensure_live_game_pid", lambda game, pid_text: 1234)
+        assert ctrl._acquire_game_io() is True
+        try:
+            res = ctrl.start_import({"layer_count": "10"})
+            assert res["ok"] is False
+            assert "already running" in res["error"].lower()
+        finally:
+            ctrl._release_game_io()
+
+    def test_region_restore_checkpoint_rejected_while_region_running(self, isolated_prefs):
+        ctrl = LiquidGlassController()
+        ctrl.region_running = True
+        res = ctrl.region_restore_checkpoint(0)
+        assert res["ok"] is False

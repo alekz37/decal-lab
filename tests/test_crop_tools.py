@@ -97,7 +97,7 @@ def test_crop_geometry_json_culling_translation_and_counts(tmp_path: Path) -> No
     assert res_edge["after_layers"] == 2
     assert res_edge["removed_layers"] == 1
     assert res_edge["boundary_mask_layers"] == 4
-    assert res_edge["total_fh6_layers"] == 6
+    assert res_edge["total_fh6_layers"] == 7
     assert res_edge["recommended_template"] == 100
 
     cropped_data = json.loads(Path(res_edge["output_path"]).read_text(encoding="utf-8"))
@@ -108,19 +108,29 @@ def test_crop_geometry_json_culling_translation_and_counts(tmp_path: Path) -> No
     # inside_only drops the edge-crossing ellipse
     res_inside = crop_geometry_json_file(src, 100, 50, 150, 150, mode="inside_only")
     assert res_inside["after_layers"] == 1
-    assert res_inside["total_fh6_layers"] == 5
+    assert res_inside["total_fh6_layers"] == 6
     assert res_inside["recommended_template"] == 100
 
 
 def test_crop_typecode_json_regenerates_boundary_masks(tmp_path: Path) -> None:
+    from pixel_art_geometry import POSITION_SCALE, SIZE_SCALE
     from text.layer_masks import build_boundary_mask_shapes, partition_payload_shapes
 
     drawables = [
-        {"type": 65637, "data": [50, 50, 20, 20, 0, 0, 0], "color": [255, 255, 255, 255]},
-        {"type": 65637, "data": [250, 250, 20, 20, 0, 0, 0], "color": [255, 0, 0, 255]},
+        {
+            "type": 65637,
+            "data": [round(50 * POSITION_SCALE, 4), round(50 * POSITION_SCALE, 4), round(20 * SIZE_SCALE, 4), round(20 * SIZE_SCALE, 4), 0, 0, 0],
+            "color": [255, 255, 255, 255],
+        },
+        {
+            "type": 65637,
+            "data": [round(250 * POSITION_SCALE, 4), round(250 * POSITION_SCALE, 4), round(20 * SIZE_SCALE, 4), round(20 * SIZE_SCALE, 4), 0, 0, 0],
+            "color": [255, 0, 0, 255],
+        },
     ]
     payload = {
         "format": "fh6_text_typecode_v1",
+        "coordinate_model": "scaled_trace",
         "width": 400,
         "height": 400,
         "shapes": drawables + build_boundary_mask_shapes(400, 400),
@@ -139,7 +149,56 @@ def test_crop_typecode_json_regenerates_boundary_masks(tmp_path: Path) -> None:
     out_payload = json.loads(Path(res["output_path"]).read_text(encoding="utf-8"))
     out_drawables, out_masks = partition_payload_shapes(out_payload["shapes"])
     assert len(out_drawables) == 1
-    assert out_drawables[0]["data"][:2] == [50.0, 50.0]
+    assert out_drawables[0]["data"][:2] == [round(74.0 * POSITION_SCALE, 4), round(74.0 * POSITION_SCALE, 4)]
     assert len(out_masks) == 4
     assert out_payload["width"] == 120
     assert out_payload["height"] == 120
+
+
+def test_crop_live_fh6_typecode_export_uses_yup_and_live_scale(tmp_path: Path) -> None:
+    import app as app_mod
+    from text.layer_masks import MASK_ROLE_BOUNDARY, boundary_mask_center_specs, shape_mask_role
+
+    unit_scale = round(20.0 / 127.0, 6)
+    payload = {
+        "format": "fh6_typecode_json_export_v1",
+        "shapes": [
+            {
+                "type": 1048677,
+                "type_word": 0x0065,
+                "data": [50.0, -50.0, unit_scale, unit_scale, 0.0, 0.0, 0],
+                "color": [255, 255, 255, 255],
+            },
+            {
+                "type": 1048677,
+                "type_word": 0x0065,
+                "data": [250.0, -250.0, unit_scale, unit_scale, 0.0, 0.0, 0],
+                "color": [255, 0, 0, 255],
+            },
+        ],
+    }
+    bounds = app_mod.typecode_canvas_bounds(payload)
+    assert bounds is not None
+    min_x, min_y, _, _, _ = bounds
+    src = tmp_path / "live_export.json"
+    src.write_text(json.dumps(payload), encoding="utf-8")
+
+    res = crop_geometry_json_file(src, 200, 200, 120, 120, mode="mask_edge")
+    assert res["ok"] is True
+    assert res["before_layers"] == 2
+    assert res["after_layers"] == 1
+    assert res["boundary_mask_layers"] == 4
+
+    out_payload = json.loads(Path(res["output_path"]).read_text(encoding="utf-8"))
+    kept_drawables = [s for s in out_payload["shapes"] if shape_mask_role(s) != MASK_ROLE_BOUNDARY]
+    kept_masks = [s for s in out_payload["shapes"] if shape_mask_role(s) == MASK_ROLE_BOUNDARY]
+    assert len(kept_drawables) == 1
+    assert kept_drawables[0]["data"][:2] == [
+        round(250.0 - (min_x + 200.0), 4),
+        round(-250.0 + (min_y + 200.0), 4),
+    ]
+    assert len(kept_masks) == 4
+    assert all(m["type"] == 1048677 for m in kept_masks)
+    assert [m["data"][:2] for m in kept_masks] == [
+        [float(cx), float(-cy)] for cx, cy, _, _ in boundary_mask_center_specs(120, 120)
+    ]

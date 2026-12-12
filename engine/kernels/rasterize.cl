@@ -183,7 +183,7 @@ __kernel void compute_pixel_weights(
     int idx = py * img_w + px;
     if (target_alpha[idx] < 128) {
         float td = trans_dist[idx];
-        target_lab[idx].w = -(2.4f + 1.4f * td * td);
+        target_lab[idx].w = -(1.2f + 1.8f * td * td);
         saliency_out[idx] = 0.0f;
         return;
     }
@@ -215,6 +215,9 @@ __kernel void compute_pixel_weights(
         : 0.0f;
     // Keep saliency calibrated consistently with Phase 1 benchmark weights
     float saliency = clamp(0.65f * e_norm + 0.35f * c_norm, 0.0f, 1.0f);
+    if (c_norm < 0.15f) {
+        saliency = fmin(saliency, 0.35f);
+    }
     saliency_out[idx] = saliency;
     target_lab[idx].w = (perceptual_weight <= 0.0f)
         ? 1.0f
@@ -400,7 +403,7 @@ __kernel void rasterize_shapes_region(
             cr = inv_a * cr + eff_a * (float)sh.r;
             cg = inv_a * cg + eff_a * (float)sh.g;
             cb = inv_a * cb + eff_a * (float)sh.b;
-            ca = ca + eff_a * inv_a;
+            ca = ca + eff_a * (1.0f - ca);
         }
     }
 
@@ -430,7 +433,9 @@ __kernel void downsample_canvas_preview(
     int out_idx = oy * out_w + ox;
     if (out_w == img_w && out_h == img_h) {
         float4 c4 = canvas_rgb[out_idx];
-        uchar a = (has_transparency != 0) ? target_rgba[out_idx].w : (uchar)255;
+        uchar a = (has_transparency != 0)
+            ? (uchar)clamp(round(c4.w * 255.0f), 0.0f, 255.0f)
+            : (uchar)255;
         preview_out[out_idx] = (uchar4)(
             (uchar)clamp(round(c4.x), 0.0f, 255.0f),
             (uchar)clamp(round(c4.y), 0.0f, 255.0f),
@@ -454,7 +459,7 @@ __kernel void downsample_canvas_preview(
             int idx = py * img_w + px;
             float4 c4 = canvas_rgb[idx];
             if (has_transparency != 0) {
-                float w = (float)target_rgba[idx].w;
+                float w = clamp(c4.w, 0.0f, 1.0f) * 255.0f;
                 sr += c4.x * w;
                 sg += c4.y * w;
                 sb += c4.z * w;

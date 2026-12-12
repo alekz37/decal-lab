@@ -98,12 +98,24 @@ def finalize_first_pass(prep):
     preview_png = Path(prep["preview_png"])
     max_preview_size = prep.get("max_preview_size", 500)
     state = prep["state"]
-    json_files = sorted(output_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not json_files:
-        return {"ok": False, "error": "No JSON output found after generation."}
-    actual_json = json_files[0]
-    if actual_json != base_json:
-        shutil.copy2(actual_json, base_json)
+    if base_json.is_file():
+        actual_json = base_json
+    else:
+        json_files = sorted(
+            (
+                p
+                for p in output_dir.glob("*.json")
+                if p.name not in ("state.json", "_base_backup.json")
+                and not p.name.startswith("pruned_")
+            ),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if not json_files:
+            return {"ok": False, "error": "No JSON output found after generation."}
+        actual_json = json_files[0]
+        if actual_json != base_json:
+            shutil.copy2(actual_json, base_json)
     shapes = load_shapes_from_json(base_json)
     layers = max(0, len(shapes) - 1)
     try:
@@ -276,12 +288,20 @@ def finalize_region_pass(prep):
     _t = time.time()
     exe_output: list[dict] = []
     if region_target_stem:
-        for c in sorted(
-            output_dir.glob(f"{region_target_stem}*.json"),
-            key=lambda p: p.stat().st_mtime, reverse=True,
-        ):
-            if c == backup_json:
-                continue
+        exact_json = output_dir / f"{region_target_stem}.json"
+        candidates: list[Path] = []
+        if exact_json.is_file():
+            candidates.append(exact_json)
+        candidates.extend(
+            p
+            for p in sorted(
+                output_dir.glob(f"{region_target_stem}*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if p != backup_json and p != exact_json
+        )
+        for c in candidates:
             try:
                 exe_output = load_shapes_from_json(c)
                 break
@@ -374,7 +394,7 @@ def finalize_region_pass(prep):
     print(f"[finalize_region_pass] cleanup: {time.time() - _t:.3f}s")
 
     print(f"[finalize_region_pass] TOTAL: {time.time() - _t0:.3f}s")
-    return {"ok": True, "new_total": len(merged_drawables), "preview_png": str(preview_png),
+    return {"ok": True, "added_layers": new_layers, "new_total": len(merged_drawables), "preview_png": str(preview_png),
             "checkpoint_json": str(ckpt_json),
             "checkpoint_preview": str(ckpt_preview),
             "checkpoint_heatmap": str(ckpt_heatmap)}

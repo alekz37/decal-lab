@@ -456,8 +456,7 @@ def render_source_image(path, max_size=None):
         return None
 
 
-def _typecode_preview_shapes(path):
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+def _typecode_preview_shapes_from_payload(payload):
     if not is_typecode_payload(payload):
         return None
     from pixel_art_geometry import is_scaled_trace_payload, scaled_trace_preview_shapes
@@ -514,6 +513,34 @@ def _typecode_preview_shapes(path):
                 }
             )
     return out
+
+
+def _typecode_preview_shapes(path):
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    return _typecode_preview_shapes_from_payload(payload)
+
+
+def typecode_canvas_bounds(payload):
+    """Return preview-space bounds ``(min_x, min_y, width, height, coord_kind)`` for a typecode payload."""
+    from pixel_art_geometry import is_scaled_trace_payload
+
+    shapes = _typecode_preview_shapes_from_payload(payload)
+    if not shapes:
+        return None
+    non_boundary = [item for item in shapes if item.get("mask_role") != "boundary"]
+    source_items = non_boundary if non_boundary else shapes
+    all_points = [point for item in source_items for polygon in item["polygons"] for point in polygon]
+    if not all_points:
+        return None
+    margin = 64.0
+    min_x = min(point[0] for point in all_points) - margin
+    max_x = max(point[0] for point in all_points) + margin
+    min_y = min(point[1] for point in all_points) - margin
+    max_y = max(point[1] for point in all_points) + margin
+    image_w = max(1, int(math.ceil(max_x - min_x)))
+    image_h = max(1, int(math.ceil(max_y - min_y)))
+    coord_kind = "scaled_trace" if is_scaled_trace_payload(payload) else "live_fh6"
+    return min_x, min_y, image_w, image_h, coord_kind
 
 
 def typecode_preview_type_code(shape):
@@ -626,17 +653,12 @@ def render_typecode_json(path, max_size=None):
         return None
     Image, ImageDraw = loaded
     try:
-        shapes = _typecode_preview_shapes(path)
-        if not shapes:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        shapes = _typecode_preview_shapes_from_payload(payload)
+        bounds = typecode_canvas_bounds(payload)
+        if not shapes or not bounds:
             return None
-        margin = 64.0
-        all_points = [point for item in shapes for polygon in item["polygons"] for point in polygon]
-        min_x = min(point[0] for point in all_points) - margin
-        max_x = max(point[0] for point in all_points) + margin
-        min_y = min(point[1] for point in all_points) - margin
-        max_y = max(point[1] for point in all_points) + margin
-        image_w = max(1, int(math.ceil(max_x - min_x)))
-        image_h = max(1, int(math.ceil(max_y - min_y)))
+        min_x, min_y, image_w, image_h, _coord_kind = bounds
         scale = preview_scale(image_w, image_h, max_size)
         preview_w = max(1, int(round(image_w * scale)))
         preview_h = max(1, int(round(image_h * scale)))
@@ -957,7 +979,7 @@ def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew=0.0):
         local_uv = [(-1.0, -1.0)]
         steps = 24
         for i in range(steps + 1):
-            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            ang = (math.pi * 0.5 * i) / steps
             local_uv.append((-1.0 + 2.0 * math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
     elif shape_type == CONCAVE_CORNER:
         local_uv = [(-1.0, 1.0)]
@@ -970,10 +992,10 @@ def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew=0.0):
         steps = 24
         local_uv = []
         for i in range(steps + 1):
-            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            ang = (math.pi * 0.5 * i) / steps
             local_uv.append((-1.0 + 2.0 * math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
         for i in range(steps, -1, -1):
-            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            ang = (math.pi * 0.5 * i) / steps
             local_uv.append((-1.0 + r_in * math.cos(ang), -1.0 + r_in * math.sin(ang)))
     elif shape_type == RADIAL_GRADIENT:
         steps = 32

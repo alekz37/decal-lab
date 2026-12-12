@@ -807,8 +807,8 @@ fn run_single_job(
         }
 
         picked.retain(|s| s.a > 0 && s.delta.is_finite() && s.delta < 0.0);
-        if has_transparency && cur_layer >= 200 && stop_at >= 300 {
-            picked.retain(|s| s.delta <= -3.5);
+        if !is_resumed && has_transparency && cur_layer >= (stop_at * 75) / 100 && stop_at >= 200 {
+            picked.retain(|s| s.delta <= -1.0);
         }
         resolve_post_hc_overlaps(&mut picked);
         if picked.len() > limit_k {
@@ -821,12 +821,7 @@ fn run_single_job(
                 cdf_buf = bandit.build_cdf(effective_gradients && shape_mode_i32 != 10);
                 session.update_prim_cdf(&cdf_buf)?;
             }
-            let miss_limit = if has_transparency && cur_layer >= 200 && stop_at >= 300 {
-                6
-            } else {
-                12
-            };
-            if consecutive_misses >= miss_limit {
+            if consecutive_misses >= 12 {
                 break;
             }
             continue;

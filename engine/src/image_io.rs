@@ -86,6 +86,70 @@ pub fn decontaminate_alpha_rim(rgba: &mut [u8], width: u32, height: u32, passes:
     bleed_rgb_from_alpha_threshold(rgba, width, height, passes, 250);
 }
 
+pub fn clamp_opaque_rim_overshoot(rgba: &mut [u8], width: u32, height: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 3 || h < 3 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let total = w * h;
+    let orig = rgba[..total * 4].to_vec();
+    let mut is_rim = vec![false; total];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if orig[idx * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                continue;
+            }
+            'nbr: for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    if orig[(ny * w + nx) * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                        is_rim[idx] = true;
+                        break 'nbr;
+                    }
+                }
+            }
+        }
+    }
+
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if !is_rim[idx] {
+                continue;
+            }
+            let mut sr: u32 = 0;
+            let mut sg: u32 = 0;
+            let mut sb: u32 = 0;
+            let mut cnt: u32 = 0;
+            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let ni = ny * w + nx;
+                    if !is_rim[ni] && orig[ni * 4 + 3] >= 250 {
+                        sr += orig[ni * 4] as u32;
+                        sg += orig[ni * 4 + 1] as u32;
+                        sb += orig[ni * 4 + 2] as u32;
+                        cnt += 1;
+                    }
+                }
+            }
+            if cnt >= 1 {
+                let ar = (sr / cnt) as i32;
+                let ag = (sg / cnt) as i32;
+                let ab = (sb / cnt) as i32;
+                let dr = (orig[idx * 4] as i32 - ar).abs();
+                let dg = (orig[idx * 4 + 1] as i32 - ag).abs();
+                let db = (orig[idx * 4 + 2] as i32 - ab).abs();
+                if dr.max(dg).max(db) <= 32 {
+                    rgba[idx * 4] = ar as u8;
+                    rgba[idx * 4 + 1] = ag as u8;
+                    rgba[idx * 4 + 2] = ab as u8;
+                }
+            }
+        }
+    }
+}
+
 fn heal_isolated_alpha_pinholes(rgba: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
     let h = height as usize;
@@ -110,7 +174,7 @@ fn heal_isolated_alpha_pinholes(rgba: &mut [u8], width: u32, height: u32) {
     }
 }
 
-pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) {
+pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) -> bool {
     let mut semi_cnt: u64 = 0;
     let mut le_alpha_cnt: u64 = 0;
     let mut solid_cnt: u64 = 0;
@@ -144,7 +208,9 @@ pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) {
                 px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
             }
         }
+        return true;
     }
+    false
 }
 
 pub fn compute_outside_distance_field(
@@ -281,16 +347,20 @@ pub fn load_target_image_with_dims(
     let raw_has_transparency = raw_rgba.pixels().any(|p| p[3] < 255);
 
     let rgba_img: RgbaImage = if raw_has_transparency {
-        unpremultiply_if_black_matted(raw_rgba.as_mut());
-        decontaminate_alpha_rim(raw_rgba.as_mut(), orig_w, orig_h, 4);
-        if let Some(filter_type) = filter {
+        let black_matted = unpremultiply_if_black_matted(raw_rgba.as_mut());
+        if black_matted {
+            decontaminate_alpha_rim(raw_rgba.as_mut(), orig_w, orig_h, 4);
+        }
+        clamp_opaque_rim_overshoot(raw_rgba.as_mut(), orig_w, orig_h);
+        if filter.is_some() {
             let scale = (orig_w.max(orig_h) as f64) / (target_w.max(target_h).max(1) as f64);
             let pre_passes = ((scale * 3.0).ceil() as usize + 2).clamp(8, 32);
             bleed_transparent_rgb(raw_rgba.as_mut(), orig_w, orig_h, pre_passes);
             let mut out = DynamicImage::ImageRgba8(raw_rgba)
-                .resize_exact(target_w, target_h, filter_type)
+                .resize_exact(target_w, target_h, FilterType::Triangle)
                 .to_rgba8();
             heal_isolated_alpha_pinholes(out.as_mut(), target_w, target_h);
+            clamp_opaque_rim_overshoot(out.as_mut(), target_w, target_h);
             bleed_transparent_rgb(out.as_mut(), target_w, target_h, 4);
             out
         } else {
@@ -735,5 +805,68 @@ mod tests {
         heal_isolated_alpha_pinholes(&mut rgba, 7, 7);
         assert_eq!(rgba[pin + 3], ALPHA_OPAQUE_THRESHOLD);
         assert_eq!(rgba[ext + 3], 110);
+    }
+
+    #[test]
+    fn transparent_upscale_clamps_rim_overshoot_without_ringing() {
+        let dir = std::env::temp_dir().join("fp_turbo_rim_overshoot_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("rim_overshoot.png");
+        let mut img = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        for y in 8..24 {
+            for x in 8..24 {
+                let is_rim = x == 8 || x == 23 || y == 8 || y == 23;
+                if is_rim {
+                    img.put_pixel(x, y, Rgba([235, 238, 239, 255]));
+                } else {
+                    img.put_pixel(x, y, Rgba([224, 227, 228, 255]));
+                }
+            }
+        }
+        img.save(&p).unwrap();
+
+        let upscaled = load_target_image_with_dims(&p, 0, false, Some((64, 64))).unwrap();
+        for px in upscaled.rgba.chunks_exact(4) {
+            if px[3] >= ALPHA_OPAQUE_THRESHOLD {
+                assert!(
+                    px[0] <= 228 && px[1] <= 231 && px[2] <= 232,
+                    "rim overshoot survived upscale: {:?}",
+                    px
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn straight_alpha_colored_glow_is_preserved_adjacent_to_opaque_white() {
+        let dir = std::env::temp_dir().join("fp_turbo_straight_glow_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("straight_glow.png");
+        let mut img = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        // Opaque white core
+        for y in 10..22 {
+            for x in 10..22 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        // Semi-transparent blue glow (alpha=180) adjacent to white core
+        for y in 7..25 {
+            for x in 7..25 {
+                if !(10..22).contains(&x) || !(10..22).contains(&y) {
+                    img.put_pixel(x, y, Rgba([30, 140, 255, 180]));
+                }
+            }
+        }
+        img.save(&p).unwrap();
+
+        let loaded = load_target_image_with_dims(&p, 0, false, None).unwrap();
+        let glow_idx = (8 * 32 + 8) * 4;
+        assert_eq!(
+            &loaded.rgba[glow_idx..glow_idx + 4],
+            &[30, 140, 255, 180],
+            "straight-alpha colored glow was overwritten"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

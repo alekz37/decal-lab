@@ -379,11 +379,28 @@ def load_geometry(
     # these boundary masks the design can look correct in the editor but save
     # with a blank cover, paste blank onto the car, or recover only after the
     # user manually moves the group.
+    min_x, min_y, max_x, max_y = 0.0, 0.0, float(image_w), float(image_h)
+    for sh in shapes:
+        if sh.type_id == RECTANGLE and sh.x == int(image_w // 2) and sh.y == int(image_h // 2):
+            continue
+        span = max(float(sh.w), float(sh.h)) * (1.0 + abs(float(getattr(sh, "skew", 0.0)))) + 2.0
+        min_x = min(min_x, float(sh.x) - span)
+        max_x = max(max_x, float(sh.x) + span)
+        min_y = min(min_y, float(sh.y) - span)
+        max_y = max(max_y, float(sh.y) + span)
+    pad_l = max(float(image_w // 2), math.ceil(max(0.0, -min_x)) + 4.0)
+    pad_r = max(float(image_w // 2), math.ceil(max(0.0, max_x - float(image_w))) + 4.0)
+    pad_t = max(float(image_h // 2), math.ceil(max(0.0, -min_y)) + 4.0)
+    pad_b = max(float(image_h // 2), math.ceil(max(0.0, max_y - float(image_h))) + 4.0)
+    full_w = float(image_w) + pad_l + pad_r
+    full_h = float(image_h) + pad_t + pad_b
+    cx_h = float(image_w) * 0.5 + (pad_r - pad_l) * 0.5
+    cy_v = float(image_h) * 0.5 + (pad_b - pad_t) * 0.5
     boundary_masks = [
-        Shape(1, -int(image_w//4), int(image_h//2), float(image_w//2), float(image_h*1.5), 0, Color(0,0,0,255), True),
-        Shape(1, image_w + int(image_w//4), int(image_h//2), float(image_w//2), float(image_h*1.5), 0, Color(0,0,0,255), True),
-        Shape(1, int(image_w//2), -int(image_h//4), float(image_w + image_w), float(image_h//2), 0, Color(0,0,0,255), True),
-        Shape(1, int(image_w//2), image_h + int(image_h//4), float(image_w + image_w), float(image_h//2), 0, Color(0,0,0,255), True),
+        Shape(1, -pad_l * 0.5, cy_v, pad_l, full_h, 0, Color(0, 0, 0, 255), True),
+        Shape(1, float(image_w) + pad_r * 0.5, cy_v, pad_r, full_h, 0, Color(0, 0, 0, 255), True),
+        Shape(1, cx_h, -pad_t * 0.5, full_w, pad_t, 0, Color(0, 0, 0, 255), True),
+        Shape(1, cx_h, float(image_h) + pad_b * 0.5, full_w, pad_b, 0, Color(0, 0, 0, 255), True),
     ]
     reserved_mask_layers = len(boundary_masks)
     drawable_capacity = max(0, min(int(current_livery_count), 3000) - reserved_mask_layers)

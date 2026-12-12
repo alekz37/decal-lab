@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.0.3 / 2026-12-13
+
+- **Turbo OpenCL Engine (`forza-painter-turbo`) — Region Paint & Alpha Transparency Fixes**
+  - Fixed a regression in `main.rs` where the layer early-stop delta filter could trigger prematurely during resumed (`-resume`) Region Paint passes or high-detail transparent sprites, aborting useful layers early.
+  - Updated `unpremultiply_if_black_matted` in `image_io.rs` so alpha-rim decontamination runs only when black matting is detected, preserving colored semi-transparent shadows and glows on straight-alpha PNGs.
+- **Crop Studio & Boundary Masks (`crop_tools.py`, `app.py`, `main.py`, `crop_modal.js`)**
+  - Fixed type-code JSON cropping for both Text Studio `scaled_trace` (`POSITION_SCALE=1.28`, `SIZE_SCALE=0.01`) and live FH6 `fh6_typecode_json_export_v1` (Y-up coordinates and scale), excluding boundary mask layers when computing logical canvas bounds and regenerating accurate boundary masks.
+  - Counted opaque background layers in standard cropped JSON layer budgets (`total_fh6_layers` and `recommended_template`) and added the `+1 bg` hint in the Crop Studio estimate badge.
+  - Added writable fallback directory (`runtime/crops`) when the source directory is read-only and surfaced crop failures in the modal instead of swallowing them silently.
+  - Expanded `load_geometry` boundary mask padding when overhanging shapes exceed `image_w/2` or `image_h/2`, and preserved locked aspect ratios during handle and new-box drags.
+- **Preview Parity, Concurrency & Queue Safety (`app.py`, `controller.py`, `export_mixin.py`, `region_mixin.py`, `draw_mixin.py`, `region_painter/workflow.py`)**
+  - Aligned `_polygon_points_for_shape` for `QUARTER_CIRCLE` and `QUARTER_ARC` with OpenCL kernels and WebUI canvas rendering.
+  - Added mutually exclusive `_game_io_lock` / `_game_io_running` guards across `Auto Locate`, `Import`, and `Full Shape Export` so concurrent FH6 memory writes/reads cannot race.
+  - Guarded `region_set_image` and `region_restore_checkpoint` while a Region Paint worker is running, reported actual `added_layers` instead of requested layer count, and tightened `finalize_first_pass` / `finalize_region_pass` JSON file selection to skip internal metadata (`state.json`, `_base_backup.json`, `pruned_*.json`).
+  - Prevented duplicate-filename queue bypasses after Crop Studio or Draw Studio exports when the destination filename already collides with an item in the queue.
+- **Draw Studio, Packaging & Localization (`draw.js`, `text.js`, `i18n.py`, `make_exe_release.ps1`)**
+  - Eliminated overlapping alpha blotches on continuous semi-transparent brush and eraser strokes via stroke-buffer compositing, added symmetry support to flood fill, capped Undo history to a 160 MB pixel budget, and blocked Draw Studio shortcuts when preview/crop modals are open.
+  - Fixed missing `text_trace_image` lookup in Text Studio Trace mode, filled missing `generate_backup_*`, `generate_output_folder`, and `full_shape_fresh_template_required` translations across locales, and added missing PyInstaller hidden imports (`PIL.ImageOps`, `crop_tools`, `ui_bridge.draw_mixin`).
+
 ## v2.0.0 / 2026-12-04
 
 - **Native OpenCL GPU Generator (`forza-painter-turbo`) — 26× to 47.2× faster than Legacy** — Replaced the CPU/GPU-alternating pipeline with a 100% VRAM-resident Rust + OpenCL C engine (`PCG32` RNG, GPU prefix-sum CDF importance sampling, Top-K disjoint spatial batching up to 8 layers/step, surgical 6-round hill-climb, Oklab perceptual energy, atomic GPU occlusion culling, and distance-weighted alpha contour protection). On RTX 4080 SUPER (500 layers, `balanced` profile): `bench_logo` drops from `70.36 s` to **`1.49 s`** (**47.2× faster**, **+1.22 dB PSNR**, **3.0× lower `ΔE`**), `bench_scene` from `65.90 s` to **`1.51 s`** (**43.6× faster**), and `bench_sprite` from `43.19 s` to **`1.66 s`** (**26.0× faster**, **+1.36 dB PSNR**, **2.8× lower `ΔE`**); full 1800-layer `1400×1400` runs complete in **`4.06–4.46 s`** (`2.25–2.48 ms/layer` vs ~4 minutes on Legacy). The legacy generator remains available as a fallback.

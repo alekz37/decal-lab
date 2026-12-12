@@ -752,5 +752,14 @@ def scaled_trace_preview_shapes(payload: dict) -> list[dict]:
         except (TypeError, ValueError):
             data_mask = bool(data[6]) if len(data) >= 7 else False
         is_mask = bool(shape.get("mask") or shape.get("is_mask") or shape.get("isMask") or data_mask)
-        out.append({"polygons": [points], "color": rgba, "word": 0, "type_code": None, "mask": is_mask})
+        out.append(
+            {
+                "polygons": [points],
+                "color": rgba,
+                "word": 0,
+                "type_code": None,
+                "mask": is_mask,
+                "mask_role": shape.get("mask_role"),
+            }
+        )
     return out

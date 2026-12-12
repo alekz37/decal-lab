@@ -13,6 +13,7 @@ inline float eval_masked_oklab_delta(
     float S_m2cc,
     float trans_cnt,
     float v_spill,
+    float sliver_pen,
     float area_scale,
     float3 ref_lab,
     int posterize_levels,
@@ -40,8 +41,9 @@ inline float eval_masked_oklab_delta(
     float spill_alpha = 0.85f + 0.15f * af;
     float spill = trans_cnt * spill_alpha * 420.0f;
     float v_pen = v_spill * 220.0f;
+    float s_pen = (trans_cnt > 0.0f || v_spill > 0.0f) ? sliver_pen : 0.0f;
     *out_rgb = rgb;
-    return (e1_l2 + spill - e0_l2) * area_scale + v_pen;
+    return (e1_l2 + spill - e0_l2) * area_scale + v_pen + s_pen;
 }
 
 inline int pick_prim_from_cdf(__global const float *prim_cdf, int bin_idx, float u) {
@@ -493,7 +495,7 @@ __kernel void generate_and_eval_candidates(
                     s_mdc += wm * dot(d, c);
                     s_m2cc += wm2 * dot(c, c);
                 } else {
-                    s_trans += (-tl.w) * m;
+                    s_trans += (-tl.w) * fmax(m, 0.45f);
                 }
             }
         }
@@ -560,6 +562,7 @@ __kernel void generate_and_eval_candidates(
     float S_m2cc = smem[10][0];
     float trans_cnt = smem[11][0];
     float v_spill = l_v_spill;
+    float sliver_pen = (min(l_w, l_h) <= 1 && (is_grad || stype == 67 || fabs(skew) > 0.35f)) ? 600.0f : 0.0f;
     float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
 
     float best_delta = 1e30f;
@@ -570,7 +573,7 @@ __kernel void generate_and_eval_candidates(
         if (lid == 0) {
             best_delta = eval_masked_oklab_delta(
                 255.0f, S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &best_rgb
+                trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &best_rgb
             );
             best_a = 255.0f;
         }
@@ -588,7 +591,7 @@ __kernel void generate_and_eval_candidates(
                 float3 rgb_m;
                 float d = eval_masked_oklab_delta(
                     cand_a[lid], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                    trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &rgb_m
+                    trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &rgb_m
                 );
                 smem[0][lid] = d;
                 smem[1][lid] = rgb_m.x;
@@ -618,7 +621,7 @@ __kernel void generate_and_eval_candidates(
                     float3 rgb_p;
                     float d = eval_masked_oklab_delta(
                         pa, S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                        trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &rgb_p
+                        trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &rgb_p
                     );
                     if (d < best_delta) {
                         best_delta = d;

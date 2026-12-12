@@ -198,13 +198,24 @@ class ExportMixin:
         output_path = Path(chosen)
         if output_path.suffix.lower() != ".json":
             output_path = output_path.with_suffix(".json")
+        if not self._acquire_game_io():
+            msg = "Another game memory operation is already running."
+            self._log_line(msg)
+            return {"ok": False, "error": msg}
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
         self.full_shape_last_output_dir = output_path.parent
 
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
+
+        def _run_export_guarded():
+            try:
+                self._full_shape_export_worker(pid, template_count, output_path)
+            finally:
+                self._release_game_io()
+
         threading.Thread(
-            target=self._full_shape_export_worker,
-            args=(pid, template_count, output_path),
+            target=_run_export_guarded,
             daemon=True,
         ).start()
         return {"ok": True, "path": str(output_path)}
