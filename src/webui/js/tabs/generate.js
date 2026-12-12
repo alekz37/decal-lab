@@ -46,7 +46,9 @@ export class GenerateTab {
       previewImg: document.getElementById("gen-preview-img"),
       previewEmpty: document.getElementById("gen-preview-empty"),
       previewName: document.getElementById("gen-preview-filename"),
+      cropBtn: document.getElementById("gen-crop-btn"),
       openPreviewBtn: document.getElementById("gen-open-preview-btn"),
+      expandPreviewBtn: document.getElementById("gen-expand-preview-btn"),
       saveModal: document.getElementById("save-preset-modal"),
       saveNameInput: document.getElementById("save-preset-name"),
       saveCancelBtn: document.getElementById("save-preset-cancel"),
@@ -125,6 +127,16 @@ export class GenerateTab {
     els.openOutputBtn.addEventListener("click", () => callApi("open_output_folder"));
     if (els.openPreviewBtn) {
       els.openPreviewBtn.addEventListener("click", () => this.openInGamePreview());
+    }
+    if (els.cropBtn) {
+      els.cropBtn.addEventListener("click", () => {
+        if (this.selectedImagePath && this.app.cropModal) {
+          this.app.cropModal.open("image", this.selectedImagePath);
+        }
+      });
+    }
+    if (els.expandPreviewBtn) {
+      els.expandPreviewBtn.addEventListener("click", () => this.openInGamePreview({ fullscreen: true }));
     }
     if (els.previewImg) {
       els.previewImg.addEventListener("dblclick", () => this.openInGamePreview());
@@ -255,10 +267,10 @@ export class GenerateTab {
     previewName.style.display = "none";
   }
 
-  openInGamePreview() {
+  openInGamePreview(options = {}) {
     if (!this.app.ingamePreview) return;
     if (this.selectedImagePath) {
-      this.app.ingamePreview.open("image", this.selectedImagePath);
+      this.app.ingamePreview.open("image", this.selectedImagePath, options);
     } else {
       this.app.ingamePreview.openFilePicker();
     }

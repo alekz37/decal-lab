@@ -71,6 +71,7 @@ def launch_liquid_glass_ui(initial_images: list[str] | None = None) -> None:
     controller = LiquidGlassController(initial_images)
     title = app_title()
     index_url = (WEBUI_DIR / "index.html").resolve().as_uri()
+    bg_color = "#000000" if getattr(controller, "ui_theme", "glass") == "oled" else "#070a11"
 
     window = webview.create_window(
         title=title,
@@ -79,7 +80,7 @@ def launch_liquid_glass_ui(initial_images: list[str] | None = None) -> None:
         width=1380,
         height=860,
         min_size=(1060, 680),
-        background_color="#070a11",
+        background_color=bg_color,
     )
     controller.attach_window(window)
 

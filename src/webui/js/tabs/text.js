@@ -72,7 +72,9 @@ export class TextTab {
       openFolderBtn: document.getElementById("txt-open-folder-btn"),
       previewTitle: document.getElementById("txt-preview-title"),
       previewFilename: document.getElementById("txt-preview-filename"),
+      cropBtn: document.getElementById("txt-crop-btn"),
       openPreviewBtn: document.getElementById("txt-open-preview-btn"),
+      expandPreviewBtn: document.getElementById("txt-expand-preview-btn"),
       previewImg: document.getElementById("txt-preview-img"),
       previewEmpty: document.getElementById("txt-preview-empty"),
       layerStack: document.getElementById("txt-layer-stack"),
@@ -221,6 +223,20 @@ export class TextTab {
         this.app.ingamePreview.open("json", this.selectedJsonPath);
       }
     });
+    if (els.cropBtn) {
+      els.cropBtn.addEventListener("click", () => {
+        if (this.selectedJsonPath && this.app.cropModal) {
+          this.app.cropModal.open("json", this.selectedJsonPath);
+        }
+      });
+    }
+    if (els.expandPreviewBtn) {
+      els.expandPreviewBtn.addEventListener("click", () => {
+        if (this.selectedJsonPath && this.app.ingamePreview) {
+          this.app.ingamePreview.open("json", this.selectedJsonPath, { fullscreen: true });
+        }
+      });
+    }
 
     // Character Library Modal
     els.charLibBtn.addEventListener("click", () => this.openCharLibrary());
@@ -585,6 +601,7 @@ export class TextTab {
           this.els.previewImg.classList.remove("visible");
           this.els.previewEmpty.style.display = "block";
           this.els.openPreviewBtn.disabled = true;
+          if (this.els.cropBtn) this.els.cropBtn.disabled = true;
           this.els.layerStack.style.display = "none";
         }
         this.renderJsonList();
@@ -607,6 +624,7 @@ export class TextTab {
       this.els.previewFilename.textContent = path.split(/[\\/]/).pop();
       this.els.previewFilename.style.display = "inline-flex";
       this.els.openPreviewBtn.disabled = false;
+      if (this.els.cropBtn) this.els.cropBtn.disabled = false;
     }
     const stackRes = await callApi("text_layer_stack_summary", path);
     if (stackRes && stackRes.ok) {

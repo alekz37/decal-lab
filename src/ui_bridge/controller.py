@@ -41,6 +41,7 @@ from app_config import (
     UPDATE_VERSION_URL,
 )
 from app_paths import DATA_ROOT, ROOT, USER_OUTPUT_ROOT
+from crop_tools import crop_geometry_json_file, crop_image_file
 from game_profiles import PROFILES
 from geometry_json import ShapeType, normalize_geometry_payload
 import self_updater
@@ -75,10 +76,12 @@ from i18n import TEXT, tr
 from ui_preferences import (
     SUPPORTED_UI_GLASS_MODES,
     SUPPORTED_UI_LANGUAGES,
+    SUPPORTED_UI_THEMES,
     load_ui_preferences,
     save_ui_preferences,
 )
 from utils import drop_duplicate_image_names, is_duplicate_image_name
+from ui_bridge.draw_mixin import DrawMixin
 from ui_bridge.export_mixin import ExportMixin
 from ui_bridge.region_mixin import RegionPaintMixin
 from ui_bridge.text_mixin import TextVinylMixin
@@ -136,7 +139,7 @@ def _serialize_device(device) -> dict[str, Any]:
     }
 
 
-class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
+class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportMixin):
     """JS-API controller powering the Liquid Glass desktop UI."""
 
     def __init__(self, initial_images: list[str] | None = None) -> None:
@@ -148,6 +151,8 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         self.lang = saved_lang if saved_lang in SUPPORTED_UI_LANGUAGES else "en"
         glass_mode = str(self._ui_prefs.get("ui_glass_mode") or "full")
         self.glass_mode = glass_mode if glass_mode in SUPPORTED_UI_GLASS_MODES else "full"
+        ui_theme = str(self._ui_prefs.get("ui_theme") or "glass")
+        self.ui_theme = ui_theme if ui_theme in SUPPORTED_UI_THEMES else "glass"
 
         pref_engine = str(self._ui_prefs.get("generator_engine") or GENERATOR_ENGINE_TURBO)
         self.selected_engine_key = (
@@ -240,6 +245,15 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
     def attach_window(self, window: Any) -> None:
         self._window = window
 
+    def toggle_fullscreen(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            self._window.toggle_fullscreen()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def _emit(self, event_name: str, payload: Any) -> None:
         if self._window is None or self.closed:
             return
@@ -292,6 +306,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
             "languages": [{"name": k, "code": v} for k, v in app_mod.LANGUAGES.items()],
             "translations": _merged_translations(self.lang),
             "glass_mode": self.glass_mode,
+            "ui_theme": self.ui_theme,
             "is_admin": _is_windows_admin(),
             "settings": [_serialize_setting(s) for s in self.settings],
             "selected_profile_label": self.selected_profile_label,
@@ -346,6 +361,17 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
             prefs["ui_glass_mode"] = normalized
             save_ui_preferences(prefs)
         return {"glass_mode": self.glass_mode}
+
+    def set_ui_theme(self, theme: str) -> dict[str, Any]:
+        normalized = str(theme or "glass").strip().lower()
+        if normalized not in SUPPORTED_UI_THEMES:
+            normalized = "glass"
+        self.ui_theme = normalized
+        prefs = load_ui_preferences()
+        if prefs.get("ui_theme") != normalized:
+            prefs["ui_theme"] = normalized
+            save_ui_preferences(prefs)
+        return {"ui_theme": self.ui_theme}
 
     def _store_generation_preferences(self) -> None:
         prefs = load_ui_preferences()
@@ -667,6 +693,72 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         self.json_files = [p for p in self.json_files if p != target]
         return {"json_files": [{"path": str(p), "name": p.name} for p in self.json_files]}
 
+    def crop_image(
+        self,
+        path_str: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        replace_in_queue: bool = False,
+    ) -> dict[str, Any]:
+        try:
+            res = crop_image_file(path_str, x, y, w, h)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        out_path = Path(res["output_path"])
+        src_path = Path(path_str)
+        if replace_in_queue and src_path in self.images:
+            self.images = [out_path if p == src_path else p for p in self.images]
+            payload = {
+                "images": [{"path": str(p), "name": p.name} for p in self.images],
+                "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                "added": [str(out_path)],
+            }
+        else:
+            payload = self.add_image_paths([str(out_path)])
+            if str(out_path) not in payload.get("added", []):
+                payload["added"] = [str(out_path)]
+        self._emit("images_updated", payload)
+        self._log_line(f"Cropped image: {out_path.name} ({res['width']}×{res['height']})")
+        return {**res, **payload}
+
+    def crop_json(
+        self,
+        path_str: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        mode: str = "mask_edge",
+        add_to_import: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            res = crop_geometry_json_file(path_str, x, y, w, h, mode=mode)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        out_path = str(res["output_path"])
+        payload: dict[str, Any] = {
+            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "added": [],
+        }
+        if add_to_import:
+            payload = self.add_json_paths([out_path])
+            if out_path not in payload.get("added", []):
+                payload["added"] = [out_path]
+            self._emit("json_files_updated", payload)
+
+        tmpl = res.get("recommended_template")
+        tmpl_msg = f"{tmpl} template" if tmpl else ">3000 layers (exceeds single FH6 group limit)"
+        self._log_line(
+            f"Cropped JSON: {res['name']} ({res['width']}×{res['height']}) — "
+            f"{res['after_layers']} drawable layers (+{res['boundary_mask_layers']} FH6 masks = "
+            f"{res['total_fh6_layers']} total, recommended: {tmpl_msg})"
+        )
+        return {**res, **payload}
+
     def use_generated_outputs(self) -> dict[str, Any]:
         added = 0
         for path in self.outputs:
@@ -738,19 +830,20 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
             return None
         Image, _ImageDraw = loaded
         try:
+            from PIL import ImageOps
             with Image.open(path) as img:
+                img = ImageOps.exif_transpose(img)
                 rgba = img.convert("RGBA")
-                w, h = rgba.size
-                if max(w, h) > max_dim:
-                    scale = max_dim / float(max(w, h))
-                    nw = max(1, int(round(w * scale)))
-                    nh = max(1, int(round(h * scale)))
+                orig_w, orig_h = rgba.size
+                if max(orig_w, orig_h) > max_dim:
+                    scale = max_dim / float(max(orig_w, orig_h))
+                    nw = max(1, int(round(orig_w * scale)))
+                    nh = max(1, int(round(orig_h * scale)))
                     rgba = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
-                    w, h = nw, nh
                 buf = io.BytesIO()
                 rgba.save(buf, format="PNG")
                 data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-                return data_url, w, h
+                return data_url, orig_w, orig_h
         except Exception:
             return None
 

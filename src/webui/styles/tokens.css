@@ -18,6 +18,10 @@
   --glass-shadow: 0 10px 28px -10px rgba(0, 0, 0, 0.62);
   --glass-blur: 16px;
   --glass-sat: 150%;
+  --modal-bg: rgba(26, 28, 34, 0.88);
+  --stage-bg: #101216;
+  --igp-bg: #14161b;
+  --option-bg: #17191e;
 
   /* Apple System Accents (used sparingly) */
   --accent: #0a84ff;
@@ -69,4 +73,24 @@ body.eco-mode *::before,
 body.eco-mode *::after {
   transition: none !important;
   animation: none !important;
+}
+
+/* OLED Pure Black Mode */
+body.oled-mode {
+  --bg-base: #000000;
+  --bg-ambient: none;
+  --glass-bg: #050505;
+  --glass-bg-elevated: #0a0a0c;
+  --glass-bg-recessed: #000000;
+  --glass-bg-hover: #141418;
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-border-strong: rgba(255, 255, 255, 0.18);
+  --glass-highlight: rgba(255, 255, 255, 0.05);
+  --glass-shadow: none;
+  --glass-blur: 0px;
+  --glass-sat: 100%;
+  --modal-bg: #050505;
+  --stage-bg: #000000;
+  --igp-bg: #000000;
+  --option-bg: #050505;
 }

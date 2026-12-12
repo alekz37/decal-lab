@@ -1,8 +1,10 @@
 import { callApi, onEvent } from "./bridge.js";
+import { CropModal } from "./crop_modal.js";
 import { InGamePreviewModal } from "./ingame_preview.js";
 import { GenerateTab } from "./tabs/generate.js";
 import { ImportTab } from "./tabs/import_fh6.js";
 import { RegionTab } from "./tabs/region.js";
+import { DrawTab } from "./tabs/draw.js";
 import { TextTab } from "./tabs/text.js";
 import { ExportTab } from "./tabs/export_fh6.js";
 
@@ -14,9 +16,11 @@ class LiquidGlassApp {
     this.generateTab = null;
     this.importTab = null;
     this.regionTab = null;
+    this.drawTab = null;
     this.textTab = null;
     this.exportTab = null;
     this.ingamePreview = null;
+    this.cropModal = null;
 
     this.els = {
       appTitle: document.getElementById("app-title"),
@@ -28,6 +32,7 @@ class LiquidGlassApp {
         generate: document.getElementById("tab-generate"),
         import: document.getElementById("tab-import"),
         region: document.getElementById("tab-region"),
+        draw: document.getElementById("tab-draw"),
         text: document.getElementById("tab-text"),
         export: document.getElementById("tab-export"),
         tutorial: document.getElementById("tab-tutorial"),
@@ -63,6 +68,7 @@ class LiquidGlassApp {
       closeLogsBtn: document.getElementById("close-logs-btn"),
       exportLogsBtn: document.getElementById("export-logs-btn"),
       logsChevron: document.getElementById("logs-chevron"),
+      oledThemeBtn: document.getElementById("oled-theme-btn"),
       logDrawer: document.getElementById("log-drawer"),
       logOutput: document.getElementById("log-output"),
       tutorialBody: document.getElementById("tutorial-body"),
@@ -73,9 +79,11 @@ class LiquidGlassApp {
   async init() {
     this.state = await callApi("get_initial_state");
     this.ingamePreview = new InGamePreviewModal(this);
+    this.cropModal = new CropModal(this);
     this.generateTab = new GenerateTab(this);
     this.importTab = new ImportTab(this);
     this.regionTab = new RegionTab(this);
+    this.drawTab = new DrawTab(this);
     this.textTab = new TextTab(this);
     this.exportTab = new ExportTab(this);
 
@@ -84,6 +92,7 @@ class LiquidGlassApp {
 
     this.populateLanguages();
     this.applyGlassMode("full");
+    this.applyUiTheme(this.state.ui_theme || "glass", false);
     this.applyTranslations();
     this.renderProcesses();
     this.updateEngineBadge();
@@ -145,6 +154,24 @@ class LiquidGlassApp {
     this.state.glass_mode = "full";
   }
 
+  applyUiTheme(theme, persist = true) {
+    const normalized = theme === "oled" ? "oled" : "glass";
+    document.body.classList.toggle("oled-mode", normalized === "oled");
+    if (this.state) this.state.ui_theme = normalized;
+    if (this.els.oledThemeBtn) {
+      this.els.oledThemeBtn.classList.toggle("active", normalized === "oled");
+      this.els.oledThemeBtn.setAttribute("aria-pressed", normalized === "oled" ? "true" : "false");
+    }
+    try {
+      localStorage.setItem("fp_ui_theme", normalized);
+    } catch (_) {
+      // Ignore storage failures
+    }
+    if (persist) {
+      callApi("set_ui_theme", normalized).catch((err) => console.error("Theme persist error:", err));
+    }
+  }
+
   updateEngineBadge() {
     const eng = (this.state.engines || []).find((e) => e.key === this.state.selected_engine);
     this.els.engineBadge.textContent = eng ? eng.label : "GPU";
@@ -203,6 +230,9 @@ class LiquidGlassApp {
     for (const [id, panel] of Object.entries(this.els.tabPanels)) {
       if (panel) panel.classList.toggle("active", id === tabId);
     }
+    if (tabId === "draw" && this.drawTab) {
+      this.drawTab.onTabActivated();
+    }
     this._positionNavIndicator();
   }
 
@@ -257,6 +287,12 @@ class LiquidGlassApp {
     });
 
     els.toggleLogsBtn.addEventListener("click", () => this.toggleLogs());
+    if (els.oledThemeBtn) {
+      els.oledThemeBtn.addEventListener("click", () => {
+        const next = (this.state && this.state.ui_theme === "oled") ? "glass" : "oled";
+        this.applyUiTheme(next, true);
+      });
+    }
     els.closeLogsBtn.addEventListener("click", () => this.toggleLogs(false));
     els.exportLogsBtn.addEventListener("click", () => callApi("export_detailed_log"));
 
@@ -438,6 +474,13 @@ class LiquidGlassApp {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  try {
+    if (localStorage.getItem("fp_ui_theme") === "oled") {
+      document.body.classList.add("oled-mode");
+    }
+  } catch (_) {
+    // Ignore
+  }
   const app = new LiquidGlassApp();
   app.init().catch((err) => console.error("UI init error:", err));
 });

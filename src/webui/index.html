@@ -30,6 +30,7 @@
         <button class="nav-tab active" data-tab="generate" data-i18n="generate_tab">Generate JSON</button>
         <button class="nav-tab" data-tab="import" data-i18n="import_tab">Import</button>
         <button class="nav-tab" data-tab="region" data-i18n="region_paint_tab">Region Paint</button>
+        <button class="nav-tab" data-tab="draw" data-i18n="draw_tab">Draw</button>
         <button class="nav-tab" data-tab="text" data-i18n="text_tab">Text</button>
         <button class="nav-tab" data-tab="export" data-i18n="export_tab">Export</button>
         <button class="nav-tab" data-tab="tutorial" data-i18n="tutorial_tab">Tutorial</button>
@@ -256,10 +257,19 @@
               </div>
               <div class="form-row">
                 <span class="stage-note" data-i18n="preview_accuracy_note"></span>
+                <button id="gen-crop-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="crop_btn">Crop</button>
                 <button id="gen-open-preview-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" data-i18n="open_ingame_preview">In-Game Preview</button>
               </div>
             </div>
             <div class="glass-recessed stage-viewport">
+              <button id="gen-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
               <img id="gen-preview-img" alt="Preview" />
               <div id="gen-preview-empty" class="stage-empty" data-i18n="preview_hint">Select an image or JSON to preview it here.</div>
             </div>
@@ -356,10 +366,19 @@
               </div>
               <div class="form-row">
                 <span class="stage-note" data-i18n="preview_accuracy_note"></span>
+                <button id="imp-crop-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="crop_btn">Crop</button>
                 <button id="imp-open-preview-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" data-i18n="open_ingame_preview">In-Game Preview</button>
               </div>
             </div>
             <div class="glass-recessed stage-viewport">
+              <button id="imp-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
               <img id="imp-preview-img" alt="JSON Preview" />
               <div id="imp-preview-empty" class="stage-empty" data-i18n="preview_hint">Select an image or JSON to preview it here.</div>
             </div>
@@ -478,9 +497,168 @@
               <button id="reg-open-preview-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" disabled data-i18n="open_ingame_preview">In-Game Preview</button>
             </div>
             <div id="reg-viewport" class="glass-recessed stage-viewport reg-viewport">
+              <button id="reg-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
               <canvas id="reg-canvas"></canvas>
               <img id="reg-stage-img" alt="Region Preview" />
               <div id="reg-stage-empty" class="stage-empty" data-i18n="region_no_image">Please add an image first.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: DRAW STUDIO -->
+      <section id="tab-draw" class="tab-panel">
+        <div class="split-layout">
+          <div class="col-left">
+            <div class="col-scroll">
+              <!-- Card 1: Canvas Setup -->
+              <div class="glass-surface glass-card">
+                <div class="card-header">
+                  <span class="card-title" data-i18n="draw_canvas_title">Canvas</span>
+                  <span id="draw-dims-badge" class="badge-pill mono">1024×1024</span>
+                </div>
+                <div id="draw-size-seg" class="segmented">
+                  <button class="segmented-btn" type="button" data-size="512x512">512</button>
+                  <button class="segmented-btn active" type="button" data-size="1024x1024">1024</button>
+                  <button class="segmented-btn" type="button" data-size="1920x1080">1080p</button>
+                  <button class="segmented-btn" type="button" data-size="custom" data-i18n="draw_custom_size">Custom</button>
+                </div>
+                <div id="draw-custom-size-row" class="form-row" style="display: none;">
+                  <input id="draw-width-input" class="glass-input mono" type="number" min="64" max="4096" value="1024" />
+                  <span class="muted-text">×</span>
+                  <input id="draw-height-input" class="glass-input mono" type="number" min="64" max="4096" value="1024" />
+                  <button id="draw-apply-size-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="apply">Apply</button>
+                </div>
+                <div class="form-row" style="justify-content: space-between; flex-wrap: wrap;">
+                  <div id="draw-bg-seg" class="segmented" style="flex: 1;">
+                    <button class="segmented-btn active" type="button" data-bg="transparent" data-i18n="draw_bg_transparent">Transparent</button>
+                    <button class="segmented-btn" type="button" data-bg="#000000" data-i18n="draw_bg_black">Black</button>
+                    <button class="segmented-btn" type="button" data-bg="#ffffff" data-i18n="draw_bg_white">White</button>
+                    <button class="segmented-btn" type="button" data-bg="custom" data-i18n="draw_bg_custom">Color</button>
+                  </div>
+                  <input id="draw-bg-custom-color" class="igp-color-picker" type="color" value="#1c1f26" title="Background Color" />
+                </div>
+              </div>
+
+              <!-- Card 2: Tools & Brush -->
+              <div class="glass-surface glass-card">
+                <div class="card-header">
+                  <span class="card-title" data-i18n="draw_tools_title">Tools</span>
+                  <div class="form-row">
+                    <button id="draw-undo-btn" class="glass-btn glass-btn-sm" type="button" disabled title="Undo (Ctrl+Z)">↶</button>
+                    <button id="draw-redo-btn" class="glass-btn glass-btn-sm" type="button" disabled title="Redo (Ctrl+Y)">↷</button>
+                    <button id="draw-clear-btn" class="glass-btn glass-btn-sm glass-btn-danger" type="button" data-i18n="text_clear">Clear</button>
+                  </div>
+                </div>
+
+                <div id="draw-tool-seg" class="segmented draw-tool-grid">
+                  <button class="segmented-btn active" type="button" data-tool="brush" data-i18n="draw_tool_brush">Brush</button>
+                  <button class="segmented-btn" type="button" data-tool="eraser" data-i18n="draw_tool_eraser">Eraser</button>
+                  <button class="segmented-btn" type="button" data-tool="line" data-i18n="draw_tool_line">Line</button>
+                  <button class="segmented-btn" type="button" data-tool="rect" data-i18n="draw_tool_rect">Rect</button>
+                  <button class="segmented-btn" type="button" data-tool="ellipse" data-i18n="draw_tool_ellipse">Ellipse</button>
+                  <button class="segmented-btn" type="button" data-tool="fill" data-i18n="draw_tool_fill">Fill</button>
+                  <button class="segmented-btn" type="button" data-tool="eyedropper" data-i18n="draw_tool_pick">Pick</button>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="draw-brush-size"><span data-i18n="region_brush_size">Brush size</span>: <span id="draw-brush-size-val" class="mono">18 px</span></label>
+                    <input id="draw-brush-size" class="igp-layer-slider" type="range" min="1" max="120" value="18" />
+                  </div>
+                  <div class="field">
+                    <label for="draw-opacity"><span data-i18n="draw_opacity">Opacity</span>: <span id="draw-opacity-val" class="mono">100%</span></label>
+                    <input id="draw-opacity" class="igp-layer-slider" type="range" min="5" max="100" value="100" />
+                  </div>
+                </div>
+
+                <div id="draw-tolerance-row" class="field" style="display: none;">
+                  <label for="draw-tolerance"><span data-i18n="draw_fill_tolerance">Fill tolerance</span>: <span id="draw-tolerance-val" class="mono">24</span></label>
+                  <input id="draw-tolerance" class="igp-layer-slider" type="range" min="0" max="100" value="24" />
+                </div>
+
+                <div class="form-row" style="justify-content: space-between; flex-wrap: wrap;">
+                  <label class="ios-switch">
+                    <input id="draw-shape-fill" type="checkbox" checked />
+                    <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                    <span class="hint-text" data-i18n="draw_shape_filled">Fill shapes</span>
+                  </label>
+                  <label class="ios-switch">
+                    <input id="draw-mirror-h" type="checkbox" />
+                    <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                    <span class="hint-text" data-i18n="draw_mirror_h">Mirror H</span>
+                  </label>
+                  <label class="ios-switch">
+                    <input id="draw-mirror-v" type="checkbox" />
+                    <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                    <span class="hint-text" data-i18n="draw_mirror_v">Mirror V</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Card 3: Color & Reference -->
+              <div class="glass-surface glass-card">
+                <div class="card-header">
+                  <span class="card-title" data-i18n="text_color">Color</span>
+                  <div class="form-row">
+                    <input id="draw-color-picker" class="igp-color-picker" type="color" value="#ffffff" />
+                    <input id="draw-color-hex" class="glass-input mono" type="text" value="#ffffff" style="max-width: 96px; padding: 4px 8px;" />
+                  </div>
+                </div>
+                <div id="draw-swatches" class="txt-swatches"></div>
+
+                <div class="card-header" style="margin-top: 4px;">
+                  <span class="card-title" data-i18n="draw_reference_title">Tracing Reference</span>
+                  <div class="form-row">
+                    <button id="draw-ref-pick-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="add_images">Load Image</button>
+                    <button id="draw-ref-clear-btn" class="glass-btn glass-btn-sm" type="button" disabled data-i18n="text_clear">Clear</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="draw-ref-opacity"><span data-i18n="draw_ref_opacity">Reference opacity</span>: <span id="draw-ref-opacity-val" class="mono">35%</span></label>
+                  <input id="draw-ref-opacity" class="igp-layer-slider" type="range" min="5" max="100" value="35" />
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-surface sticky-dock">
+              <button id="draw-send-generate-btn" class="glass-btn glass-btn-primary glass-btn-lg" style="flex: 1;" type="button" data-i18n="draw_send_to_generate">Send to Generate JSON</button>
+              <button id="draw-save-png-btn" class="glass-btn" type="button" data-i18n="draw_save_png">Save PNG…</button>
+            </div>
+          </div>
+
+          <div class="glass-surface preview-stage">
+            <div class="stage-header">
+              <div class="form-row">
+                <span class="card-title" data-i18n="draw_studio_title">Draw Studio</span>
+                <span id="draw-coords-badge" class="badge-pill mono">X: — , Y: —</span>
+              </div>
+              <div class="form-row">
+                <button id="draw-crop-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="crop_btn">Crop</button>
+                <div class="form-row igp-zoom-group">
+                  <button id="draw-zoom-out" class="glass-btn glass-btn-sm" type="button" title="Zoom Out">−</button>
+                  <button id="draw-zoom-fit" class="glass-btn glass-btn-sm" type="button" data-i18n="preview_zoom_fit">Fit</button>
+                  <button id="draw-zoom-in" class="glass-btn glass-btn-sm" type="button" title="Zoom In">+</button>
+                </div>
+              </div>
+            </div>
+            <div id="draw-viewport" class="glass-recessed stage-viewport reg-viewport">
+              <button id="draw-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              </button>
+              <canvas id="draw-canvas"></canvas>
             </div>
           </div>
         </div>
@@ -681,9 +859,20 @@
                   <span id="txt-preview-title" class="card-title" data-i18n="text_json_preview">Generated JSON preview</span>
                   <span id="txt-preview-filename" class="badge-pill mono" style="display: none;"></span>
                 </div>
-                <button id="txt-open-preview-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" disabled data-i18n="open_ingame_preview">In-Game Preview</button>
+                <div class="form-row">
+                  <button id="txt-crop-btn" class="glass-btn glass-btn-sm" type="button" disabled data-i18n="crop_btn">Crop</button>
+                  <button id="txt-open-preview-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" disabled data-i18n="open_ingame_preview">In-Game Preview</button>
+                </div>
               </div>
               <div class="glass-recessed stage-viewport">
+                <button id="txt-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                </button>
                 <img id="txt-preview-img" alt="Text Vinyl Preview" />
                 <div id="txt-preview-empty" class="stage-empty" data-i18n="preview_hint">Select an image or JSON to preview it here.</div>
               </div>
@@ -771,6 +960,14 @@
                 </div>
               </div>
               <div class="glass-recessed stage-viewport">
+                <button id="exp-expand-preview-btn" class="stage-expand-btn" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                </button>
                 <img id="exp-preview-img" alt="Exported JSON Preview" />
                 <div id="exp-preview-empty" class="stage-empty" data-i18n="preview_hint">Select an image or JSON to preview it here.</div>
               </div>
@@ -814,6 +1011,11 @@
         </div>
         <span id="progress-text" class="progress-readout"></span>
         <span id="engine-badge" class="engine-label mono">Turbo GPU</span>
+        <button id="oled-theme-btn" class="oled-toggle-btn" type="button" data-i18n-title="oled_theme_toggle" title="OLED Theme" aria-label="OLED Theme" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
         <button id="toggle-logs-btn" class="glass-btn glass-btn-sm" type="button">
           <span data-i18n="logs">Logs</span>
           <span id="logs-chevron">▴</span>
@@ -850,7 +1052,17 @@
         </div>
         <div class="form-row">
           <button id="igp-switch-source-btn" class="glass-btn glass-btn-sm" type="button" style="display: none;"></button>
+          <button id="igp-crop-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="crop_btn" style="display: none;">Crop</button>
           <button id="igp-open-file-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="open_preview_file">Open JSON / Image</button>
+          <button id="igp-hud-toggle-btn" class="glass-btn glass-btn-sm" type="button" data-i18n-title="preview_toggle_hud" title="Toggle HUD (H)">HUD</button>
+          <button id="igp-fullscreen-btn" class="glass-btn glass-btn-sm" type="button" data-i18n-title="preview_fullscreen" title="Fullscreen (F)" aria-label="Fullscreen">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 3 21 3 21 9" />
+              <polyline points="9 21 3 21 3 15" />
+              <line x1="21" y1="3" x2="14" y2="10" />
+              <line x1="3" y1="21" x2="10" y2="14" />
+            </svg>
+          </button>
           <button id="igp-close-btn" class="glass-btn glass-btn-sm" type="button" aria-label="Close">✕</button>
         </div>
       </div>
@@ -919,6 +1131,74 @@
         <button id="update-open-btn" class="glass-btn" type="button" data-i18n="update_open_github">Open GitHub</button>
         <button id="update-later-btn" class="glass-btn" type="button" data-i18n="update_later">Later</button>
         <button id="update-install-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="update_install_now" style="display: none;">Update &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Crop Studio Modal -->
+  <div id="crop-modal" class="modal-backdrop">
+    <div class="glass-modal crop-modal">
+      <div class="card-header">
+        <div class="form-row" style="min-width: 0;">
+          <span id="crop-modal-title" class="card-title" style="font-size: 15px;" data-i18n="crop_image_title">Crop</span>
+          <span id="crop-filename" class="badge-pill mono" style="display: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+          <span id="crop-dims-badge" class="badge-pill accent mono" style="display: none;"></span>
+        </div>
+        <button id="crop-close-btn" class="glass-btn glass-btn-sm" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="crop-toolbar">
+        <div id="crop-ratio-seg" class="segmented">
+          <button class="segmented-btn active" type="button" data-ratio="0">Free</button>
+          <button class="segmented-btn" type="button" data-ratio="1">1:1</button>
+          <button class="segmented-btn" type="button" data-ratio="1.777778">16:9</button>
+          <button class="segmented-btn" type="button" data-ratio="1.333333">4:3</button>
+          <button class="segmented-btn" type="button" data-ratio="1.5">3:2</button>
+        </div>
+
+        <div class="form-row crop-coords-group">
+          <label class="muted-text">X <input id="crop-x-input" class="glass-input mono crop-num-input" type="number" min="0" /></label>
+          <label class="muted-text">Y <input id="crop-y-input" class="glass-input mono crop-num-input" type="number" min="0" /></label>
+          <label class="muted-text">W <input id="crop-w-input" class="glass-input mono crop-num-input" type="number" min="1" /></label>
+          <label class="muted-text">H <input id="crop-h-input" class="glass-input mono crop-num-input" type="number" min="1" /></label>
+          <button id="crop-reset-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="custom_reset">Reset</button>
+        </div>
+      </div>
+
+      <div id="crop-json-options" class="crop-subbar" style="display: none;">
+        <div class="form-row">
+          <label class="hint-text" for="crop-json-mode" data-i18n="crop_edge_mode">Edge shapes:</label>
+          <select id="crop-json-mode" class="glass-select" style="width: auto;">
+            <option value="mask_edge">Keep edge shapes (FH6 boundary masked)</option>
+            <option value="inside_only">Inside only (fewer layers)</option>
+          </select>
+        </div>
+        <span id="crop-json-estimate" class="badge-pill mono"></span>
+      </div>
+
+      <div id="crop-image-options" class="crop-subbar" style="display: none;">
+        <label class="custom-check-label" for="crop-replace-queue">
+          <input id="crop-replace-queue" type="checkbox" />
+          <span data-i18n="crop_replace_queue">Replace original image in queue</span>
+        </label>
+      </div>
+
+      <div id="crop-viewport" class="glass-recessed crop-viewport">
+        <canvas id="crop-canvas"></canvas>
+        <div id="crop-loading" class="igp-loading" style="display: none;">Loading…</div>
+      </div>
+
+      <div id="crop-result-banner" class="crop-result-banner" style="display: none;">
+        <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0;">
+          <strong id="crop-result-title" style="font-size: 12.5px;"></strong>
+          <span id="crop-result-details" class="mono" style="font-size: 11.5px;"></span>
+        </div>
+        <button id="crop-go-import-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" data-i18n="crop_go_import">Open in Import</button>
+      </div>
+
+      <div class="form-row" style="justify-content: flex-end;">
+        <button id="crop-cancel-btn" class="glass-btn" type="button" data-i18n="crop_close">Close</button>
+        <button id="crop-apply-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="crop_apply">Save Crop</button>
       </div>
     </div>
   </div>

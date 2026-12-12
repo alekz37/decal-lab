@@ -21,6 +21,8 @@ export class InGamePreviewModal {
     this.customColor = "#2463eb";
     this.showGrid = true;
     this.showGloss = true;
+    this.isFullscreen = false;
+    this.hudHidden = false;
     this.visibleLayers = 0;
 
     this.isDragging = false;
@@ -39,10 +41,14 @@ export class InGamePreviewModal {
 
     this.els = {
       modal: document.getElementById("ingame-preview-modal"),
+      modalDialog: document.querySelector("#ingame-preview-modal .ingame-modal"),
       filename: document.getElementById("igp-filename"),
       meta: document.getElementById("igp-meta"),
       switchBtn: document.getElementById("igp-switch-source-btn"),
+      cropBtn: document.getElementById("igp-crop-btn"),
       openFileBtn: document.getElementById("igp-open-file-btn"),
+      hudToggleBtn: document.getElementById("igp-hud-toggle-btn"),
+      fullscreenBtn: document.getElementById("igp-fullscreen-btn"),
       closeBtn: document.getElementById("igp-close-btn"),
       swatchesWrap: document.getElementById("igp-surface-swatches"),
       swatches: Array.from(document.querySelectorAll("#igp-surface-swatches .igp-swatch")),
@@ -78,6 +84,28 @@ export class InGamePreviewModal {
 
     els.openFileBtn.addEventListener("click", () => this.openFilePicker());
     els.switchBtn.addEventListener("click", () => this._toggleLinkedView());
+    if (els.cropBtn) {
+      els.cropBtn.addEventListener("click", () => {
+        if (!this.data || !this.data.path || !this.app.cropModal) return;
+        const kind = this.data.kind;
+        const path = this.data.path;
+        this.close();
+        this.app.cropModal.open(kind, path);
+      });
+    }
+    if (els.fullscreenBtn) {
+      els.fullscreenBtn.addEventListener("click", () => this.toggleFullscreen());
+    }
+    if (els.hudToggleBtn) {
+      els.hudToggleBtn.addEventListener("click", () => this.toggleHud());
+    }
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement && this.isFullscreen) {
+        this._applyFullscreenClasses(false);
+        this._syncCanvasSize();
+        if (this.data) this.fitToView();
+      }
+    });
 
     for (const swatch of els.swatches) {
       swatch.addEventListener("click", () => {
@@ -166,6 +194,9 @@ export class InGamePreviewModal {
     const token = ++this.loadToken;
     this.isOpen = true;
     this.els.modal.classList.add("open");
+    if (options.fullscreen) {
+      this.toggleFullscreen(true, { skipFit: true });
+    }
     this.els.loading.style.display = "block";
     this._syncCanvasSize();
 
@@ -206,6 +237,9 @@ export class InGamePreviewModal {
     const { els } = this;
     els.filename.textContent = res.name || "";
     els.filename.style.display = res.name ? "inline-flex" : "none";
+    if (els.cropBtn) {
+      els.cropBtn.style.display = res.path ? "inline-flex" : "none";
+    }
 
     const dims = res.width && res.height ? `${res.width}×${res.height}` : "";
     const layers = typeof res.layer_count === "number" && res.layer_count > 0 ? `${res.layer_count} layers` : "";
@@ -263,10 +297,61 @@ export class InGamePreviewModal {
     }
   }
 
+  _applyFullscreenClasses(active) {
+    this.isFullscreen = Boolean(active);
+    this.els.modal.classList.toggle("is-fullscreen", this.isFullscreen);
+    if (this.els.modalDialog) {
+      this.els.modalDialog.classList.toggle("is-fullscreen", this.isFullscreen);
+    }
+    if (this.els.fullscreenBtn) {
+      this.els.fullscreenBtn.classList.toggle("active", this.isFullscreen);
+    }
+    if (!this.isFullscreen && this.hudHidden) {
+      this.toggleHud(false);
+    }
+  }
+
+  async toggleFullscreen(force, opts = {}) {
+    const next = typeof force === "boolean" ? force : !this.isFullscreen;
+    this._applyFullscreenClasses(next);
+    try {
+      if (next && !document.fullscreenElement && this.els.modal.requestFullscreen) {
+        await this.els.modal.requestFullscreen();
+      } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch (_) {
+      // Fallback: CSS 100vw x 100vh fullscreen inside window
+    }
+    requestAnimationFrame(() => {
+      this._syncCanvasSize();
+      if (!opts.skipFit && this.data) {
+        this.fitToView();
+      }
+    });
+  }
+
+  toggleHud(force) {
+    this.hudHidden = typeof force === "boolean" ? force : !this.hudHidden;
+    if (this.els.modalDialog) {
+      this.els.modalDialog.classList.toggle("hud-hidden", this.hudHidden);
+    }
+    if (this.els.hudToggleBtn) {
+      this.els.hudToggleBtn.classList.toggle("active", this.hudHidden);
+    }
+    requestAnimationFrame(() => {
+      this._syncCanvasSize();
+      if (this.data) this.fitToView();
+    });
+  }
+
   close() {
     this.isOpen = false;
     this.isDragging = false;
     this.els.viewport.classList.remove("dragging");
+    if (this.isFullscreen) {
+      this.toggleFullscreen(false, { skipFit: true });
+    }
     this.els.modal.classList.remove("open");
     if (this.crispTimer) {
       clearTimeout(this.crispTimer);
@@ -450,7 +535,17 @@ export class InGamePreviewModal {
 
     if (e.key === "Escape") {
       e.preventDefault();
-      this.close();
+      if (this.isFullscreen) {
+        this.toggleFullscreen(false);
+      } else {
+        this.close();
+      }
+    } else if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      this.toggleFullscreen();
+    } else if (e.key === "h" || e.key === "H") {
+      e.preventDefault();
+      this.toggleHud();
     } else if (e.key === "+" || e.key === "=") {
       e.preventDefault();
       this.zoomBy(1.25);

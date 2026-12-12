@@ -54,6 +54,7 @@ export class RegionTab {
       stopBtn: document.getElementById("reg-stop-btn"),
       viewSeg: document.getElementById("reg-view-seg"),
       openPreviewBtn: document.getElementById("reg-open-preview-btn"),
+      expandPreviewBtn: document.getElementById("reg-expand-preview-btn"),
       canvas: document.getElementById("reg-canvas"),
       stageImg: document.getElementById("reg-stage-img"),
       stageEmpty: document.getElementById("reg-stage-empty"),
@@ -137,6 +138,9 @@ export class RegionTab {
     els.saveJsonBtn.addEventListener("click", () => callApi("region_save_result_json"));
     els.openFolderBtn.addEventListener("click", () => callApi("region_open_result_folder"));
     els.openPreviewBtn.addEventListener("click", () => this.openInGamePreview());
+    if (els.expandPreviewBtn) {
+      els.expandPreviewBtn.addEventListener("click", () => this.openInGamePreview({ fullscreen: true }));
+    }
 
     this._bindCanvasEvents();
 
@@ -638,9 +642,14 @@ export class RegionTab {
     }
   }
 
-  openInGamePreview() {
-    if (this.baseJsonPath && this.app.ingamePreview) {
-      this.app.ingamePreview.open("json", this.baseJsonPath);
+  openInGamePreview(options = {}) {
+    if (!this.app.ingamePreview) return;
+    if (this.viewMode === "original" && this.imagePath) {
+      this.app.ingamePreview.open("image", this.imagePath, { forceImage: true, ...options });
+    } else if (this.baseJsonPath) {
+      this.app.ingamePreview.open("json", this.baseJsonPath, options);
+    } else if (this.imagePath) {
+      this.app.ingamePreview.open("image", this.imagePath, options);
     }
   }
 }

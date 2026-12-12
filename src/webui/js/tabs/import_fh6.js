@@ -23,7 +23,9 @@ export class ImportTab {
       previewImg: document.getElementById("imp-preview-img"),
       previewEmpty: document.getElementById("imp-preview-empty"),
       previewName: document.getElementById("imp-preview-filename"),
+      cropBtn: document.getElementById("imp-crop-btn"),
       openPreviewBtn: document.getElementById("imp-open-preview-btn"),
+      expandPreviewBtn: document.getElementById("imp-expand-preview-btn"),
     };
     this._bindEvents();
   }
@@ -46,6 +48,16 @@ export class ImportTab {
     });
     if (els.openPreviewBtn) {
       els.openPreviewBtn.addEventListener("click", () => this.openInGamePreview());
+    }
+    if (els.cropBtn) {
+      els.cropBtn.addEventListener("click", () => {
+        if (this.selectedJsonPath && this.app.cropModal) {
+          this.app.cropModal.open("json", this.selectedJsonPath);
+        }
+      });
+    }
+    if (els.expandPreviewBtn) {
+      els.expandPreviewBtn.addEventListener("click", () => this.openInGamePreview({ fullscreen: true }));
     }
     if (els.previewImg) {
       els.previewImg.addEventListener("dblclick", () => this.openInGamePreview());
@@ -161,10 +173,10 @@ export class ImportTab {
     this.els.previewName.style.display = "none";
   }
 
-  openInGamePreview() {
+  openInGamePreview(options = {}) {
     if (!this.app.ingamePreview) return;
     if (this.selectedJsonPath) {
-      this.app.ingamePreview.open("json", this.selectedJsonPath);
+      this.app.ingamePreview.open("json", this.selectedJsonPath, options);
     } else {
       this.app.ingamePreview.openFilePicker();
     }

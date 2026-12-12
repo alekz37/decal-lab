@@ -533,7 +533,7 @@ body {
   position: relative;
   overflow: hidden;
   padding: 14px;
-  background-color: #101216;
+  background-color: var(--stage-bg);
   background-image:
     linear-gradient(45deg, rgba(255, 255, 255, 0.02) 25%, transparent 25%),
     linear-gradient(-45deg, rgba(255, 255, 255, 0.02) 25%, transparent 25%),
@@ -766,7 +766,7 @@ body {
   cursor: grab;
   user-select: none;
   touch-action: none;
-  background: #14161b;
+  background: var(--igp-bg);
 }
 
 .igp-viewport.dragging {
@@ -1005,4 +1005,180 @@ body {
 .char-lib-cell:hover {
   background: rgba(255, 255, 255, 0.14);
   border-color: var(--accent);
+}
+
+/* Unobtrusive OLED Theme Toggle */
+.oled-toggle-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.oled-toggle-btn:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--glass-border);
+}
+
+.oled-toggle-btn.active {
+  opacity: 0.9;
+  color: var(--accent);
+  background: rgba(10, 132, 255, 0.14);
+  border-color: rgba(10, 132, 255, 0.35);
+}
+
+body.oled-mode .glass-surface,
+body.oled-mode .glass-dock {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.oled-mode .stage-viewport {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.015) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.015) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.015) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.015) 75%);
+}
+
+/* Fullscreen Preview & Stage Expand Trigger */
+.stage-expand-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--glass-border-strong);
+  background: rgba(10, 12, 16, 0.72);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity var(--transition-fast), color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
+}
+
+.stage-expand-btn:hover {
+  opacity: 1;
+  color: #ffffff;
+  background: rgba(20, 24, 32, 0.92);
+  transform: scale(1.04);
+}
+
+.modal-backdrop.is-fullscreen {
+  padding: 0;
+}
+
+.ingame-modal.is-fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  border: 0;
+  padding: 10px 14px;
+}
+
+.ingame-modal.hud-hidden .igp-toolbar,
+.ingame-modal.hud-hidden .igp-hud,
+.ingame-modal.hud-hidden .igp-layer-bar {
+  display: none !important;
+}
+
+#igp-fullscreen-btn.active,
+#igp-hud-toggle-btn.active {
+  background: rgba(10, 132, 255, 0.22);
+  border-color: rgba(66, 165, 255, 0.55);
+  color: #ffffff;
+}
+
+/* Crop Studio Modal */
+.crop-modal {
+  width: min(92vw, 1120px);
+  height: min(90vh, 800px);
+  max-height: 92vh;
+  padding: 14px 16px;
+  gap: 10px;
+}
+
+.crop-toolbar,
+.crop-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-subcard);
+  background: var(--glass-bg-recessed);
+  border: 1px solid var(--glass-border);
+}
+
+.crop-coords-group label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.crop-num-input {
+  width: 68px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+
+.crop-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-subcard);
+  background: var(--igp-bg);
+}
+
+#crop-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.crop-result-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--emerald-bg);
+  border: 1px solid rgba(48, 209, 88, 0.38);
+  color: #d1fae5;
+}
+
+/* Draw Studio */
+.draw-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+
+#draw-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
 }

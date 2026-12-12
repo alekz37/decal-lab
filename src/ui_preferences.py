@@ -14,6 +14,7 @@ PREFERENCES_PATH = DATA_ROOT / "runtime" / "settings" / "ui_preferences.json"
 # means "never chosen" and the app falls back to English.
 SUPPORTED_UI_LANGUAGES = ("en", "pt-br", "zh", "zh-tw", "ko", "es")
 SUPPORTED_UI_GLASS_MODES = ("full", "eco")
+SUPPORTED_UI_THEMES = ("glass", "oled")
 
 
 def _default_preferences() -> Dict[str, Any]:
@@ -27,6 +28,7 @@ def _default_preferences() -> Dict[str, Any]:
         "generator_parallel_jobs": 1,
         "ui_language": "",
         "ui_glass_mode": "full",
+        "ui_theme": "glass",
     }
 
 
@@ -55,6 +57,8 @@ def load_ui_preferences() -> Dict[str, Any]:
         prefs["ui_language"] = ""
     glass_mode = str(prefs.get("ui_glass_mode") or "full").strip().lower()
     prefs["ui_glass_mode"] = glass_mode if glass_mode in SUPPORTED_UI_GLASS_MODES else "full"
+    theme = str(prefs.get("ui_theme") or "glass").strip().lower()
+    prefs["ui_theme"] = theme if theme in SUPPORTED_UI_THEMES else "glass"
     return prefs
 
 

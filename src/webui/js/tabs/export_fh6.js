@@ -16,6 +16,7 @@ export class ExportTab {
       previewFilename: document.getElementById("exp-preview-filename"),
       sendImportBtn: document.getElementById("exp-send-import-btn"),
       openPreviewBtn: document.getElementById("exp-open-preview-btn"),
+      expandPreviewBtn: document.getElementById("exp-expand-preview-btn"),
       previewImg: document.getElementById("exp-preview-img"),
       previewEmpty: document.getElementById("exp-preview-empty"),
     };
@@ -37,6 +38,13 @@ export class ExportTab {
         this.app.ingamePreview.open("json", this.exportedPath);
       }
     });
+    if (els.expandPreviewBtn) {
+      els.expandPreviewBtn.addEventListener("click", () => {
+        if (this.exportedPath && this.app.ingamePreview) {
+          this.app.ingamePreview.open("json", this.exportedPath, { fullscreen: true });
+        }
+      });
+    }
     els.sendImportBtn.addEventListener("click", async () => {
       if (!this.exportedPath) return;
       const res = await callApi("add_json_paths", [this.exportedPath]);
