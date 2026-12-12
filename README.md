@@ -1,56 +1,66 @@
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/d4f48f71-d76e-4ffe-9fb1-0b075d79bf05" alt="forza-painter FH6 logo" width="720">
+  <img src="https://github.com/user-attachments/assets/d4f48f71-d76e-4ffe-9fb1-0b075d79bf05" alt="forza-painter FH6 Enhanced logo" width="720">
 </p>
 
-<h1 align="center">forza-painter FH6</h1>
+<h1 align="center">forza-painter FH6 Enhanced</h1>
 
 <p align="center">
-  <strong>Image to Forza Horizon 6 Vinyl Group generator and importer.</strong>
-</p>
-
-<p align="center">
-  <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">中文</a> ·
-  <a href="README.ko-KR.md">한국어</a>
-  <a href="README.es-MX.md">Español</a>
+  <strong>High-speed native GPU (Rust + OpenCL) image-to-vinyl generator, Liquid Glass desktop UI, and Forza Horizon 6 Vinyl Group importer.</strong>
 </p>
 
 <p align="center">
-  <code>v2.0.0</code> · <code>Windows</code> · <code>Forza Horizon 6</code> · <code>GPU/OpenCL</code> · <code>One-file EXE</code>
+  <code>v2.0.1</code> · <code>Windows</code> · <code>Forza Horizon 6</code> · <code>Rust + OpenCL Turbo GPU</code> · <code>Liquid Glass UI</code> · <code>One-file EXE</code>
 </p>
 
 <p align="center">
-  <a href="https://github.com/bvzrays/forza-painter-fh6/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=bvzrays/forza-painter-fh6" alt="Contributors" />
-  </a>
+  Forked from <a href="https://github.com/bvzrays/forza-painter-fh6">bvzrays/forza-painter-fh6</a> ·
+  <a href="https://github.com/alekz37/forza-painter-fh6-enhanced/releases">Download Releases</a> ·
+  <a href="docs/TURBO_FORK_COMPARISON.md">Turbo Architecture &amp; Benchmarks</a>
 </p>
 
-Convert PNG/JPG/BMP images into Forza Horizon 6 Vinyl Group layers. The app handles generation, preview, and import in one desktop window; normal users do not need Python, `.venv`, batch files, or manual memory addresses.
+---
 
-> **Download the EXE:** get `forza-painter-fh6-enhanced-v2.0.0.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases) and run it directly.
-> **Turbo GPU Fork (`forza-painter-turbo`):** this fork includes a native Rust + OpenCL GPU generator (20x–31x faster on RTX 4080 SUPER with higher PSNR and lower DeltaE per layer) while keeping the legacy generator as fallback. See [docs/TURBO_FORK_COMPARISON.md](docs/TURBO_FORK_COMPARISON.md) for the full comparison and benchmarks.
-> **Preset Market:** browse shared images, presets, and JSON packages at https://painter6.com or use the new in-app market banner.
-> **If the result looks blurry:** raise `Random samples` first. Values above **200000** usually make a major quality difference; higher values are clearer but take much longer to generate.
-> **Import can take time:** v1.4.1+ tries multiple FH6 template locators and can spend up to 5 minutes finding the safe layer table. Keep FH6 in Vinyl Group Editor, do not switch menus, and export a detailed log if it still fails.
-| What it does | Details |
+**forza-painter FH6 Enhanced** converts PNG, JPG, and BMP images—as well as Unicode text and pixel art—into Forza Horizon 6 Vinyl Group layers and imports them directly into the active FH6 Vinyl Group Editor. Normal users only need the standalone Windows `.exe`—no Python installation, `.venv`, GPU SDK, or manual memory addresses required.
+
+> **Download the EXE:** grab `forza-painter-fh6-enhanced-v2.0.1.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases) and run it from a normal writable folder.
+> **Upstream & Fork Comparison:** this repository is an enhanced fork of [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6), introducing the native `forza-painter-turbo.exe` OpenCL engine, dynamic multi-shape primitives, and the Liquid Glass UI while preserving 100% compatibility with FH6 workflows and keeping the legacy `forza-painter-geometrize-go.exe` engine as an automatic fallback. See [docs/TURBO_FORK_COMPARISON.md](docs/TURBO_FORK_COMPARISON.md) for the full technical comparison.
+
+---
+
+## What's New in This Fork
+
+| Component | What This Fork Introduces |
 | --- | --- |
-| Generate JSON | Convert images into geometry JSON with the bundled GPU/OpenCL generator. |
-| Preview output | Show source and generated geometry previews inside the app. |
-| Import to FH6 | Import JSON into the currently open FH6 Vinyl Group Editor. |
-| Safe FH6 workflow | Auto-locate and verify the editable layer table before writing. |
-| Full-shape import/export | Experimental type-code import on the Import page and current-group export on the Export page. |
-| Preset Market | Open https://painter6.com from the app to browse shared images, presets, and JSON packages. |
-| Update check | Check for new versions on startup and show changelog notes when available. |
+| **Native Rust + OpenCL Turbo Engine** (`forza-painter-turbo.exe`) | 100% VRAM-resident pipeline: on-GPU `PCG32` RNG, GPU prefix-sum CDF importance sampling (`80%` error-weighted + `20%` exploration), Sobel edge-aligned sampling, 6-round surgical hill-climb (including Oklab RGB micro-polish), perceptual edge/saliency pixel weighting (`perceptualWeight`), Top-K disjoint spatial batching (up to 8 non-overlapping shapes per step), atomic GPU occlusion culling, and distance-weighted alpha contour protection. Loads `OpenCL.dll` dynamically at runtime (zero SDK dependencies), chunks dispatches under `< 50 ms` (anti-TDR), writes previews asynchronously, and retries locked Windows files (`os error 5`). Legacy `forza-painter-geometrize-go.exe` remains available as a fallback in the UI. |
+| **Dynamic Multi-Shape Primitives** | Automatically selects the best primitive per layer (`dynamic`) or locks to `ellipses` (type `16`), `rectangles` (type `2`), `triangles` (type `4`, FH6 `Primitives/3`), or `semicircles` / Half Circles (type `32`, FH6 `Primitives/9`) with full parity across OpenCL kernels, Python/WebUI previews, Region Paint, and FH6 import. |
+| **Liquid Glass UI** (`pywebview` + Edge WebView2) | Replaces legacy Tkinter with a dark, modern multi-tab desktop window (**Generate JSON**, **Import**, **Region Paint**, **Text Vinyl**, **Export**, **Tools**), an interactive **In-Game Vinyl Preview Modal**, 6 UI languages, GPU device selector, and parallel multi-image queue. |
+
+---
+
+## Performance Benchmarks (NVIDIA GeForce RTX 4080 SUPER)
+
+Measured with [`tests/benchmarks/bench_generators.py`](tests/benchmarks/bench_generators.py) using the `c. balanced - good quality and speed.ini` profile (`1400×1400` for `logo`/`scene`, `1024×1024` transparent for `sprite`, 500 layers):
+
+| Test / Image | Legacy (`Geometrize-Go`) | Turbo GPU (`forza-painter-turbo`) | Gain vs Legacy |
+| --- | --- | --- | --- |
+| **`bench_logo`** (`1400×1400`) | `70.36 s` · `28.04 dB` · `ΔE 2.46` | **`1.49 s` · `29.26 dB` · `ΔE 0.82`** | **47.2× faster**, `+1.22 dB PSNR`, `3.0×` lower color error |
+| **`bench_scene`** (`1400×1400`) | `65.90 s` · `27.47 dB` · `ΔE 5.71` | **`1.51 s` · `27.48 dB` · `ΔE 4.30`** | **43.6× faster**, `+0.01 dB PSNR`, `25%` lower color error |
+| **`bench_sprite`** (`1024×1024` alpha) | `43.19 s` · `32.84 dB` · `ΔE 0.50` | **`1.66 s` · `34.20 dB` · `ΔE 0.18`** | **26.0× faster**, `+1.36 dB PSNR`, `2.8×` lower color error |
+
+- **Full `balanced` preset (1800 layers at `1400×1400`)**: `bench_logo` finishes in **`4.46 s`** (`2.48 ms/layer`, `PSNR = 29.99 dB`, `ΔE = 0.34`) and `bench_scene` in **`4.06 s`** (`2.25 ms/layer`, `PSNR = 32.06 dB`, `ΔE = 1.75`)—compared to ~4 minutes estimated on the legacy engine.
+- See [docs/TURBO_FORK_COMPARISON.md](docs/TURBO_FORK_COMPARISON.md) for the complete architecture breakdown and additional measurements.
+
+---
 
 ## Quick Start
 
-1. Download `forza-painter-fh6-enhanced-v2.0.0.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases).
-2. Put the EXE in a normal writable folder, for example `Desktop\forza-painter-fh6`.
-3. Double-click the EXE. For FH6 import, run it as administrator if Windows blocks process access.
-4. In FH6, open `Create Vinyl Group` / `Vinyl Group Editor`, load a sphere template, then `Ungroup` it.
-5. In the app, generate JSON, open the `Import` page, enter the exact template layer count, then import.
+1. Download `forza-painter-fh6-enhanced-v2.0.1.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases). *(Normal users do not need GitHub's `Source code` ZIP.)*
+2. Place the `.exe` in a normal writable folder (for example `Desktop\forza-painter-fh6`).
+3. Double-click the `.exe` (run as **Administrator** if Windows blocks process memory access during FH6 import).
+4. In Forza Horizon 6, open `Create Vinyl Group` / `Vinyl Group Editor`, load a plain white circle/sphere template, and **Ungroup** it. Note the exact layer count shown in-game.
+5. In the app, generate your JSON on the **Generate JSON** tab using the `Turbo GPU` engine, switch to **Import**, select `forzahorizon6.exe`, enter the exact template layer count, and click **Import JSON**.
 
-Do not download GitHub's automatic `Source code` ZIP unless you are developing the project. Normal users only need the `.exe`.
+---
 
 ## Preview
 
@@ -77,120 +87,125 @@ Do not download GitHub's automatic `Source code` ZIP unless you are developing t
   </tr>
 </table>
 
-## Generate JSON
+---
 
-1. Open the `Generate JSON` page.
-2. Click `Add images` and choose PNG/JPG/BMP images.
-3. Select a quality preset.
-4. Optional: pick a `Graphics card`. `Automatic (best GPU)` lets the generator choose; select a card to pin generation to it, for example to keep it off the GPU that runs the game.
-5. Optional: raise `Parallel images` when several images are queued. See [Parallel images](#parallel-images) below.
-6. Optional: enable `Use custom settings` to change output layers, resolution, random samples, and mutated samples.
-7. Click the fixed bottom `Start generating` button.
-8. Wait for the preview and logs to update.
+## Turbo Presets (`config/settings/turbo/`)
 
-Generated JSON and checkpoints are saved beside the app in `out/<image name>/<extension>/`. Original images used for generation are backed up in `image/<extension>/`. For example, `logo.png` outputs go to `out/logo/png/`, while `logo.jpg` outputs go to `out/logo/jpg/`.
+The fork includes six dedicated Turbo presets tuned for `forza-painter-turbo.exe` alongside the legacy presets in `config/settings/`:
 
-One image can generate multiple checkpoint JSON files. Prefer the highest-layer JSON that matches your template; for example, use `image.3000.json` or the final `image.json` with a 3000-layer template. Importing a 500-layer JSON into a 3000-layer template will look blurry.
+| Preset | Output Layers | Max Resolution | Random Samples | `batchK` | `shapeMode` | Use Case |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| **1. Turbo Draft** | `1000` | `1200 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview |
+| **2. Turbo Balanced** | `1800` | `1600 px` | `96,000` | `0` (auto) | `dynamic` | Recommended default |
+| **3. Turbo Compact** | `1200` | `2048 px` | `160,000` | `2` | `dynamic` | Conserve layers for logos & multi-group liveries |
+| **4. Turbo High** | `2400` | `2048 px` | `140,000` | `4` | `dynamic` | Crisp final export |
+| **5. Turbo Ultra** | `2800` | `2560 px` | `196,608` | `2` | `dynamic` | Fine detail (anime, portraits, fine art) |
+| **6. Turbo Master** | `2950` | `3000 px` | `262,144` | `1` (sequential) | `dynamic` | Maximum quality with 50-layer headroom under FH6's 3000-layer cap |
 
-### Parallel images
+### Custom Settings & Engine Controls
+- **`GPU engine`**: switch between **Turbo GPU** (default when `bin/forza-painter-turbo.exe` is present) and **Legacy** (`forza-painter-geometrize-go.exe`).
+- **`shapeMode`**: `dynamic` (auto-picks across primitives), `ellipses`, `rectangles`, `triangles`, or `semicircles`.
+- **`batchK`**: `0` (auto 1–8 non-overlapping layers/step), `1` (strictly sequential), or `2–16` max batch size.
+- **`perceptualWeight`**: controls edge/saliency error weighting in the Turbo OpenCL kernels.
+- **`Graphics card` & `Parallel images`**: pin OpenCL execution to a specific GPU or queue multiple images concurrently (`1–4`).
 
-The generator alternates a single-threaded CPU phase (picking candidate shapes) with a GPU phase (scoring them), so a single run leaves the GPU idle for roughly 40% of every layer. Running several images at once fills those gaps.
+---
 
-| Parallel images | Throughput |
-| ---: | --- |
-| 1 | baseline |
-| 2 | ~1.5x |
-| 3 | ~1.9x |
+## Core Workflows
 
-Measured on an RX 9070 XT. This only helps when more than one image is queued — a single image takes the same time at any setting. Above 1, the per-layer ETA is replaced by an image counter and each log line is prefixed with the image name. Each parallel job is a separate generator process with its own copy of the image on the GPU, so keep an eye on VRAM with high `maxResolution` presets.
+### Generate JSON
+1. Open the **Generate JSON** tab and click **Add images** (or drag and drop PNG/JPG/BMP files).
+2. Choose `Turbo GPU` (or `Legacy`) and pick a preset—or enable **Use custom settings** to tune `stopAt`, `maxResolution`, `randomSamples`, `mutatedSamples`, `shapeMode`, `batchK`, and `perceptualWeight`.
+3. Optionally select a **Graphics card** and set **Parallel images** when processing a queue.
+4. Click **Start generating** and inspect the live preview or open the interactive **In-Game Vinyl Preview Modal** to see how layers look inside FH6 bounds.
 
-| Preset | Output layers | Random samples | Use case |
-| --- | ---: | ---: | --- |
-| extremely fast | 500 | 30000 | Quick composition checks |
-| fast | 1000 | 60000 | Quick usable drafts |
-| balanced | 1800 | 120000 | Recommended default |
-| slow | 2500 | 220000 | Final quality; starts using the 200k+ quality range |
-| super slow | 3000 | 350000 | Best clarity, very slow |
+Outputs are archived per image and extension in `out/<image stem>/<ext>/`, while source images are backed up to `image/<ext>/`. Always prefer the final `.json` (or highest checkpoint matching your template layer count) for import.
 
-## Import JSON
+### Import to FH6 & Full-Shape Export
+1. Keep FH6 open inside **Vinyl Group Editor** with an **ungrouped** sphere/circle template.
+2. On the **Import** tab, click **Refresh**, select `forzahorizon6.exe`, and enter the exact in-game template layer count.
+3. Add a `.json` file (or click **Use generated JSON**), leave advanced address fields empty, and click **Import JSON**.
+4. **4-layer FH6 boundary rule**: FH6 uses 4 boundary layers to store bounds and cover properly (for example, a 3000-layer template holds up to ~2996 drawable shapes).
+5. **Full-shape / Type-code JSONs**: Import auto-detects multi-primitive/type-code JSONs, Kloudy/Fabric handmade JSONs, and Text Vinyl outputs, writing visual fields and the 16-bit shape word (`0x7A`) without touching volatile resource pointers (`0xA8`). After full-shape import, **save and reopen** the vinyl group in FH6 so stale template resources refresh.
+6. **Export tab**: read-only export of the currently open editable FH6 vinyl group into type-code JSON.
 
-1. Start FH6 and keep `Vinyl Group Editor` open.
-2. Load or create a template made from many simple sphere layers.
-3. `Ungroup` the template and remember the exact in-game layer count.
-4. In the app, open `Import`, click `Refresh`, and select `forzahorizon6.exe`.
-5. Enter the exact template layer count.
-6. Add the generated `.json`, or click `Use generated JSON`.
-7. Leave advanced address fields empty and click `Import JSON`.
+### Region Paint
+Iteratively refine specific areas without wasting layers on already-clean regions:
+1. Load an image, pick a profile, verify the **Total budget**, and run **Start First Pass**.
+2. Use the **Rectangle** or **Ellipse** tools on the left canvas to draw include regions (red) or toggle **Exclude Mode** (black) to protect areas. Shapes can be moved, resized, and rotated.
+3. Click **Paint Selected Region** to add layers exclusively inside the active mask, inspect the **Heatmap** tab for layer density, and roll back or branch anytime via non-destructive **Pass History** checkpoints.
 
-FH needs 4 extra boundary layers to save the cover and apply bounds correctly. Example: a 1000-layer JSON should use at least a 1004-layer template; a 3000-layer template can import about 2996 drawable shapes.
+### Text Vinyl
+Generate FH6 type-code JSON directly from typed Unicode text (**Latin**, **Japanese**, **Korean**, **Simplified/Traditional Chinese**):
+- Browse discovered system fonts or upload `.ttf` / `.otf` / `.ttc` files.
+- Enter exact `#RRGGBB` colors with the Forza HSB converter and shared color swatches.
+- Import the resulting JSON on the **Import** tab using a plain white circle template, then save and reload in FH6.
 
-## Experimental Full-Shape Import/Export
+---
 
-v1.8.1 adds a new Region Paint tab for iterative region-focused painting; v1.8.0 adds FH6 type-code JSON research support directly to the main workflow: import full-shape/type-code JSONs from the `Import` page, and export the current editable FH6 group from the `Export` page.
+## Important Rules & Runtime Files
 
-Use this only for full-shape JSONs. Normal generated ellipse JSON should still use the regular `Import` page.
+- The FH6 template **must be ungrouped** before importing, and the layer count in the app must match the game exactly.
+- Do not switch FH6 menus during auto-locate or import (initial template location can take up to 5 minutes).
+- Transparent PNG regions are preserved and not imported as solid background shapes.
+- **External folders created beside the EXE:**
+  - `out/` — generated JSONs and checkpoints organized as `out/<image stem>/<ext>/`
+  - `image/` — backups of source images grouped by extension
+  - `runtime/` — logs, session state, UI preferences, and Region Paint workspaces
+  - `webui-data/` — WebView2 local browser/UI cache
+  - `config/settings/` — bundled and custom `.ini` presets
 
-- Export is read-only and validates the editable FH6 layer table before writing JSON.
-- Import auto-detects full-shape/type-code JSONs from the normal JSON list and expects a saved/reopened plain white circle template, usually 3000 layers, ungrouped before import.
-- Supported full-shape JSON markers include `type_word`, `shape_word`, FH6 full type codes, Kloudy/Fabric handmade JSON fields, font-shape fields, and simple primitive names like `Circle`, `Square`, `Triangle`, and `Ellipse`.
-- Type-code JSON previews use bundled FH6 vinyl vertex resources, so multi-shape JSONs from the new exporter and Kloudy/Fabric-style handmade JSONs can be previewed without rectangle fallbacks.
-- Mask layers are previewed as transparent cutouts against already drawn lower layers; FH6 UI thumbnails may still show the mask shape itself.
-- After full-shape import, save and reopen the vinyl group before judging the result; FH6 can keep showing stale live template resources in the current editor.
-- If full-shape import/export fails, the app shows a direct reminder for the important FH6/editor/template checks. Use `Export full-shape report` only when you need to send debug data.
-- The importer writes only stable visual fields and the 16-bit shape word at layer offset `0x7A`.
-- It does not copy volatile FH6 resource pointers such as `0xA8`.
-- After import completes, save and reload the FH6 vinyl group before judging stale UI thumbnails.
+---
 
-## Experimental Region Paint
+## Building from Source & Development
 
-Region Paint is an iterative painting workflow that generates a base layer pass across the whole image, then lets you select regions (using Rectangle or Ellipse tools) and refine only those areas with additional layers.
+### Prerequisites
+- **Windows 10/11** with an OpenCL-capable GPU driver (NVIDIA / AMD / Intel)
+- **Rust toolchain** (`cargo` / `rustc`, Edition 2021) to build `engine/`
+- **Python 3.10+** with a project `.venv` (for the Liquid Glass UI, tests, and PyInstaller packaging)
 
-- Add a single image, choose a Quality Profile (which sets the Total budget from `stopAt`), and adjust First-pass and Region layers.
-- Click `Start First Pass` to generate base layers. A preview appears on the right canvas.
-- Use the Rectangle or Ellipse tool on the left canvas to draw a selection region. The red overlay shows your selection.
-- Check the `Exclude Mode` checkbox to draw exclusion zones (shown as a semi-transparent **black** overlay) instead. Use the `Toggle Include/Exclude` button to switch a selected shape between include and exclude. When include and exclude shapes overlap, exclude takes priority — `Paint Selected Region` will generate layers everywhere *except* the excluded areas.
-- Click `Paint Selected Region` to add more layers only inside that region. Repeat for each area.
-- After all passes, use `Open Result Folder` or `Save Result JSON` to get the final `base.json`.
-- Import the result JSON using the `Import` tab — same workflow as standard generation.
-- The remaining budget is shown next to `Remaining`. Each region pass consumes layers from this budget.
+### Build & Test the Native Turbo Engine
+```powershell
+# Run Rust unit tests
+cargo test --manifest-path engine\Cargo.toml
 
-## Important Rules
+# Build optimized release binary and update bin/
+cargo build --release --manifest-path engine\Cargo.toml
+Copy-Item engine\target\release\forza-painter-turbo.exe bin\forza-painter-turbo.exe -Force
+```
 
-- The FH6 template must be ungrouped before import.
-- The layer count in the app must exactly match the game.
-- Do not switch game menus while importing.
-- After restarting FH6, reloading the template, or changing layer count, import again with the new correct count.
-- If JSON has fewer layers than the template, unused template layers are hidden.
-- If JSON has more layers than the template, extra shapes are trimmed.
-- Transparent PNG backgrounds are not imported as visible backgrounds.
+### Run Python Tests & Benchmarks
+```powershell
+# Run the full Python test suite (contract tests, previews, Region Paint, Text Vinyl, UI bridge)
+.\.venv\Scripts\python.exe -m pytest -v
 
-## Runtime Files
+# Run Turbo vs Legacy quality & speed benchmarks
+.\.venv\Scripts\python.exe tests\benchmarks\bench_generators.py
+```
 
-The one-file EXE extracts its internal files temporarily and stores normal runtime data outside the EXE. The app shows the exact paths in the startup log.
+### Build the Standalone One-File EXE
+```powershell
+.\scripts\make_exe_release.ps1
+```
+Outputs `forza-painter-fh6-enhanced-v2.0.1.exe` and the release ZIP under `dist/`.
 
-Expected external folders beside the EXE:
-
-- `runtime/`: logs, generated session data, and temporary app files.
-- `webui-data/`: local browser/UI cache.
-
-These folders can be deleted when the app is closed if you want to reset local runtime data.
+---
 
 ## Troubleshooting
 
-- **EXE will not import into FH6:** close the app and run the EXE as administrator.
-- **GPU/OpenCL error:** update NVIDIA/AMD/Intel graphics drivers. The bundled generator uses OpenCL.
-- **Graphics card list is empty or a card is missing:** the app lists the cards the OpenCL ICD loader reports. Update the graphics drivers, then click `Refresh GPUs`. Intel GPUs can be listed but not pinned, because the Intel runtime exposes no device selector.
-- **Template cannot be located:** confirm you are in Vinyl Group Editor, the template is ungrouped, the layer count is exact, and the menu was not changed during scanning.
-- **Imported result is blurry:** use a higher-layer JSON or increase `Output layers` / `Random samples`.
-- **Need help debugging:** use `Export detailed log` in the app and attach the log to an issue.
+- **FH6 import fails / process access denied:** close the app and run the `.exe` as **Administrator**.
+- **GPU / OpenCL error or empty GPU list:** update your NVIDIA/AMD/Intel graphics drivers and click **Refresh GPUs**. *(Note: Intel OpenCL runtimes expose no device-pinning selector, so Intel GPUs can be listed but not forced.)*
+- **Template cannot be located:** confirm FH6 is inside **Vinyl Group Editor**, the template is **ungrouped**, the layer count matches **exactly**, and you did not leave the editor menu while scanning.
+- **Imported shapes look stale after full-shape/Text import:** save the vinyl group in FH6, exit, and reopen it to reload live game resources.
+- **Need to report an issue:** use **Export detailed log** inside the app and attach it to an issue on [GitHub](https://github.com/alekz37/forza-painter-fh6-enhanced/issues).
 
-## Resources
+---
 
-- Import walkthrough video: https://www.bilibili.com/video/BV1hG5Z6nENZ
-- Preset Market: https://painter6.com
-- Bundled GPU generator source/reference: https://github.com/zjl88858/forza-painter-geometrize-gpu
-- Full changelog: [CHANGELOG.md](CHANGELOG.md)
+## Resources, Credits & License
 
-## Changelog
-
-Only versioned release entries are kept here. See [CHANGELOG.md](CHANGELOG.md) for the app update prompt changelog.
+- **Upstream project:** [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6)
+- **Legacy GPU generator reference:** [`zjl88858/forza-painter-geometrize-gpu`](https://github.com/zjl88858/forza-painter-geometrize-gpu)
+- **Preset Market:** [https://painter6.com](https://painter6.com)
+- **Turbo Fork Comparison:** [docs/TURBO_FORK_COMPARISON.md](docs/TURBO_FORK_COMPARISON.md)
+- **Full Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Licenses:** [LICENSE](LICENSE) and [LICENSE.custom-importer](LICENSE.custom-importer) (Kloudy's FH6 Painter MIT attribution)
