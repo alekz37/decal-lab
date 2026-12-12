@@ -17,6 +17,28 @@ impl Default for BatchPolicy {
     }
 }
 
+pub fn resolve_post_hc_overlaps(picked: &mut Vec<GpuShape>) {
+    if picked.len() <= 1 {
+        return;
+    }
+    picked.sort_by(|a, b| a.delta.partial_cmp(&b.delta).unwrap_or(std::cmp::Ordering::Equal));
+    let mut kept: Vec<GpuShape> = Vec::with_capacity(picked.len());
+    for sh in picked.iter().copied() {
+        let pad = 2;
+        let ax0 = sh.bx0 - pad;
+        let ay0 = sh.by0 - pad;
+        let ax1 = sh.bx1 + pad;
+        let ay1 = sh.by1 + pad;
+        let overlaps = kept.iter().any(|k| {
+            !(ax1 < k.bx0 - pad || k.bx1 + pad < ax0 || ay1 < k.by0 - pad || k.by1 + pad < ay0)
+        });
+        if !overlaps {
+            kept.push(sh);
+        }
+    }
+    *picked = kept;
+}
+
 pub fn adaptive_pad(sh: &GpuShape, max_pad: i32) -> i32 {
     let bw = (sh.bx1 - sh.bx0 + 1).max(1);
     let bh = (sh.by1 - sh.by0 + 1).max(1);
@@ -143,6 +165,10 @@ mod tests {
             by0: y0,
             bx1: x1,
             by1: y1,
+            skew: 0.0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         }
     }
 

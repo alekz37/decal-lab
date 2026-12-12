@@ -1,4 +1,4 @@
-// Common structs, RNG, color space, and FH6 rotated-ellipse math.
+// Common structs, RNG, color space, FH6 geometry + skew + gradient masks.
 
 #ifndef EVAL_WG_SIZE
 #define EVAL_WG_SIZE 64
@@ -8,13 +8,28 @@
 #define M_PI_F 3.14159265358979323846f
 #endif
 
+#define NUM_PRIMS 10
+
+// Shape type IDs:
+//  1  = axis-aligned rectangle (background)
+//  2  = rotated rectangle (0x0065)
+//  4  = rotated triangle (0x0067)
+// 16  = rotated ellipse (0x0066)
+// 32  = half circle (0x006D)
+// 64  = right triangle (0x0068)
+// 65  = quarter circle (0x0082)
+// 66  = concave corner / spandrel (0x008A)
+// 67  = quarter arc (0x0081)
+// 68  = radial gradient (0x00E4)
+// 69  = linear gradient (0x00D5)
+
 typedef struct __attribute__((aligned(16))) {
     int x;
     int y;
     int w;
     int h;
     int rot_deg;
-    int shape_type; // 1 = rectangle, 2 = rotated rectangle, 4 = rotated triangle, 16 = rotated ellipse, 32 = half circle
+    int shape_type;
     uchar r;
     uchar g;
     uchar b;
@@ -24,7 +39,51 @@ typedef struct __attribute__((aligned(16))) {
     int by0;
     int bx1;
     int by1;
+    float skew;
+    int _pad0;
+    int _pad1;
+    int _pad2;
 } GpuShape;
+
+inline bool is_gradient_shape(int stype) {
+    return (stype == 68 || stype == 69);
+}
+
+inline bool supports_skew(int stype) {
+    return (stype != 1 && stype != 16 && stype != 68);
+}
+
+inline int prim_index_from_type(int stype) {
+    switch (stype) {
+        case 16: return 0;
+        case 2:  return 1;
+        case 4:  return 2;
+        case 32: return 3;
+        case 64: return 4;
+        case 65: return 5;
+        case 66: return 6;
+        case 67: return 7;
+        case 68: return 8;
+        case 69: return 9;
+        default: return 0;
+    }
+}
+
+inline int type_from_prim_index(int idx) {
+    switch (idx) {
+        case 0: return 16;
+        case 1: return 2;
+        case 2: return 4;
+        case 3: return 32;
+        case 4: return 64;
+        case 5: return 65;
+        case 6: return 66;
+        case 7: return 67;
+        case 8: return 68;
+        case 9: return 69;
+        default: return 16;
+    }
+}
 
 inline uint pcg32_hash(uint state) {
     state = state * 747796405u + 2891336453u;
@@ -167,48 +226,37 @@ inline void ellipse_bbox_sc(
     *by1 = min(img_h - 1, cy + hy);
 }
 
-inline void ellipse_bbox(
-    int cx, int cy, int w, int h, int rot_deg,
-    int img_w, int img_h,
-    int *bx0, int *by0, int *bx1, int *by1
-) {
-    float theta = (float)rot_deg * (M_PI_F / 180.0f);
-    ellipse_bbox_sc(cx, cy, w, h, sin(theta), cos(theta), img_w, img_h, bx0, by0, bx1, by1);
-}
-
-inline bool inside_fh6_ellipse(
-    int px, int py,
-    int cx, int cy, float inv_w2, float inv_h2, float s, float c
-) {
-    float dx = (float)(px - cx);
-    float dy = (float)(py - cy);
-    float uw = dx * c + dy * s;
-    float uh = dx * s - dy * c;
-    return (uw * uw * inv_w2 + uh * uh * inv_h2) <= 1.0f;
-}
-
-inline void rotated_rect_bbox_sc(
-    int cx, int cy, int hw, int hh, float s, float c,
+inline void sheared_box_bbox_sc(
+    int cx, int cy, int hw, int hh, float s, float c, float skew,
     int img_w, int img_h,
     int *bx0, int *by0, int *bx1, int *by1
 ) {
     float fw = (float)hw;
     float fh = (float)hh;
-    int hx = (int)ceil(fabs(fw * c) + fabs(fh * s)) + 1;
-    int hy = (int)ceil(fabs(fw * s) + fabs(fh * c)) + 1;
+    float sh = fabs(skew) * fh;
+    float ex0 = fabs((fw + sh) * c - fh * s);
+    float ex1 = fabs((fw + sh) * c + fh * s);
+    float ey0 = fabs((fw + sh) * s + fh * c);
+    float ey1 = fabs((fw + sh) * s - fh * c);
+    int hx = (int)ceil(fmax(ex0, ex1)) + 1;
+    int hy = (int)ceil(fmax(ey0, ey1)) + 1;
     *bx0 = max(0, cx - hx);
     *by0 = max(0, cy - hy);
     *bx1 = min(img_w - 1, cx + hx);
     *by1 = min(img_h - 1, cy + hy);
 }
 
-inline void rotated_rect_bbox(
-    int cx, int cy, int hw, int hh, int rot_deg,
+inline void shape_bbox_skew_sc(
+    int shape_type, int cx, int cy, int w, int h, float s, float c, float skew,
     int img_w, int img_h,
     int *bx0, int *by0, int *bx1, int *by1
 ) {
-    float theta = (float)rot_deg * (M_PI_F / 180.0f);
-    rotated_rect_bbox_sc(cx, cy, hw, hh, sin(theta), cos(theta), img_w, img_h, bx0, by0, bx1, by1);
+    if (shape_type == 16) {
+        ellipse_bbox_sc(cx, cy, w, h, s, c, img_w, img_h, bx0, by0, bx1, by1);
+    } else {
+        float eff_skew = (shape_type == 68) ? 0.0f : skew;
+        sheared_box_bbox_sc(cx, cy, w, h, s, c, eff_skew, img_w, img_h, bx0, by0, bx1, by1);
+    }
 }
 
 inline void shape_bbox_sc(
@@ -216,70 +264,82 @@ inline void shape_bbox_sc(
     int img_w, int img_h,
     int *bx0, int *by0, int *bx1, int *by1
 ) {
-    if (shape_type == 2 || shape_type == 4 || shape_type == 32) {
-        rotated_rect_bbox_sc(cx, cy, w, h, s, c, img_w, img_h, bx0, by0, bx1, by1);
+    shape_bbox_skew_sc(shape_type, cx, cy, w, h, s, c, 0.0f, img_w, img_h, bx0, by0, bx1, by1);
+}
+
+inline void shape_params_from_wh(
+    int stype, int ew, int eh,
+    float *w_param, float *h_param
+) {
+    float fw = max(1.0f, (float)ew);
+    float fh = max(1.0f, (float)eh);
+    if (stype == 16) {
+        *w_param = 1.0f / (fw * fw);
+        *h_param = 1.0f / (fh * fh);
     } else {
-        ellipse_bbox_sc(cx, cy, w, h, s, c, img_w, img_h, bx0, by0, bx1, by1);
+        *w_param = 1.0f / fw;
+        *h_param = 1.0f / fh;
     }
 }
 
-inline void shape_bbox(
-    int shape_type, int cx, int cy, int w, int h, int rot_deg,
-    int img_w, int img_h,
-    int *bx0, int *by0, int *bx1, int *by1
-) {
-    float theta = (float)rot_deg * (M_PI_F / 180.0f);
-    shape_bbox_sc(shape_type, cx, cy, w, h, sin(theta), cos(theta), img_w, img_h, bx0, by0, bx1, by1);
-}
-
-inline bool inside_fh6_rotated_rect(
-    int px, int py,
-    int cx, int cy, float hw, float hh, float s, float c
-) {
-    float dx = (float)(px - cx);
-    float dy = (float)(py - cy);
-    float uw = dx * c + dy * s;
-    float uh = dx * s - dy * c;
-    return (fabs(uw) <= hw + 1e-4f) && (fabs(uh) <= hh + 1e-4f);
-}
-
-inline bool inside_fh6_rotated_triangle(
-    int px, int py,
-    int cx, int cy, float inv_hw, float inv_hh, float s, float c
-) {
-    float dx = (float)(px - cx);
-    float dy = (float)(py - cy);
-    float u = (dx * c + dy * s) * inv_hw;
-    float v = (-dx * s + dy * c) * inv_hh;
-    return (v >= -1.0f - 1e-4f) && (v <= 1.0f + 1e-4f) && (fabs(u) <= 0.5f * (v + 1.0f) + 1e-4f);
-}
-
-inline bool inside_fh6_half_circle(
-    int px, int py,
-    int cx, int cy, float inv_hw, float inv_hh, float s, float c
-) {
-    float dx = (float)(px - cx);
-    float dy = (float)(py - cy);
-    float u = (dx * c + dy * s) * inv_hw;
-    float v = (-dx * s + dy * c) * inv_hh;
-    if (v < -1.0f - 1e-4f || v > 1.0f + 1e-4f) return false;
-    float t = 0.5f * (v + 1.0f);
-    return (u * u + t * t) <= 1.0f + 1e-4f;
-}
-
-inline bool inside_fh6_shape(
+// Unified analytic FH6 mask in [0.0f, 1.0f] with optional skew.
+// For stype == 16: w_param = 1/(w*w), h_param = 1/(h*h).
+// For all others:  w_param = 1/max(1, hw), h_param = 1/max(1, hh).
+inline float shape_mask_fh6(
     int shape_type,
     int px, int py,
-    int cx, int cy, float w_param, float h_param, float s, float c
+    int cx, int cy, float w_param, float h_param, float s, float c, float skew
 ) {
-    if (shape_type == 2) {
-        return inside_fh6_rotated_rect(px, py, cx, cy, w_param, h_param, s, c);
-    } else if (shape_type == 4) {
-        return inside_fh6_rotated_triangle(px, py, cx, cy, w_param, h_param, s, c);
-    } else if (shape_type == 32) {
-        return inside_fh6_half_circle(px, py, cx, cy, w_param, h_param, s, c);
+    float dx = (float)(px - cx);
+    float dy = (float)(py - cy);
+    if (shape_type == 16) {
+        float uw = dx * c + dy * s;
+        float uh = dx * s - dy * c;
+        return ((uw * uw * w_param + uh * uh * h_param) <= 1.0f) ? 1.0f : 0.0f;
     }
-    return inside_fh6_ellipse(px, py, cx, cy, w_param, h_param, s, c);
+
+    float lx = dx * c + dy * s;
+    float ly = -dx * s + dy * c;
+    float eff_skew = (shape_type == 68) ? 0.0f : skew;
+    float u = (lx - eff_skew * ly) * w_param;
+    float v = ly * h_param;
+
+    if (shape_type == 68) {
+        float r2 = u * u + v * v;
+        if (r2 >= 1.0f) return 0.0f;
+        return clamp(1.0f - native_sqrt(r2), 0.0f, 1.0f);
+    }
+
+    if (fabs(u) > 1.0f + 1e-4f || fabs(v) > 1.0f + 1e-4f) {
+        return 0.0f;
+    }
+
+    if (shape_type == 2) {
+        return 1.0f;
+    } else if (shape_type == 4) {
+        return (fabs(u) <= 0.5f * (v + 1.0f) + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 32) {
+        float t = 0.5f * (v + 1.0f);
+        return ((u * u + t * t) <= 1.0f + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 64) {
+        return (v >= u - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 65) {
+        float du = u + 1.0f;
+        float dv = v + 1.0f;
+        return ((du * du + dv * dv) <= 4.0f + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 66) {
+        float du = u - 1.0f;
+        float dv = v + 1.0f;
+        return ((du * du + dv * dv) >= 4.0f - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 67) {
+        float du = u + 1.0f;
+        float dv = v + 1.0f;
+        float r2 = du * du + dv * dv;
+        return (r2 <= 4.0f + 1e-4f && r2 >= 1.6889f - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 69) {
+        return clamp(0.5f * (1.0f - v), 0.0f, 1.0f);
+    }
+    return 0.0f;
 }
 
 inline float quantize_channel(float val, int posterize_levels) {

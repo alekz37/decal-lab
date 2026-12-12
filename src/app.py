@@ -21,8 +21,14 @@ if str(ROOT) not in sys.path:
 from fh6_vinyl_resources import load_vinyl_polygons
 from game_profiles import PROFILES
 from geometry_json import (
+    CONCAVE_CORNER,
     HALF_CIRCLE,
+    LINEAR_GRADIENT,
+    QUARTER_ARC,
+    QUARTER_CIRCLE,
+    RADIAL_GRADIENT,
     RECTANGLE,
+    RIGHT_TRIANGLE,
     ROTATED_ELLIPSE,
     ROTATED_RECTANGLE,
     ROTATED_TRIANGLE,
@@ -714,12 +720,23 @@ def render_geometry_json(path, max_size=None):
                 axes = (max(1, int(round(float(h) * scale))), max(1, int(round(float(w) * scale))))
                 preview = cv2.ellipse(preview, center, axes, -90 + float(rot_deg), 0.0, 360.0, (b, g, r), thickness=-1)
             elif shape_type == ROTATED_RECTANGLE:
-                x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
-                box = cv2.boxPoints(((x * scale, y * scale), (w * scale, h * scale), rot_deg))
-                preview = cv2.fillPoly(preview, [np.rint(box).astype(np.int32)], (b, g, r))
-            elif shape_type in (ROTATED_TRIANGLE, HALF_CIRCLE):
-                x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
-                pts = np.rint(_polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale)).astype(np.int32)
+                coords = shape["data"]
+                x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
+                skew = float(coords[5]) if len(coords) >= 6 else 0.0
+                if abs(skew) >= 1e-4:
+                    pts = np.rint(_polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew)).astype(np.int32)
+                    preview = cv2.fillPoly(preview, [pts], (b, g, r))
+                else:
+                    box = cv2.boxPoints(((x * scale, y * scale), (w * scale, h * scale), rot_deg))
+                    preview = cv2.fillPoly(preview, [np.rint(box).astype(np.int32)], (b, g, r))
+            elif shape_type in (
+                ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,
+                CONCAVE_CORNER, QUARTER_ARC, RADIAL_GRADIENT, LINEAR_GRADIENT,
+            ):
+                coords = shape["data"]
+                x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
+                skew = float(coords[5]) if len(coords) >= 6 else 0.0
+                pts = np.rint(_polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew)).astype(np.int32)
                 preview = cv2.fillPoly(preview, [pts], (b, g, r))
             elif shape_type == RECTANGLE:
                 x, y, w, h = shape["data"]
@@ -778,11 +795,22 @@ def render_geometry_json_pillow(path, max_size=None):
                 y1 = int(round((y + h / 2) * render_scale))
                 draw.rectangle((x0, y0, x1, y1), fill=(r, g, b))
             elif shape_type == ROTATED_RECTANGLE:
-                x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
-                draw_preview_rotated_rect_pillow(draw, x, y, w, h, rot_deg, (r, g, b), render_scale)
-            elif shape_type in (ROTATED_TRIANGLE, HALF_CIRCLE):
-                x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
-                pts = _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, render_scale)
+                coords = shape["data"]
+                x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
+                skew = float(coords[5]) if len(coords) >= 6 else 0.0
+                if abs(skew) >= 1e-4:
+                    pts = _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, render_scale, skew)
+                    draw.polygon(pts, fill=(r, g, b))
+                else:
+                    draw_preview_rotated_rect_pillow(draw, x, y, w, h, rot_deg, (r, g, b), render_scale)
+            elif shape_type in (
+                ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,
+                CONCAVE_CORNER, QUARTER_ARC, RADIAL_GRADIENT, LINEAR_GRADIENT,
+            ):
+                coords = shape["data"]
+                x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
+                skew = float(coords[5]) if len(coords) >= 6 else 0.0
+                pts = _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, render_scale, skew)
                 draw.polygon(pts, fill=(r, g, b))
             elif shape_type == ROTATED_ELLIPSE:
                 x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
@@ -827,7 +855,7 @@ def draw_preview_ellipse_pillow(image, x, y, w, h, rot_deg, color, scale):
                 pixels[xx, yy] = (r, g, b)
 
 
-def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale):
+def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew=0.0):
     cx = float(x) * scale
     cy = float(y) * scale
     hw = max(float(w) * 0.5 * scale, 0.5)
@@ -835,17 +863,53 @@ def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale):
     theta = float(rot_deg) * (math.pi / 180.0)
     cos_t = math.cos(theta)
     sin_t = math.sin(theta)
-    if shape_type == ROTATED_TRIANGLE:
-        local_pts = ((0.0, -hh), (hw, hh), (-hw, hh))
+    eff_skew = 0.0 if shape_type == RADIAL_GRADIENT else float(skew)
+    if shape_type in (ROTATED_RECTANGLE, LINEAR_GRADIENT):
+        local_uv = ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+    elif shape_type == ROTATED_TRIANGLE:
+        local_uv = ((0.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+    elif shape_type == RIGHT_TRIANGLE:
+        local_uv = ((-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+    elif shape_type == QUARTER_CIRCLE:
+        local_uv = [(-1.0, -1.0)]
+        steps = 24
+        for i in range(steps + 1):
+            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            local_uv.append((-1.0 + 2.0 * math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
+    elif shape_type == CONCAVE_CORNER:
+        local_uv = [(-1.0, 1.0)]
+        steps = 24
+        for i in range(steps + 1):
+            ang = math.pi - (math.pi * 0.5 * i) / steps
+            local_uv.append((1.0 + 2.0 * math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
+    elif shape_type == QUARTER_ARC:
+        r_in = 2.0 * (83.5 / 128.5)
+        steps = 24
+        local_uv = []
+        for i in range(steps + 1):
+            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            local_uv.append((-1.0 + 2.0 * math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
+        for i in range(steps, -1, -1):
+            ang = -math.pi * 0.5 + (math.pi * 0.5 * i) / steps
+            local_uv.append((-1.0 + r_in * math.cos(ang), -1.0 + r_in * math.sin(ang)))
+    elif shape_type == RADIAL_GRADIENT:
+        steps = 32
+        local_uv = [
+            (math.cos(2.0 * math.pi * i / steps), math.sin(2.0 * math.pi * i / steps))
+            for i in range(steps)
+        ]
     else:
-        local_pts = [(-hw, -hh), (hw, -hh)]
+        local_uv = [(-1.0, -1.0), (1.0, -1.0)]
         steps = 32
         for i in range(steps + 1):
             ang = (math.pi * i) / steps
-            lx = hw * math.cos(ang)
-            ly = -hh + 2.0 * hh * math.sin(ang)
-            local_pts.append((lx, ly))
-    return [(cx + lx * cos_t - ly * sin_t, cy + lx * sin_t + ly * cos_t) for lx, ly in local_pts]
+            local_uv.append((math.cos(ang), -1.0 + 2.0 * math.sin(ang)))
+    pts = []
+    for u, v in local_uv:
+        ly = v * hh
+        lx = u * hw + eff_skew * ly
+        pts.append((cx + lx * cos_t - ly * sin_t, cy + lx * sin_t + ly * cos_t))
+    return pts
 
 
 def draw_preview_rotated_rect_pillow(draw, x, y, w, h, rot_deg, color, scale):

@@ -19,12 +19,16 @@ pub struct CliArgs {
     pub shape_mode: Option<String>,
     /// Perceptual edge/saliency weighting factor (0.0..=2.0); None = use INI perceptualWeight
     pub perceptual_weight: Option<f32>,
+    pub enable_gradients: Option<bool>,
+    pub enable_skew: Option<bool>,
+    pub prune_passes: Option<u32>,
+    pub post_polish: Option<bool>,
     /// Gate 1 diagnostic mode: render -resume JSON directly to -preview and exit
     pub render_only: bool,
 }
 
 pub fn print_usage() {
-    println!("Version: forza-painter-turbo v0.2.0");
+    println!("Version: forza-painter-turbo v0.4.0");
     println!("Usage: forza-painter-turbo.exe <image> [OPTIONS]");
     println!("  -backend string          GPU backend: opencl (default \"opencl\")");
     println!("  -output string           Output path prefix (default: input image path)");
@@ -36,7 +40,11 @@ pub fn print_usage() {
     println!("  -batch-k int             Max disjoint shapes per step (0=auto, 1=seq)");
     println!("  -importance-ratio float  Error-weighted sample fraction (default 0.80)");
     println!("  -perceptual-weight float Edge/saliency error weight 0.0..=2.0 (default INI)");
-    println!("  -shape-mode string       Primitive mode: dynamic (default) | ellipses | rectangles | triangles | semicircles");
+    println!("  -shape-mode string       Primitive mode: dynamic | solid_dynamic | ellipses | rectangles | triangles | semicircles | right_triangles | quarter_circles | concave_corners | quarter_arcs | gradients");
+    println!("  -enable-gradients bool   Enable soft gradient primitives (default INI)");
+    println!("  -enable-skew bool        Enable native FH6 shape skew (default INI)");
+    println!("  -prune-passes int        Contribution pruning passes 0..=6 (default INI)");
+    println!("  -post-polish bool        Post-pass color polish (default INI)");
     println!("  -render-only             Render -resume shapes to -preview and exit");
 }
 
@@ -58,6 +66,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
     let mut importance_ratio: f32 = 0.80;
     let mut shape_mode: Option<String> = None;
     let mut perceptual_weight: Option<f32> = None;
+    let mut enable_gradients: Option<bool> = None;
+    let mut enable_skew: Option<bool> = None;
+    let mut prune_passes: Option<u32> = None;
+    let mut post_polish: Option<bool> = None;
     let mut render_only = false;
 
     let mut i = 1usize;
@@ -86,7 +98,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     return Ok(None);
                 }
                 "version" => {
-                    println!("Version: forza-painter-turbo v0.2.0");
+                    println!("Version: forza-painter-turbo v0.4.0");
                     return Ok(None);
                 }
                 "render-only" => {
@@ -155,13 +167,36 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     let norm = raw.trim().to_ascii_lowercase();
                     let mapped = match norm.as_str() {
                         "dynamic" | "mixed" | "auto" => "dynamic",
+                        "solid_dynamic" | "solids" | "solid" => "solid_dynamic",
                         "ellipses" | "ellipse" => "ellipses",
                         "rectangles" | "rectangle" | "rects" => "rectangles",
                         "triangles" | "triangle" => "triangles",
                         "semicircles" | "semicircle" | "half_circles" | "halfcircles" | "half_circle" => "semicircles",
+                        "right_triangles" | "right_triangle" | "righttriangles" => "right_triangles",
+                        "quarter_circles" | "quarter_circle" | "quartercircles" => "quarter_circles",
+                        "concave_corners" | "concave_corner" | "concavecorners" | "spandrels" => "concave_corners",
+                        "quarter_arcs" | "quarter_arc" | "quarterarcs" | "arcs" => "quarter_arcs",
+                        "gradients" | "gradient" => "gradients",
                         _ => return Err(format!("invalid -shape-mode value: {raw}")),
                     };
                     shape_mode = Some(mapped.to_string());
+                }
+                "enable-gradients" => {
+                    let raw = take_val(&mut i)?;
+                    enable_gradients = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+                }
+                "enable-skew" => {
+                    let raw = take_val(&mut i)?;
+                    enable_skew = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+                }
+                "prune-passes" => {
+                    let raw = take_val(&mut i)?;
+                    let parsed = raw.trim().parse::<u32>().map_err(|_| format!("invalid -prune-passes value: {raw}"))?;
+                    prune_passes = Some(parsed.min(6));
+                }
+                "post-polish" => {
+                    let raw = take_val(&mut i)?;
+                    post_polish = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
                 }
                 other => {
                     return Err(format!("unknown flag: -{other}"));
@@ -189,6 +224,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         importance_ratio,
         shape_mode,
         perceptual_weight,
+        enable_gradients,
+        enable_skew,
+        prune_passes,
+        post_polish,
         render_only,
     }))
 }

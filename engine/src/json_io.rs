@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::ser::SerializeSeq;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -6,11 +7,36 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+fn serialize_shape_data<S>(data: &Vec<f64>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let mut seq = serializer.serialize_seq(Some(data.len()))?;
+    for &v in data {
+        if (v - v.round()).abs() < 1e-6 {
+            seq.serialize_element(&(v.round() as i64))?;
+        } else {
+            let rounded = (v * 1000.0).round() / 1000.0;
+            seq.serialize_element(&rounded)?;
+        }
+    }
+    seq.end()
+}
+
+fn deserialize_shape_data<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let vals = Vec::<f64>::deserialize(deserializer)?;
+    Ok(vals)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShapeRecord {
     #[serde(rename = "type")]
     pub shape_type: u8,
-    pub data: Vec<i32>,
+    #[serde(serialize_with = "serialize_shape_data", deserialize_with = "deserialize_shape_data")]
+    pub data: Vec<f64>,
     pub color: [u8; 4],
     #[serde(default)]
     pub score: f64,
@@ -128,15 +154,21 @@ mod tests {
         let shapes = vec![
             ShapeRecord {
                 shape_type: 1,
-                data: vec![0, 0, 100, 100],
+                data: vec![0.0, 0.0, 100.0, 100.0],
                 color: [10, 20, 30, 255],
                 score: 0.1,
             },
             ShapeRecord {
                 shape_type: 16,
-                data: vec![50, 50, 20, 10, 45],
+                data: vec![50.0, 50.0, 20.0, 10.0, 45.0],
                 color: [200, 100, 50, 180],
                 score: -12.5,
+            },
+            ShapeRecord {
+                shape_type: 64,
+                data: vec![40.0, 60.0, 30.0, 24.0, 15.0, -0.325],
+                color: [255, 180, 20, 220],
+                score: -8.25,
             },
         ];
         save_geometry_atomic(&p, &shapes).unwrap();

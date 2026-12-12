@@ -59,6 +59,7 @@ def _draw_shapes_to_canvas(cv2, np, shapes, image_w, image_h):
         cv2.rectangle(canvas, (0, 0), (image_w, image_h), (bg_b, bg_g, bg_r), thickness=-1)
     # else: keep black (transparent)
 
+    yy, xx = np.mgrid[0:image_h, 0:image_w].astype(np.float32)
     for shape in shapes[1:]:
         color = shape.get("color", [])
         if len(color) == 4 and int(color[3]) <= 0:
@@ -67,32 +68,19 @@ def _draw_shapes_to_canvas(cv2, np, shapes, image_w, image_h):
         shape_type = int(shape["type"])
         data = shape["data"]
 
-        mask = np.zeros((image_h, image_w), dtype=np.uint8)
-        if shape_type == 1:
-            x, y, w, h = data
-            x0 = int(round(x - w / 2))
-            y0 = int(round(y - h / 2))
-            x1 = int(round(x + w / 2))
-            y1 = int(round(y + h / 2))
-            cv2.rectangle(mask, (x0, y0), (x1, y1), 1, thickness=-1)
-        elif shape_type == 2:
-            x, y, w, h, rot_deg = data[:5]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot_deg)))
-            cv2.fillPoly(mask, [np.rint(box).astype(np.int32)], 1)
-        elif shape_type == 16:
-            x, y, w, h, rot_deg = data
-            cv2.ellipse(mask, (int(x), int(y)), (int(h), int(w)), -90 + rot_deg, 0.0, 360.0, 1, thickness=-1)
-        else:
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, xx + 0.5, yy + 0.5)
+        if alpha_mult is None:
             continue
-
-        where = mask > 0
-        if a >= 255:
+        where = alpha_mult > 0.0
+        if not np.any(where):
+            continue
+        eff_a = (a / 255.0) * alpha_mult[where]
+        if a >= 255 and np.all(alpha_mult[where] >= 0.999):
             canvas[where] = (b, g, r)
         else:
-            alpha_norm = a / 255.0
             canvas[where] = (
-                (1 - alpha_norm) * canvas[where].astype(np.float32)
-                + alpha_norm * np.array([b, g, r], dtype=np.float32)
+                (1.0 - eff_a[:, None]) * canvas[where].astype(np.float32)
+                + eff_a[:, None] * np.array([b, g, r], dtype=np.float32)
             ).astype(np.uint8)
 
     return canvas
@@ -122,6 +110,7 @@ def render_shapes_to_array(shapes: list[dict], target_path: str | Path) -> "np.n
     if canvas is None:
         return None
     # Draw shapes on top (skip shapes[0] — target is the background).
+    yy, xx = np.mgrid[0:image_h, 0:image_w].astype(np.float32)
     for shape in shapes[1:]:
         color = shape.get("color", [])
         if len(color) == 4 and int(color[3]) <= 0:
@@ -130,30 +119,19 @@ def render_shapes_to_array(shapes: list[dict], target_path: str | Path) -> "np.n
         shape_type = int(shape["type"])
         data = shape["data"]
 
-        mask = np.zeros((image_h, image_w), dtype=np.uint8)
-        if shape_type == 1:
-            x, y, w, h = data
-            x0 = int(round(x - w / 2)); y0 = int(round(y - h / 2))
-            x1 = int(round(x + w / 2)); y1 = int(round(y + h / 2))
-            cv2.rectangle(mask, (x0, y0), (x1, y1), 1, thickness=-1)
-        elif shape_type == 2:
-            x, y, w, h, rot_deg = data[:5]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot_deg)))
-            cv2.fillPoly(mask, [np.rint(box).astype(np.int32)], 1)
-        elif shape_type == 16:
-            x, y, w, h, rot_deg = data
-            cv2.ellipse(mask, (int(x), int(y)), (int(h), int(w)), -90 + rot_deg, 0.0, 360.0, 1, thickness=-1)
-        else:
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, xx + 0.5, yy + 0.5)
+        if alpha_mult is None:
             continue
-
-        where = mask > 0
-        if a >= 255:
+        where = alpha_mult > 0.0
+        if not np.any(where):
+            continue
+        eff_a = (a / 255.0) * alpha_mult[where]
+        if a >= 255 and np.all(alpha_mult[where] >= 0.999):
             canvas[where] = (b, g, r)
         else:
-            alpha_norm = a / 255.0
             canvas[where] = (
-                (1 - alpha_norm) * canvas[where].astype(np.float32)
-                + alpha_norm * np.array([b, g, r], dtype=np.float32)
+                (1.0 - eff_a[:, None]) * canvas[where].astype(np.float32)
+                + eff_a[:, None] * np.array([b, g, r], dtype=np.float32)
             ).astype(np.uint8)
     return canvas
 
@@ -272,16 +250,20 @@ def render_preview_high_quality(
         # Scale shape coordinates to preview size.
         scaled_data = _scale_shape_data(shape_type, data, scale)
 
-        mask = _make_shape_mask_f32(shape_type, scaled_data, fx, fy)
-        if mask is None:
+        alpha_mult = _make_shape_alpha_f32(shape_type, scaled_data, fx, fy)
+        if alpha_mult is None:
             continue
 
-        # Alpha blend: dst = dst*(1-a) + src*a  (all 4 channels)
-        inv_a = 1.0 - a
-        canvas[mask, 0] = canvas[mask, 0] * inv_a + r * a
-        canvas[mask, 1] = canvas[mask, 1] * inv_a + g * a
-        canvas[mask, 2] = canvas[mask, 2] * inv_a + b * a
-        canvas[mask, 3] = canvas[mask, 3] * inv_a + a
+        # Alpha blend: dst = dst*(1-eff_a) + src*eff_a  (all 4 channels)
+        nz = alpha_mult > 0.0
+        if not np.any(nz):
+            continue
+        eff_a = a * alpha_mult[nz]
+        inv_a = 1.0 - eff_a
+        canvas[nz, 0] = canvas[nz, 0] * inv_a + r * eff_a
+        canvas[nz, 1] = canvas[nz, 1] * inv_a + g * eff_a
+        canvas[nz, 2] = canvas[nz, 2] * inv_a + b * eff_a
+        canvas[nz, 3] = canvas[nz, 3] * inv_a + eff_a
 
     # Convert back to uint8 RGBA and save (no resize needed — already at preview size).
     result = (np.clip(canvas * 255.0, 0, 255)).astype(np.uint8)
@@ -293,63 +275,22 @@ def render_preview_high_quality(
 
 
 def _scale_shape_data(shape_type: int, data: list, scale: float) -> list:
-    """Scale shape coordinates by *scale* (x, y, w, h are scaled; rot_deg unchanged)."""
+    """Scale shape coordinates by *scale* (x, y, w, h are scaled; rot_deg and optional skew unchanged)."""
     if shape_type == 1:  # Rectangle: [x, y, w, h]
         return [data[0] * scale, data[1] * scale, data[2] * scale, data[3] * scale]
-    elif shape_type in (2, 4, 16, 32):  # Rotated Rectangle / Triangle / Ellipse / Half Circle: [x, y, w, h, rot_deg]
-        return [data[0] * scale, data[1] * scale, data[2] * scale, data[3] * scale, data[4]]
+    elif shape_type in (2, 4, 16, 32, 64, 65, 66, 67, 68, 69):
+        out = [data[0] * scale, data[1] * scale, data[2] * scale, data[3] * scale, data[4]]
+        if len(data) >= 6:
+            out.append(data[5])
+        return out
     return data
 
 
-def _make_shape_mask_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np.ndarray"):
-    """Generate a boolean mask for a shape with sub-pixel precision.
-
-    *fx* and *fy* are pre-computed coordinate grids (float32) covering the
-    canvas, already offset by +0.5 for sub-pixel accuracy.  They should be
-    computed once and reused across all shapes.
-    """
+def _make_shape_alpha_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np.ndarray"):
+    """Generate a float32 alpha multiplier mask [0..1] for a shape with sub-pixel precision."""
     if shape_type == 1:  # Rectangle
-        x, y, sw, sh = [float(v) for v in data]
-        return (fx >= x - sw / 2.0) & (fx <= x + sw / 2.0) & (fy >= y - sh / 2.0) & (fy <= y + sh / 2.0)
-    elif shape_type == 2:  # Rotated Rectangle
         x, y, sw, sh = [float(v) for v in data[:4]]
-        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
-        theta = np.radians(rot_deg)
-        cos_t, sin_t = np.cos(theta), np.sin(theta)
-        dx = fx - x
-        dy = fy - y
-        uw = dx * cos_t + dy * sin_t
-        uh = dx * sin_t - dy * cos_t
-        return (np.abs(uw) <= sw * 0.5 + 1e-4) & (np.abs(uh) <= sh * 0.5 + 1e-4)
-    elif shape_type == 4:  # Rotated Triangle
-        x, y, sw, sh = [float(v) for v in data[:4]]
-        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
-        theta = np.radians(rot_deg)
-        cos_t, sin_t = np.cos(theta), np.sin(theta)
-        dx = fx - x
-        dy = fy - y
-        lx = dx * cos_t + dy * sin_t
-        ly = -dx * sin_t + dy * cos_t
-        hw = max(1.0, sw * 0.5)
-        hh = max(1.0, sh * 0.5)
-        u = lx / hw
-        v = ly / hh
-        return (v >= -1.0 - 1e-4) & (v <= 1.0 + 1e-4) & (np.abs(u) <= 0.5 * (v + 1.0) + 1e-4)
-    elif shape_type == 32:  # Half Circle
-        x, y, sw, sh = [float(v) for v in data[:4]]
-        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
-        theta = np.radians(rot_deg)
-        cos_t, sin_t = np.cos(theta), np.sin(theta)
-        dx = fx - x
-        dy = fy - y
-        lx = dx * cos_t + dy * sin_t
-        ly = -dx * sin_t + dy * cos_t
-        hw = max(1.0, sw * 0.5)
-        hh = max(1.0, sh * 0.5)
-        u = lx / hw
-        v = ly / hh
-        t = 0.5 * (v + 1.0)
-        return (v >= -1.0 - 1e-4) & (v <= 1.0 + 1e-4) & (u * u + t * t <= 1.0 + 1e-4)
+        return ((fx >= x - sw / 2.0) & (fx <= x + sw / 2.0) & (fy >= y - sh / 2.0) & (fy <= y + sh / 2.0)).astype(np.float32)
     elif shape_type == 16:  # Rotated Ellipse
         x, y, sw, sh = [float(v) for v in data[:4]]
         rot_deg = float(data[4]) if len(data) >= 5 else 0.0
@@ -359,8 +300,57 @@ def _make_shape_mask_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np.
         dy = fy - y
         xr = dx * cos_t + dy * sin_t
         yr = -dx * sin_t + dy * cos_t
-        return (xr * xr) / (sh * sh) + (yr * yr) / (sw * sw) <= 1.0
+        return ((xr * xr) / (sh * sh) + (yr * yr) / (sw * sw) <= 1.0).astype(np.float32)
+    elif shape_type in (2, 4, 32, 64, 65, 66, 67, 68, 69):
+        x, y, sw, sh = [float(v) for v in data[:4]]
+        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
+        skew = float(data[5]) if (len(data) >= 6 and shape_type != 68) else 0.0
+        theta = np.radians(rot_deg)
+        cos_t, sin_t = np.cos(theta), np.sin(theta)
+        dx = fx - x
+        dy = fy - y
+        lx = dx * cos_t + dy * sin_t
+        ly = -dx * sin_t + dy * cos_t
+        hw = max(1.0, sw * 0.5)
+        hh = max(1.0, sh * 0.5)
+        u = (lx - skew * ly) / hw
+        v = ly / hh
+        in_box = (u >= -1.0 - 1e-4) & (u <= 1.0 + 1e-4) & (v >= -1.0 - 1e-4) & (v <= 1.0 + 1e-4)
+        if shape_type == 2:
+            return in_box.astype(np.float32)
+        if shape_type == 4:
+            return (in_box & (np.abs(u) <= 0.5 * (v + 1.0) + 1e-4)).astype(np.float32)
+        if shape_type == 32:
+            t = 0.5 * (v + 1.0)
+            return (in_box & (u * u + t * t <= 1.0 + 1e-4)).astype(np.float32)
+        if shape_type == 64:
+            return (in_box & (v >= u - 1e-4)).astype(np.float32)
+        if shape_type == 65:
+            return (in_box & ((u + 1.0) ** 2 + (v + 1.0) ** 2 <= 4.0 + 1e-4)).astype(np.float32)
+        if shape_type == 66:
+            return (in_box & ((u - 1.0) ** 2 + (v + 1.0) ** 2 >= 4.0 - 1e-4)).astype(np.float32)
+        if shape_type == 67:
+            r2 = (u + 1.0) ** 2 + (v + 1.0) ** 2
+            return (in_box & (r2 <= 4.0 + 1e-4) & (r2 >= 1.6889 - 1e-4)).astype(np.float32)
+        if shape_type == 68:
+            r = np.sqrt(u * u + v * v)
+            return np.clip(1.0 - r, 0.0, 1.0).astype(np.float32)
+        if shape_type == 69:
+            return np.where(in_box, np.clip(0.5 * (1.0 - v), 0.0, 1.0), 0.0).astype(np.float32)
     return None
+
+
+def _make_shape_mask_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np.ndarray"):
+    """Generate a boolean mask for a shape with sub-pixel precision.
+
+    *fx* and *fy* are pre-computed coordinate grids (float32) covering the
+    canvas, already offset by +0.5 for sub-pixel accuracy.  They should be
+    computed once and reused across all shapes.
+    """
+    alpha_mult = _make_shape_alpha_f32(shape_type, data, fx, fy)
+    if alpha_mult is None:
+        return None
+    return alpha_mult > 0.0
 
 
 def prune_shapes_for_region(
@@ -392,7 +382,7 @@ def prune_shapes_for_region(
     for j in range(1, len(shapes)):
         s = shapes[j]
         stype = s.get("type", 0)
-        if stype not in (2, 4, 16, 32):
+        if stype not in (2, 4, 16, 32, 64, 65, 66, 67, 68, 69):
             keep[j] = True
             continue
 
@@ -402,16 +392,17 @@ def prune_shapes_for_region(
             continue
 
         cx, cy, sw, sh, rot_deg = data[:5]
+        skew = float(data[5]) if (len(data) >= 6 and stype != 68) else 0.0
         has_pixels_in_mask = False
 
-        if stype in (2, 4, 32):
+        if stype in (2, 4, 32, 64, 65, 66, 67, 68, 69):
             hw = max(1.0, float(sw) * 0.5)
             hh = max(1.0, float(sh) * 0.5)
             theta = math.radians(rot_deg)
             cos_t = math.cos(theta)
             sin_t = math.sin(theta)
-            hx = abs(hw * cos_t) + abs(hh * sin_t) + 1.0
-            hy = abs(hw * sin_t) + abs(hh * cos_t) + 1.0
+            hx = max(abs((sx_s * hw + skew * sy_s * hh) * cos_t - (sy_s * hh) * sin_t) for sx_s in (-1.0, 1.0) for sy_s in (-1.0, 1.0)) + 1.0
+            hy = max(abs((sx_s * hw + skew * sy_s * hh) * sin_t + (sy_s * hh) * cos_t) for sx_s in (-1.0, 1.0) for sy_s in (-1.0, 1.0)) + 1.0
             x_min = max(0, int(cx - hx))
             x_max = min(width - 1, int(cx + hx))
             y_min = max(0, int(cy - hy))
@@ -426,17 +417,27 @@ def prune_shapes_for_region(
                     dy = float(py) + 0.5 - cy
                     lx = dx * cos_t + dy * sin_t
                     ly = -dx * sin_t + dy * cos_t
-                    if stype == 2:
-                        hit = abs(lx) <= hw and abs(ly) <= hh
+                    u = (lx - skew * ly) / hw
+                    v = ly / hh
+                    in_b = (-1.0 <= u <= 1.0) and (-1.0 <= v <= 1.0)
+                    if stype == 2 or stype == 69:
+                        hit = in_b
                     elif stype == 4:
-                        u = lx / hw
-                        v = ly / hh
-                        hit = (-1.0 <= v <= 1.0) and (abs(u) <= 0.5 * (v + 1.0))
-                    else:
-                        u = lx / hw
-                        v = ly / hh
+                        hit = in_b and (abs(u) <= 0.5 * (v + 1.0))
+                    elif stype == 32:
                         t = 0.5 * (v + 1.0)
-                        hit = (-1.0 <= v <= 1.0) and (u * u + t * t <= 1.0)
+                        hit = in_b and (u * u + t * t <= 1.0)
+                    elif stype == 64:
+                        hit = in_b and (v >= u)
+                    elif stype == 65:
+                        hit = in_b and ((u + 1.0) ** 2 + (v + 1.0) ** 2 <= 4.0)
+                    elif stype == 66:
+                        hit = in_b and ((u - 1.0) ** 2 + (v + 1.0) ** 2 >= 4.0)
+                    elif stype == 67:
+                        r2 = (u + 1.0) ** 2 + (v + 1.0) ** 2
+                        hit = in_b and (1.6889 <= r2 <= 4.0)
+                    else:
+                        hit = (u * u + v * v) < 1.0
                     if hit:
                         has_pixels_in_mask = True
                         break
@@ -482,7 +483,7 @@ def prune_shapes_for_region(
         keep[j] = has_pixels_in_mask
 
     pruned = [s for i, s in enumerate(shapes) if keep[i]]
-    num_drawables = sum(1 for s in pruned if s.get("type", 0) in (2, 4, 16, 32))
+    num_drawables = sum(1 for s in pruned if s.get("type", 0) in (2, 4, 16, 32, 64, 65, 66, 67, 68, 69))
     return pruned, num_drawables
 
 

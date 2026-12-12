@@ -125,57 +125,131 @@ def generate_benchmark_images(work_dir: Path) -> dict[str, Path]:
     return paths
 
 
+def _shape_alpha_mask(
+    stype: int,
+    data: list,
+    width: int,
+    height: int,
+    xx: np.ndarray,
+    yy: np.ndarray,
+) -> tuple[slice, slice, np.ndarray] | None:
+    """Compute bounding-box-clipped float32 alpha mask [0..1] using FH6 conventions."""
+    if stype == 1:
+        x, y, w, h = [float(v) for v in data[:4]]
+        x0 = max(0, int(math.floor(x - w * 0.5)))
+        y0 = max(0, int(math.floor(y - h * 0.5)))
+        x1 = min(width, int(math.ceil(x + w * 0.5)) + 1)
+        y1 = min(height, int(math.ceil(y + h * 0.5)) + 1)
+        if x0 >= x1 or y0 >= y1:
+            return None
+        gx = xx[y0:y1, x0:x1]
+        gy = yy[y0:y1, x0:x1]
+        m = ((gx >= x - w * 0.5) & (gx <= x + w * 0.5) & (gy >= y - h * 0.5) & (gy <= y + h * 0.5)).astype(np.float32)
+        return slice(y0, y1), slice(x0, x1), m
+
+    if len(data) < 5:
+        return None
+    x, y, w, h, rot_deg = [float(v) for v in data[:5]]
+    skew = float(data[5]) if len(data) >= 6 else 0.0
+    th = math.radians(rot_deg)
+    sn, cs = math.sin(th), math.cos(th)
+
+    if stype == 16:
+        fw, fh = max(1.0, w), max(1.0, h)
+        hx = int(math.ceil(math.hypot(fw * cs, fh * sn))) + 1
+        hy = int(math.ceil(math.hypot(fw * sn, fh * cs))) + 1
+        x0, x1 = max(0, int(round(x)) - hx), min(width, int(round(x)) + hx + 1)
+        y0, y1 = max(0, int(round(y)) - hy), min(height, int(round(y)) + hy + 1)
+        if x0 >= x1 or y0 >= y1:
+            return None
+        dx = xx[y0:y1, x0:x1] - x
+        dy = yy[y0:y1, x0:x1] - y
+        uw = dx * cs + dy * sn
+        uh = dx * sn - dy * cs
+        m = ((uw * uw) / (fw * fw) + (uh * uh) / (fh * fh) <= 1.0).astype(np.float32)
+        return slice(y0, y1), slice(x0, x1), m
+
+    hw = max(0.5, w * 0.5)
+    hh = max(0.5, h * 0.5)
+    eff_skew = 0.0 if stype == 68 else skew
+    ext_x = max(abs((s * hw + eff_skew * t * hh) * cs - (t * hh) * sn) for s in (-1.0, 1.0) for t in (-1.0, 1.0))
+    ext_y = max(abs((s * hw + eff_skew * t * hh) * sn + (t * hh) * cs) for s in (-1.0, 1.0) for t in (-1.0, 1.0))
+    hx = int(math.ceil(ext_x)) + 1
+    hy = int(math.ceil(ext_y)) + 1
+    x0, x1 = max(0, int(round(x)) - hx), min(width, int(round(x)) + hx + 1)
+    y0, y1 = max(0, int(round(y)) - hy), min(height, int(round(y)) + hy + 1)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    dx = xx[y0:y1, x0:x1] - x
+    dy = yy[y0:y1, x0:x1] - y
+    lx = dx * cs + dy * sn
+    ly = -dx * sn + dy * cs
+    u = (lx - eff_skew * ly) / hw
+    v = ly / hh
+    in_box = (u >= -1.0 - 1e-4) & (u <= 1.0 + 1e-4) & (v >= -1.0 - 1e-4) & (v <= 1.0 + 1e-4)
+
+    if stype == 2:
+        m = in_box.astype(np.float32)
+    elif stype == 4:
+        m = (in_box & (np.abs(u) <= 0.5 * (v + 1.0) + 1e-4)).astype(np.float32)
+    elif stype == 32:
+        t = 0.5 * (v + 1.0)
+        m = (in_box & (u * u + t * t <= 1.0 + 1e-4)).astype(np.float32)
+    elif stype == 64:
+        m = (in_box & (v >= u - 1e-4)).astype(np.float32)
+    elif stype == 65:
+        m = (in_box & ((u + 1.0) ** 2 + (v + 1.0) ** 2 <= 4.0 + 1e-4)).astype(np.float32)
+    elif stype == 66:
+        m = (in_box & ((u - 1.0) ** 2 + (v + 1.0) ** 2 >= 4.0 - 1e-4)).astype(np.float32)
+    elif stype == 67:
+        r2 = (u + 1.0) ** 2 + (v + 1.0) ** 2
+        m = (in_box & (r2 <= 4.0 + 1e-4) & (r2 >= 1.6889 - 1e-4)).astype(np.float32)
+    elif stype == 68:
+        r = np.sqrt(u * u + v * v)
+        m = np.clip(1.0 - r, 0.0, 1.0).astype(np.float32)
+    elif stype == 69:
+        m = np.where(in_box, np.clip(0.5 * (1.0 - v), 0.0, 1.0), 0.0).astype(np.float32)
+    else:
+        return None
+    return slice(y0, y1), slice(x0, x1), m
+
+
 def render_geometry_rgba(json_path: Path, width: int, height: int) -> np.ndarray:
-    """Render normalized geometry JSON into BGR uint8 using FH6 conventions."""
-    payload = load_normalized_geometry(json_path)
-    shapes = payload["shapes"]
+    """Render geometry JSON into BGR uint8 using FH6 conventions."""
+    raw = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    shapes = raw["shapes"] if isinstance(raw, dict) else raw
     canvas = np.zeros((height, width, 3), dtype=np.float32)
     bg_color = shapes[0].get("color", [0, 0, 0, 0])
     if len(bg_color) == 4 and int(bg_color[3]) > 0:
         r, g, b, _a = [int(c) for c in bg_color]
         canvas[:, :] = (b, g, r)
 
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     for shape in shapes[1:]:
         color = shape.get("color", [])
         if len(color) != 4 or int(color[3]) <= 0:
             continue
         r, g, b, a = [int(c) for c in color]
         stype = int(shape["type"])
-        data = shape["data"]
-        mask = np.zeros((height, width), dtype=np.uint8)
-        if stype == 1:
-            x, y, w, h = data[:4]
-            x0, y0 = int(round(x - w / 2)), int(round(y - h / 2))
-            x1, y1 = int(round(x + w / 2)), int(round(y + h / 2))
-            cv2.rectangle(mask, (x0, y0), (x1, y1), 1, thickness=-1)
-        elif stype == 2:
-            x, y, w, h, rot_deg = data[:5]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot_deg)))
-            cv2.fillPoly(mask, [np.rint(box).astype(np.int32)], 1)
-        elif stype == 16:
-            x, y, w, h, rot_deg = data[:5]
-            cv2.ellipse(
-                mask, (int(x), int(y)), (int(h), int(w)),
-                -90 + rot_deg, 0.0, 360.0, 1, thickness=-1,
-            )
-        else:
+        res = _shape_alpha_mask(stype, shape["data"], width, height, xx, yy)
+        if res is None:
             continue
-        where = mask > 0
-        if not np.any(where):
+        sy, sx, m = res
+        eff_a = (a / 255.0) * m
+        nz = eff_a > 0.0
+        if not np.any(nz):
             continue
-        if a >= 255:
-            canvas[where] = (b, g, r)
-        else:
-            alpha = a / 255.0
-            canvas[where] = (1.0 - alpha) * canvas[where] + alpha * np.array([b, g, r], dtype=np.float32)
+        sub = canvas[sy, sx]
+        ea = eff_a[nz, None]
+        sub[nz] = (1.0 - ea) * sub[nz] + ea * np.array([b, g, r], dtype=np.float32)
     return np.clip(np.rint(canvas), 0, 255).astype(np.uint8)
 
 
 def compute_quality_metrics(target_bgra: np.ndarray, rendered_bgr: np.ndarray) -> dict[str, float]:
-    """Compute RMSE, PSNR, and mean CIE76 Lab DeltaE over non-transparent pixels."""
+    """Compute global & edge-region RMSE, PSNR, and mean CIE76 Lab DeltaE over non-transparent pixels."""
     alpha_mask = target_bgra[:, :, 3] > 0
     if not np.any(alpha_mask):
-        return {"rmse": 0.0, "psnr": 100.0, "delta_e": 0.0}
+        return {"rmse": 0.0, "psnr": 100.0, "delta_e": 0.0, "edge_psnr": 100.0, "edge_delta_e": 0.0}
 
     t_bgr = target_bgra[:, :, :3]
     diff = rendered_bgr[alpha_mask].astype(np.float64) - t_bgr[alpha_mask].astype(np.float64)
@@ -185,12 +259,34 @@ def compute_quality_metrics(target_bgra: np.ndarray, rendered_bgr: np.ndarray) -
 
     t_lab = cv2.cvtColor(t_bgr, cv2.COLOR_BGR2Lab).astype(np.float32)
     r_lab = cv2.cvtColor(rendered_bgr, cv2.COLOR_BGR2Lab).astype(np.float32)
-    # OpenCV Lab: L in [0..255] (scaled *255/100), a/b shifted +128
-    d_l = (r_lab[alpha_mask, 0] - t_lab[alpha_mask, 0]) * (100.0 / 255.0)
-    d_a = r_lab[alpha_mask, 1] - t_lab[alpha_mask, 1]
-    d_b = r_lab[alpha_mask, 2] - t_lab[alpha_mask, 2]
-    delta_e = float(np.mean(np.sqrt(d_l * d_l + d_a * d_a + d_b * d_b)))
-    return {"rmse": rmse, "psnr": psnr, "delta_e": delta_e}
+    d_l = (r_lab[:, :, 0] - t_lab[:, :, 0]) * (100.0 / 255.0)
+    d_a = r_lab[:, :, 1] - t_lab[:, :, 1]
+    d_b = r_lab[:, :, 2] - t_lab[:, :, 2]
+    de_map = np.sqrt(d_l * d_l + d_a * d_a + d_b * d_b)
+    delta_e = float(np.mean(de_map[alpha_mask]))
+
+    gray = cv2.cvtColor(t_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    gmag = np.sqrt(gx * gx + gy * gy)
+    thresh = float(np.percentile(gmag[alpha_mask], 80.0))
+    edge_mask = alpha_mask & (gmag >= thresh)
+    if np.any(edge_mask):
+        ediff = rendered_bgr[edge_mask].astype(np.float64) - t_bgr[edge_mask].astype(np.float64)
+        emse = float(np.mean(ediff * ediff))
+        edge_psnr = 100.0 if emse <= 1e-12 else 20.0 * math.log10(255.0 / math.sqrt(emse))
+        edge_delta_e = float(np.mean(de_map[edge_mask]))
+    else:
+        edge_psnr = psnr
+        edge_delta_e = delta_e
+
+    return {
+        "rmse": rmse,
+        "psnr": psnr,
+        "delta_e": delta_e,
+        "edge_psnr": edge_psnr,
+        "edge_delta_e": edge_delta_e,
+    }
 
 
 def run_benchmark(
@@ -241,14 +337,15 @@ def run_benchmark(
         alpha = np.full(target_bgra.shape[:2] + (1,), 255, dtype=np.uint8)
         target_bgra = np.concatenate([target_bgra, alpha], axis=2)
 
-    payload = load_normalized_geometry(json_path)
-    bg_w, bg_h = [int(v) for v in payload["shapes"][0]["data"][2:4]]
+    raw_payload = json.loads(json_path.read_text(encoding="utf-8"))
+    shapes_list = raw_payload["shapes"] if isinstance(raw_payload, dict) else raw_payload
+    bg_w, bg_h = [int(v) for v in shapes_list[0]["data"][2:4]]
     if (bg_w, bg_h) != (target_bgra.shape[1], target_bgra.shape[0]):
         target_bgra = cv2.resize(target_bgra, (bg_w, bg_h), interpolation=cv2.INTER_AREA)
 
     rendered_bgr = render_geometry_rgba(json_path, bg_w, bg_h)
     metrics = compute_quality_metrics(target_bgra, rendered_bgr)
-    drawable = max(0, len(payload["shapes"]) - 1)
+    drawable = max(0, len(shapes_list) - 1)
     return {
         "exe": exe_path.name,
         "image": image_path.stem,
@@ -297,7 +394,7 @@ def main():
                 print(
                     f"{res['exe']} | {res['image']} ({res['resolution']}) | "
                     f"{res['layers']} layers | {res['elapsed_s']:.2f}s ({res['ms_per_layer']:.2f} ms/layer) | "
-                    f"PSNR={res['psnr']:.2f} dB | RMSE={res['rmse']:.2f} | DeltaE={res['delta_e']:.2f}",
+                    f"PSNR={res['psnr']:.2f} dB | EdgePSNR={res['edge_psnr']:.2f} dB | RMSE={res['rmse']:.2f} | DeltaE={res['delta_e']:.2f}",
                     flush=True,
                 )
         print(json.dumps(rows, indent=2))

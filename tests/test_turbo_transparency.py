@@ -78,25 +78,18 @@ def test_turbo_does_not_bleed_into_transparent_png_regions(tmp_path):
     shapes = payload["shapes"]
     assert shapes[0]["color"][3] == 0
 
+    from region_painter.preview_renderer import _make_shape_alpha_f32
+
+    yy, xx = np.mgrid[:128, :128]
+    fx = xx.astype(np.float32)
+    fy = yy.astype(np.float32)
     painted_mask = np.zeros((128, 128), dtype=np.uint8)
     for sh in shapes[1:]:
         stype = int(sh.get("type", 0))
-        if stype == ROTATED_ELLIPSE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            cv2.ellipse(
-                painted_mask,
-                (int(round(x)), int(round(y))),
-                (max(1, int(round(h))), max(1, int(round(w)))),
-                -90 + float(rot),
-                0.0,
-                360.0,
-                255,
-                thickness=-1,
-            )
-        elif stype == ROTATED_RECTANGLE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot)))
-            cv2.fillPoly(painted_mask, [np.rint(box).astype(np.int32)], 255)
+        if sh["color"][3] > 0:
+            alpha_mult = _make_shape_alpha_f32(stype, sh["data"], fx, fy)
+            if alpha_mult is not None:
+                painted_mask[alpha_mult > 0.05] = 255
 
     # Allow a 4px edge margin around [40..88, 40..88] -> [36..92, 36..92]
     outside_region = np.ones((128, 128), dtype=bool)
@@ -159,25 +152,18 @@ def test_turbo_no_halo_bleed_on_concave_transparent_png(tmp_path):
     shapes = payload["shapes"]
     assert shapes[0]["color"][3] == 0
 
+    from region_painter.preview_renderer import _make_shape_alpha_f32
+
+    yy, xx = np.mgrid[:128, :128]
+    fx = xx.astype(np.float32)
+    fy = yy.astype(np.float32)
     painted_mask = np.zeros((128, 128), dtype=np.uint8)
     for sh in shapes[1:]:
         stype = int(sh.get("type", 0))
-        if stype == ROTATED_ELLIPSE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            cv2.ellipse(
-                painted_mask,
-                (int(round(x)), int(round(y))),
-                (max(1, int(round(h))), max(1, int(round(w)))),
-                -90 + float(rot),
-                0.0,
-                360.0,
-                255,
-                thickness=-1,
-            )
-        elif stype == ROTATED_RECTANGLE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot)))
-            cv2.fillPoly(painted_mask, [np.rint(box).astype(np.int32)], 255)
+        if sh["color"][3] > 0:
+            alpha_mult = _make_shape_alpha_f32(stype, sh["data"], fx, fy)
+            if alpha_mult is not None:
+                painted_mask[alpha_mult > 0.05] = 255
 
     opaque = (soft_alpha >= 128).astype(np.uint8)
     dist_out = cv2.distanceTransform(1 - opaque, cv2.DIST_L2, 5)
@@ -247,25 +233,18 @@ def test_turbo_upscales_small_transparent_png_without_stippling(tmp_path):
     dist_out = cv2.distanceTransform(1 - opaque, cv2.DIST_L2, 5)
     far_outside = dist_out >= 4.0
 
+    from region_painter.preview_renderer import _make_shape_alpha_f32
+
+    yy, xx = np.mgrid[:bg_h, :bg_w]
+    fx = xx.astype(np.float32)
+    fy = yy.astype(np.float32)
     painted_mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
     for sh in shapes[1:]:
         stype = int(sh.get("type", 0))
-        if stype == ROTATED_ELLIPSE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            cv2.ellipse(
-                painted_mask,
-                (int(round(x)), int(round(y))),
-                (max(1, int(round(h))), max(1, int(round(w)))),
-                -90 + float(rot),
-                0.0,
-                360.0,
-                255,
-                thickness=-1,
-            )
-        elif stype == ROTATED_RECTANGLE and sh["color"][3] > 0:
-            x, y, w, h, rot = sh["data"]
-            box = cv2.boxPoints(((float(x), float(y)), (float(w), float(h)), float(rot)))
-            cv2.fillPoly(painted_mask, [np.rint(box).astype(np.int32)], 255)
+        if sh["color"][3] > 0:
+            alpha_mult = _make_shape_alpha_f32(stype, sh["data"], fx, fy)
+            if alpha_mult is not None:
+                painted_mask[alpha_mult > 0.05] = 255
 
     leaked = int(np.count_nonzero(painted_mask[far_outside]))
     total_far = int(np.count_nonzero(far_outside))

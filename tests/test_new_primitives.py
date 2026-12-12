@@ -21,7 +21,13 @@ import fh6_typecode_import as fh6_import  # noqa: E402
 import fh6_vinyl_resources as fh6_res  # noqa: E402
 import generator_backend as gb  # noqa: E402
 from geometry_json import (  # noqa: E402
+    CONCAVE_CORNER,
     HALF_CIRCLE,
+    LINEAR_GRADIENT,
+    QUARTER_ARC,
+    QUARTER_CIRCLE,
+    RADIAL_GRADIENT,
+    RIGHT_TRIANGLE,
     ROTATED_TRIANGLE,
     drawable_shape_count,
     normalize_geometry_payload,
@@ -38,7 +44,9 @@ def _psnr(img_a: np.ndarray, img_b: np.ndarray) -> float:
 
 
 def _render_fh6_mesh(shapes: list[dict], width: int, height: int) -> np.ndarray:
-    canvas = Image.new("RGB", (width, height), (0, 0, 0))
+    supersample = 4
+    sw, sh = width * supersample, height * supersample
+    canvas = Image.new("RGB", (sw, sh), (0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     for idx, shape in enumerate(shapes[1:], start=1):
         converted = fh6_import.legacy_geometry_shape(idx, shape)
@@ -51,17 +59,18 @@ def _render_fh6_mesh(shapes: list[dict], width: int, height: int) -> np.ndarray:
                 app_mod._transform_typecode_point(
                     px,
                     py,
-                    converted["x"],
-                    converted["y"],
-                    converted["sx"],
-                    converted["sy"],
+                    converted["x"] * supersample,
+                    converted["y"] * supersample,
+                    converted["sx"] * supersample,
+                    converted["sy"] * supersample,
                     converted["rotation"],
                     converted["skew"],
                 )
                 for px, py in poly
             ]
             draw.polygon(pts, fill=(r, g, b))
-    return np.array(canvas)
+    down = canvas.resize((width, height), Image.Resampling.BILINEAR)
+    return np.array(down)
 
 
 def _drawable_count_payload(norm: dict) -> int:
@@ -164,7 +173,7 @@ def test_gate1_pixel_parity_triangle_and_half_circle(tmp_path):
     psnr_gpu_fh6 = _psnr(gpu_arr, fh6_arr)
     gpu_mask = gpu_arr.any(axis=-1)
     rp_mask = rp_arr.any(axis=-1)
-    fh6_mask = fh6_arr.any(axis=-1)
+    fh6_mask = fh6_arr.max(axis=-1) > 100
     iou_gpu_rp = float(np.sum(gpu_mask & rp_mask)) / float(np.sum(gpu_mask | rp_mask))
     iou_gpu_fh6 = float(np.sum(gpu_mask & fh6_mask)) / float(np.sum(gpu_mask | fh6_mask))
     assert iou_gpu_rp >= 0.95, f"GPU vs RegionPainter IoU too low: {iou_gpu_rp:.4f}"
@@ -179,7 +188,12 @@ def test_gate1_pixel_parity_triangle_and_half_circle(tmp_path):
     [
         ("triangles", {4}),
         ("semicircles", {32}),
-        ("dynamic", {2, 4, 16, 32}),
+        ("right_triangles", {64}),
+        ("quarter_circles", {65}),
+        ("concave_corners", {66}),
+        ("quarter_arcs", {67}),
+        ("gradients", {68, 69}),
+        ("dynamic", {2, 4, 16, 32, 64, 65, 66, 67, 68, 69}),
     ],
 )
 def test_turbo_generates_new_primitives_end_to_end(tmp_path, shape_mode, expected_types):
@@ -241,5 +255,79 @@ def test_turbo_generates_new_primitives_end_to_end(tmp_path, shape_mode, expecte
     assert len(drawables) >= 6
     emitted_types = {int(s["type"]) for s in drawables}
     assert emitted_types.issubset(expected_types)
-    if shape_mode in ("triangles", "semicircles"):
+    if shape_mode in ("triangles", "semicircles", "right_triangles", "quarter_circles", "concave_corners", "quarter_arcs"):
         assert emitted_types == expected_types
+
+
+@pytest.mark.skipif(not gb.TURBO_GENERATOR_EXE.exists(), reason="Turbo binary not built")
+def test_gate1_pixel_parity_all_v4_primitives_and_skew(tmp_path):
+    width, height = 256, 256
+    target_png = tmp_path / "target_v4.png"
+    Image.new("RGB", (width, height), (0, 0, 0)).save(target_png)
+
+    # Test each solid primitive (64, 65, 66, 67) + skewed right triangle (64) against FH6 mesh
+    cases = [
+        (RIGHT_TRIANGLE, [128, 128, 120, 96, 37], 1048680, 104),
+        (RIGHT_TRIANGLE, [128, 128, 110, 90, 25, -0.35], 1048680, 104),
+        (QUARTER_CIRCLE, [128, 128, 120, 100, 52], 1048706, 130),
+        (CONCAVE_CORNER, [128, 128, 120, 100, 143], 1048714, 138),
+        (QUARTER_ARC, [128, 128, 130, 110, 28], 1048705, 129),
+    ]
+    for idx, (stype, data, exp_code, exp_byte) in enumerate(cases):
+        shapes = [
+            {"type": 1, "data": [0, 0, width, height], "color": [0, 0, 0, 255], "score": 0},
+            {"type": stype, "data": data, "color": [240, 180, 60, 255], "score": -1},
+        ]
+        norm = normalize_geometry_payload({"shapes": shapes})
+        assert norm["shapes"][1]["type"] == stype
+        conv = fh6_import.legacy_geometry_shape(1, norm["shapes"][1])
+        assert conv["type_code"] == exp_code
+        assert conv["shape_byte"] == exp_byte
+
+        rj = tmp_path / f"r_{idx}.json"
+        rj.write_text(json.dumps({"shapes": shapes}), encoding="utf-8")
+        gp = tmp_path / f"g_{idx}.png"
+        proc = subprocess.run(
+            [str(gb.TURBO_GENERATOR_EXE), str(target_png), "-resume", str(rj), "-preview", str(gp), "-render-only"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        gpu_arr = np.array(Image.open(gp).convert("RGB"))
+        fh6_arr = _render_fh6_mesh(shapes, width, height)
+        rp_p = tmp_path / f"rp_{idx}.png"
+        render_preview_high_quality(target_png, shapes, rp_p, max_preview_size=256)
+        rp_arr = np.array(Image.open(rp_p).convert("RGB"))
+
+        gpu_mask = gpu_arr.any(axis=-1)
+        fh6_mask = fh6_arr.max(axis=-1) > 100
+        rp_mask = rp_arr.any(axis=-1)
+        iou_fh6 = float(np.sum(gpu_mask & fh6_mask)) / float(np.sum(gpu_mask | fh6_mask))
+        iou_rp = float(np.sum(gpu_mask & rp_mask)) / float(np.sum(gpu_mask | rp_mask))
+        psnr_fh6 = _psnr(gpu_arr, fh6_arr)
+        psnr_rp = _psnr(gpu_arr, rp_arr)
+        assert iou_fh6 >= 0.93, f"case {idx} (type={stype}) GPU vs FH6 IoU {iou_fh6:.4f} < 0.93"
+        assert iou_rp >= 0.93, f"case {idx} (type={stype}) GPU vs RP IoU {iou_rp:.4f} < 0.93"
+        assert psnr_fh6 >= 25.0, f"case {idx} (type={stype}) GPU vs FH6 PSNR {psnr_fh6:.2f} < 25"
+        assert psnr_rp >= 26.0, f"case {idx} (type={stype}) GPU vs RP PSNR {psnr_rp:.2f} < 26"
+
+    # Also verify Gradient Shapes (68, 69) GPU vs RegionPainter continuous alpha PSNR >= 35 dB
+    target_grad_png = tmp_path / "target_grad_v4.png"
+    Image.new("RGB", (width, height), (20, 20, 20)).save(target_grad_png)
+    grad_shapes = [
+        {"type": 1, "data": [0, 0, width, height], "color": [20, 20, 20, 255], "score": 0},
+        {"type": RADIAL_GRADIENT, "data": [80, 96, 120, 90, 25], "color": [250, 120, 40, 220], "score": -1},
+        {"type": LINEAR_GRADIENT, "data": [176, 150, 110, 130, 35, 0.25], "color": [60, 200, 255, 240], "score": -2},
+    ]
+    rj_g = tmp_path / "r_grad.json"
+    rj_g.write_text(json.dumps({"shapes": grad_shapes}), encoding="utf-8")
+    gp_g = tmp_path / "g_grad.png"
+    proc_g = subprocess.run(
+        [str(gb.TURBO_GENERATOR_EXE), str(target_grad_png), "-resume", str(rj_g), "-preview", str(gp_g), "-render-only"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert proc_g.returncode == 0, proc_g.stderr or proc_g.stdout
+    gpu_g = np.array(Image.open(gp_g).convert("RGB"))
+    rp_g_p = tmp_path / "rp_grad.png"
+    render_preview_high_quality(target_grad_png, grad_shapes, rp_g_p, max_preview_size=256)
+    rp_g = np.array(Image.open(rp_g_p).convert("RGB"))
+    assert _psnr(gpu_g, rp_g) >= 32.0

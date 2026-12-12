@@ -54,21 +54,14 @@
           </div>
         </div>
 
-        <button id="eco-toggle-btn" class="glass-pill clickable" type="button" title="Toggle translucent glass blur (turn off to reduce GPU usage while gaming)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="14" height="14" rx="3" />
-            <rect x="7" y="7" width="14" height="14" rx="3" />
-          </svg>
-          <span id="blur-toggle-text">Blur: On</span>
-        </button>
-
         <select id="lang-select" class="glass-select-pill" aria-label="Language"></select>
 
         <button id="update-btn" class="glass-pill clickable update-btn" type="button" title="Updates">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
           </svg>
+          <span id="update-btn-text" data-i18n="update_btn_label">Updates</span>
           <span id="update-badge" class="update-badge"></span>
         </button>
       </div>
@@ -139,32 +132,40 @@
 
               <!-- Card 3: Custom Settings Accordion -->
               <div class="glass-surface glass-card">
-                <div class="card-header">
-                  <label class="ios-switch">
-                    <input id="gen-custom-toggle" type="checkbox" />
-                    <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
-                    <span class="card-title" data-i18n="custom_settings">Use custom settings</span>
-                  </label>
-                  <button id="gen-save-preset-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="save_custom_preset">Save as preset</button>
+                <div class="card-header" style="gap: 8px; flex-wrap: wrap;">
+                  <div class="form-row" style="gap: 8px;">
+                    <label class="ios-switch">
+                      <input id="gen-custom-toggle" type="checkbox" />
+                      <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                      <span class="card-title" data-i18n="custom_settings">Use custom settings</span>
+                    </label>
+                    <span id="gen-custom-badge" class="badge-pill accent" style="display: none;"></span>
+                  </div>
+                  <div class="form-row" style="gap: 6px;">
+                    <button id="gen-reset-custom-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="custom_reset" style="display: none;">Reset</button>
+                    <button id="gen-save-preset-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="save_custom_preset" style="display: none;">Save as preset</button>
+                  </div>
                 </div>
+                <div id="gen-preset-summary" class="preset-summary mono muted-text"></div>
                 <div id="gen-custom-body" class="collapsible-body">
                   <div class="hint-text" data-i18n="custom_panel_hint"></div>
                   <div class="form-grid-2">
                     <div class="field">
                       <label for="custom-stop-at" data-i18n="custom_layers">Output layers</label>
-                      <input id="custom-stop-at" class="glass-input mono" type="text" />
+                      <input id="custom-stop-at" class="glass-input mono" type="number" min="1" max="3000" step="50" />
+                      <span id="custom-layers-warn" class="field-warn" style="display: none;" data-i18n="custom_fh6_limit_warn"></span>
                     </div>
                     <div class="field">
                       <label for="custom-max-res" data-i18n="custom_resolution">Max resolution</label>
-                      <input id="custom-max-res" class="glass-input mono" type="text" />
+                      <input id="custom-max-res" class="glass-input mono" type="number" min="64" max="4096" step="100" />
                     </div>
                     <div class="field">
                       <label for="custom-random" data-i18n="custom_random">Random samples</label>
-                      <input id="custom-random" class="glass-input mono" type="text" />
+                      <input id="custom-random" class="glass-input mono" type="number" min="64" max="1000000" step="4096" />
                     </div>
                     <div class="field">
                       <label for="custom-mutated" data-i18n="custom_mutated">Mutated samples</label>
-                      <input id="custom-mutated" class="glass-input mono" type="text" />
+                      <input id="custom-mutated" class="glass-input mono" type="number" min="0" max="100000" step="500" />
                     </div>
                     <div class="field">
                       <label for="custom-save-at" data-i18n="custom_save_at">Save checkpoints</label>
@@ -177,15 +178,57 @@
                         <option value="luma_band">luma_band</option>
                       </select>
                     </div>
-                    <div class="field">
+                    <div class="field" data-turbo-only="true">
                       <label for="custom-shape-mode" data-i18n="shape_mode">Shape mode</label>
                       <select id="custom-shape-mode" class="glass-select">
                         <option value="dynamic">Dynamic (All Primitives)</option>
+                        <option value="solid_dynamic">Solid Dynamic (No Gradients)</option>
                         <option value="ellipses">Ellipses only</option>
                         <option value="rectangles">Rotated Rectangles only</option>
                         <option value="triangles">Rotated Triangles only</option>
                         <option value="semicircles">Half Circles only</option>
+                        <option value="right_triangles">Right Triangles only</option>
+                        <option value="quarter_circles">Quarter Circles only</option>
+                        <option value="concave_corners">Concave Corners only</option>
+                        <option value="quarter_arcs">Quarter Arcs only</option>
+                        <option value="gradients">Soft Gradients only</option>
                       </select>
+                    </div>
+                    <div class="field" data-turbo-only="true">
+                      <label for="custom-batch-k" data-i18n="custom_batch_k">Batch K (parallel shapes)</label>
+                      <select id="custom-batch-k" class="glass-select">
+                        <option value="0">Auto (1–12)</option>
+                        <option value="1">1 (Sequential / Max quality)</option>
+                        <option value="2">2</option>
+                        <option value="4">4</option>
+                        <option value="8">8</option>
+                        <option value="12">12</option>
+                      </select>
+                    </div>
+                    <div class="field" data-turbo-only="true" style="grid-column: 1 / -1;">
+                      <label for="custom-perceptual-weight" data-i18n="custom_perceptual_weight">Perceptual edge weight</label>
+                      <div class="range-row">
+                        <input id="custom-perceptual-weight" type="range" min="0" max="1.5" step="0.05" value="0" />
+                        <span id="custom-perceptual-val" class="mono muted-text" style="min-width: 36px; text-align: right;">0.00</span>
+                      </div>
+                    </div>
+                    <div class="field custom-checkbox-row" data-turbo-only="true" style="grid-column: 1 / -1;">
+                      <label class="custom-check-label" for="custom-enable-gradients">
+                        <input id="custom-enable-gradients" type="checkbox" checked />
+                        <span data-i18n="custom_enable_gradients">Enable soft gradient shapes (smooth shading & skin)</span>
+                      </label>
+                    </div>
+                    <div class="field custom-checkbox-row" data-turbo-only="true" style="grid-column: 1 / -1;">
+                      <label class="custom-check-label" for="custom-enable-skew">
+                        <input id="custom-enable-skew" type="checkbox" checked />
+                        <span data-i18n="custom_enable_skew">Enable native FH6 shape skew (shear)</span>
+                      </label>
+                    </div>
+                    <div class="field custom-checkbox-row" style="grid-column: 1 / -1;">
+                      <label class="custom-check-label" for="custom-force-opaque">
+                        <input id="custom-force-opaque" type="checkbox" />
+                        <span data-i18n="custom_force_opaque">Force opaque shapes (alpha = 255)</span>
+                      </label>
                     </div>
                   </div>
                 </div>
@@ -863,11 +906,19 @@
         <span id="update-modal-title" class="card-title" style="font-size: 15px;" data-i18n="update_available_title">Update</span>
         <button id="update-close-btn" class="glass-btn glass-btn-sm" type="button">✕</button>
       </div>
-      <div id="update-modal-msg" class="hint-text"></div>
-      <pre id="update-modal-changelog" class="glass-recessed log-output" style="max-height: 280px;"></pre>
-      <div class="form-row" style="justify-content: flex-end;">
+      <div id="update-modal-msg" class="hint-text" style="white-space: pre-line;"></div>
+      <div id="update-progress-wrap" class="update-progress-wrap" style="display: none;">
+        <div class="update-progress-track">
+          <div id="update-progress-fill" class="update-progress-fill"></div>
+        </div>
+        <div id="update-progress-text" class="hint-text mono"></div>
+      </div>
+      <pre id="update-modal-changelog" class="glass-recessed log-output" style="max-height: 260px;"></pre>
+      <div class="form-row" style="justify-content: flex-end; flex-wrap: wrap;">
+        <button id="update-recheck-btn" class="glass-btn" type="button" data-i18n="update_recheck">Check again</button>
+        <button id="update-open-btn" class="glass-btn" type="button" data-i18n="update_open_github">Open GitHub</button>
         <button id="update-later-btn" class="glass-btn" type="button" data-i18n="update_later">Later</button>
-        <button id="update-open-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="update_open_page">Open release page</button>
+        <button id="update-install-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="update_install_now" style="display: none;">Update &amp; Restart</button>
       </div>
     </div>
   </div>

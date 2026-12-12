@@ -171,9 +171,15 @@ SUPPORTED_PAGE1_CODES = {
     1048677,  # Square
     1048678,  # Circle
     1048679,  # Triangle
+    1048680,  # Right Triangle
     1048685,  # Half Circle
     1048688,  # Circle Border
+    1048705,  # Quarter Arc
+    1048706,  # Quarter Circle
     1048712,  # Ellipse
+    1048714,  # Concave Corner
+    1048789,  # Linear Gradient
+    1048804,  # Radial Gradient
 }
 
 PRIMITIVE_NAME_WORDS = {
@@ -183,29 +189,55 @@ PRIMITIVE_NAME_WORDS = {
     "circle": 0x0066,
     "sphere": 0x0066,
     "triangle": 0x0067,
+    "right triangle": 0x0068,
+    "right_triangle": 0x0068,
     "half circle": 0x006D,
     "half_circle": 0x006D,
     "semicircle": 0x006D,
     "circle border": 0x0070,
     "circle outline": 0x0070,
+    "quarter arc": 0x0081,
+    "quarter_arc": 0x0081,
+    "quarter circle": 0x0082,
+    "quarter_circle": 0x0082,
     "ellipse": 0x0088,
     "oval": 0x0088,
+    "concave corner": 0x008A,
+    "concave_corner": 0x008A,
+    "linear gradient": 0x00D5,
+    "linear_gradient": 0x00D5,
+    "radial gradient": 0x00E4,
+    "radial_gradient": 0x00E4,
 }
 
 LEGACY_RECTANGLE_TYPES = {1, 2}
 LEGACY_TRIANGLE_TYPES = {4}
 LEGACY_ELLIPSE_TYPES = {8, 16}
 LEGACY_HALF_CIRCLE_TYPES = {32}
+LEGACY_RIGHT_TRIANGLE_TYPES = {64}
+LEGACY_QUARTER_CIRCLE_TYPES = {65}
+LEGACY_CONCAVE_CORNER_TYPES = {66}
+LEGACY_QUARTER_ARC_TYPES = {67}
+LEGACY_RADIAL_GRADIENT_TYPES = {68}
+LEGACY_LINEAR_GRADIENT_TYPES = {69}
 LEGACY_RECTANGLE_WORD = 0x0065
 LEGACY_ELLIPSE_WORD = 0x0066
 LEGACY_TRIANGLE_WORD = 0x0067
+LEGACY_RIGHT_TRIANGLE_WORD = 0x0068
 LEGACY_HALF_CIRCLE_WORD = 0x006D
+LEGACY_QUARTER_ARC_WORD = 0x0081
+LEGACY_QUARTER_CIRCLE_WORD = 0x0082
+LEGACY_CONCAVE_CORNER_WORD = 0x008A
+LEGACY_LINEAR_GRADIENT_WORD = 0x00D5
+LEGACY_RADIAL_GRADIENT_WORD = 0x00E4
 LEGACY_RECTANGLE_DIVISOR = 127.0
 LEGACY_ELLIPSE_DIVISOR = 63.0
 LEGACY_TRIANGLE_DIV_X = 127.0
 LEGACY_TRIANGLE_DIV_Y = 110.0
 LEGACY_HALF_CIRCLE_DIV_X = 127.0
 LEGACY_HALF_CIRCLE_DIV_Y = 63.5
+LEGACY_MESH_1285_DIVISOR = 128.5
+LEGACY_RADIAL_GRADIENT_DIVISOR = 128.4
 
 
 def parse_numeric_int(value):
@@ -482,6 +514,12 @@ def legacy_geometry_shape(index, shape):
         and type_code not in LEGACY_TRIANGLE_TYPES
         and type_code not in LEGACY_ELLIPSE_TYPES
         and type_code not in LEGACY_HALF_CIRCLE_TYPES
+        and type_code not in LEGACY_RIGHT_TRIANGLE_TYPES
+        and type_code not in LEGACY_QUARTER_CIRCLE_TYPES
+        and type_code not in LEGACY_CONCAVE_CORNER_TYPES
+        and type_code not in LEGACY_QUARTER_ARC_TYPES
+        and type_code not in LEGACY_RADIAL_GRADIENT_TYPES
+        and type_code not in LEGACY_LINEAR_GRADIENT_TYPES
     ):
         return None
     data = shape.get("data")
@@ -519,6 +557,36 @@ def legacy_geometry_shape(index, shape):
         div_x = LEGACY_HALF_CIRCLE_DIV_X
         div_y = LEGACY_HALF_CIRCLE_DIV_Y
         full_code = 1048685
+    elif type_code in LEGACY_RIGHT_TRIANGLE_TYPES:
+        shape_word = LEGACY_RIGHT_TRIANGLE_WORD
+        div_x = LEGACY_MESH_1285_DIVISOR
+        div_y = LEGACY_MESH_1285_DIVISOR
+        full_code = 1048680
+    elif type_code in LEGACY_QUARTER_CIRCLE_TYPES:
+        shape_word = LEGACY_QUARTER_CIRCLE_WORD
+        div_x = LEGACY_MESH_1285_DIVISOR
+        div_y = LEGACY_MESH_1285_DIVISOR
+        full_code = 1048706
+    elif type_code in LEGACY_CONCAVE_CORNER_TYPES:
+        shape_word = LEGACY_CONCAVE_CORNER_WORD
+        div_x = LEGACY_MESH_1285_DIVISOR
+        div_y = LEGACY_MESH_1285_DIVISOR
+        full_code = 1048714
+    elif type_code in LEGACY_QUARTER_ARC_TYPES:
+        shape_word = LEGACY_QUARTER_ARC_WORD
+        div_x = LEGACY_MESH_1285_DIVISOR
+        div_y = LEGACY_MESH_1285_DIVISOR
+        full_code = 1048705
+    elif type_code in LEGACY_RADIAL_GRADIENT_TYPES:
+        shape_word = LEGACY_RADIAL_GRADIENT_WORD
+        div_x = LEGACY_RADIAL_GRADIENT_DIVISOR
+        div_y = LEGACY_RADIAL_GRADIENT_DIVISOR
+        full_code = 1048804
+    elif type_code in LEGACY_LINEAR_GRADIENT_TYPES:
+        shape_word = LEGACY_LINEAR_GRADIENT_WORD
+        div_x = LEGACY_MESH_1285_DIVISOR
+        div_y = LEGACY_MESH_1285_DIVISOR
+        full_code = 1048789
     else:
         shape_word = LEGACY_ELLIPSE_WORD
         div_x = LEGACY_ELLIPSE_DIVISOR

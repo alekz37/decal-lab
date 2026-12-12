@@ -13,6 +13,12 @@ class ShapeType(IntEnum):
     ROTATED_TRIANGLE = 4
     ROTATED_ELLIPSE = 16
     HALF_CIRCLE = 32
+    RIGHT_TRIANGLE = 64
+    QUARTER_CIRCLE = 65
+    CONCAVE_CORNER = 66
+    QUARTER_ARC = 67
+    RADIAL_GRADIENT = 68
+    LINEAR_GRADIENT = 69
 
 
 # Backwards-compatible module-level aliases.
@@ -21,6 +27,27 @@ ROTATED_RECTANGLE = ShapeType.ROTATED_RECTANGLE
 ROTATED_TRIANGLE = ShapeType.ROTATED_TRIANGLE
 ROTATED_ELLIPSE = ShapeType.ROTATED_ELLIPSE
 HALF_CIRCLE = ShapeType.HALF_CIRCLE
+RIGHT_TRIANGLE = ShapeType.RIGHT_TRIANGLE
+QUARTER_CIRCLE = ShapeType.QUARTER_CIRCLE
+CONCAVE_CORNER = ShapeType.CONCAVE_CORNER
+QUARTER_ARC = ShapeType.QUARTER_ARC
+RADIAL_GRADIENT = ShapeType.RADIAL_GRADIENT
+LINEAR_GRADIENT = ShapeType.LINEAR_GRADIENT
+
+
+DRAWABLE_SHAPE_TYPES = (
+    ShapeType.RECTANGLE,
+    ShapeType.ROTATED_RECTANGLE,
+    ShapeType.ROTATED_TRIANGLE,
+    ShapeType.ROTATED_ELLIPSE,
+    ShapeType.HALF_CIRCLE,
+    ShapeType.RIGHT_TRIANGLE,
+    ShapeType.QUARTER_CIRCLE,
+    ShapeType.CONCAVE_CORNER,
+    ShapeType.QUARTER_ARC,
+    ShapeType.RADIAL_GRADIENT,
+    ShapeType.LINEAR_GRADIENT,
+)
 
 
 TYPE_ALIASES = {
@@ -54,6 +81,32 @@ TYPE_ALIASES = {
     "halfcircle": ShapeType.HALF_CIRCLE,
     "half_circle": ShapeType.HALF_CIRCLE,
     "half circle": ShapeType.HALF_CIRCLE,
+    "64": ShapeType.RIGHT_TRIANGLE,
+    "righttriangle": ShapeType.RIGHT_TRIANGLE,
+    "right_triangle": ShapeType.RIGHT_TRIANGLE,
+    "right triangle": ShapeType.RIGHT_TRIANGLE,
+    "65": ShapeType.QUARTER_CIRCLE,
+    "quartercircle": ShapeType.QUARTER_CIRCLE,
+    "quarter_circle": ShapeType.QUARTER_CIRCLE,
+    "quarter circle": ShapeType.QUARTER_CIRCLE,
+    "66": ShapeType.CONCAVE_CORNER,
+    "concavecorner": ShapeType.CONCAVE_CORNER,
+    "concave_corner": ShapeType.CONCAVE_CORNER,
+    "concave corner": ShapeType.CONCAVE_CORNER,
+    "spandrel": ShapeType.CONCAVE_CORNER,
+    "67": ShapeType.QUARTER_ARC,
+    "quarterarc": ShapeType.QUARTER_ARC,
+    "quarter_arc": ShapeType.QUARTER_ARC,
+    "quarter arc": ShapeType.QUARTER_ARC,
+    "arc": ShapeType.QUARTER_ARC,
+    "68": ShapeType.RADIAL_GRADIENT,
+    "radialgradient": ShapeType.RADIAL_GRADIENT,
+    "radial_gradient": ShapeType.RADIAL_GRADIENT,
+    "radial gradient": ShapeType.RADIAL_GRADIENT,
+    "69": ShapeType.LINEAR_GRADIENT,
+    "lineargradient": ShapeType.LINEAR_GRADIENT,
+    "linear_gradient": ShapeType.LINEAR_GRADIENT,
+    "linear gradient": ShapeType.LINEAR_GRADIENT,
 }
 
 
@@ -105,13 +158,7 @@ def drawable_shape_count(path):
         color = shape.get("color", [])
         if len(color) == 4 and int(color[3]) <= 0:
             continue
-        if int(shape.get("type", 0)) in (
-            ShapeType.RECTANGLE,
-            ShapeType.ROTATED_RECTANGLE,
-            ShapeType.ROTATED_TRIANGLE,
-            ShapeType.ROTATED_ELLIPSE,
-            ShapeType.HALF_CIRCLE,
-        ):
+        if int(shape.get("type", 0)) in DRAWABLE_SHAPE_TYPES:
             count += 1
     return count
 
@@ -138,13 +185,7 @@ def _normalize_shape(shape):
     if not isinstance(shape, dict):
         return None
     type_id = _normalize_type(_pick(shape, "type", "Type", "shapeType", "ShapeType", "primitive", "Primitive"))
-    if type_id not in (
-        ShapeType.RECTANGLE,
-        ShapeType.ROTATED_RECTANGLE,
-        ShapeType.ROTATED_TRIANGLE,
-        ShapeType.ROTATED_ELLIPSE,
-        ShapeType.HALF_CIRCLE,
-    ):
+    if type_id not in DRAWABLE_SHAPE_TYPES:
         return None
     data = _normalize_data(shape, type_id)
     color = _normalize_color(_pick(shape, "color", "Color", "colour", "Colour", "rgba", "RGBA"))
@@ -192,12 +233,16 @@ def _normalize_data(shape, type_id):
     try:
         x, y, w, h = [float(v) for v in values[:4]]
         rot = float(values[4]) if len(values) >= 5 else 0.0
+        skew = float(values[5]) if len(values) >= 6 else 0.0
     except (TypeError, ValueError):
         return None
 
     if type_id == ShapeType.RECTANGLE:
         return [round(x), round(y), max(0.0, w), max(0.0, h)]
-    return [round(x), round(y), max(1.0, w), max(1.0, h), round(rot) % 360]
+    out = [round(x), round(y), max(1.0, w), max(1.0, h), round(rot) % 360]
+    if type_id not in (ShapeType.ROTATED_ELLIPSE, ShapeType.RADIAL_GRADIENT) and abs(skew) >= 1e-4:
+        out.append(round(max(-2.0, min(2.0, skew)), 4))
+    return out
 
 
 def _normalize_color(value):

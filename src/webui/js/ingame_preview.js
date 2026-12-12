@@ -539,6 +539,8 @@ export class InGamePreviewModal {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate((rotDeg * Math.PI) / 180);
+        const skew = s.length >= 11 ? Number(s[10]) || 0 : 0;
+        if (skew) ctx.transform(1, 0, skew, 1, 0, 0);
         ctx.fillStyle = a >= 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a / 255})`;
         ctx.fillRect(-w / 2, -h / 2, w, h);
         ctx.restore();
@@ -548,8 +550,9 @@ export class InGamePreviewModal {
         const w = s[7];
         const h = s[8];
         const rotDeg = s[9];
+        const skew = s.length >= 11 ? Number(s[10]) || 0 : 0;
         if (cullBounds) {
-          const bound = 0.5 * Math.hypot(w, h);
+          const bound = 0.5 * Math.hypot(w + Math.abs(skew) * h, h);
           if (x + bound < cullBounds.minX || x - bound > cullBounds.maxX || y + bound < cullBounds.minY || y - bound > cullBounds.maxY) {
             continue;
           }
@@ -557,6 +560,7 @@ export class InGamePreviewModal {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate((rotDeg * Math.PI) / 180);
+        if (skew) ctx.transform(1, 0, skew, 1, 0, 0);
         ctx.fillStyle = a >= 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a / 255})`;
         ctx.beginPath();
         ctx.moveTo(0, -h / 2);
@@ -571,8 +575,9 @@ export class InGamePreviewModal {
         const w = s[7];
         const h = s[8];
         const rotDeg = s[9];
+        const skew = s.length >= 11 ? Number(s[10]) || 0 : 0;
         if (cullBounds) {
-          const bound = 0.5 * Math.hypot(w, h);
+          const bound = 0.5 * Math.hypot(w + Math.abs(skew) * h, h);
           if (x + bound < cullBounds.minX || x - bound > cullBounds.maxX || y + bound < cullBounds.minY || y - bound > cullBounds.maxY) {
             continue;
           }
@@ -580,6 +585,7 @@ export class InGamePreviewModal {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate((rotDeg * Math.PI) / 180);
+        if (skew) ctx.transform(1, 0, skew, 1, 0, 0);
         ctx.scale(Math.max(0.5, w / 2), Math.max(0.5, h / 2));
         ctx.fillStyle = a >= 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a / 255})`;
         ctx.beginPath();
@@ -588,6 +594,61 @@ export class InGamePreviewModal {
         ctx.ellipse(0, -1, 1, 2, 0, 0, Math.PI, false);
         ctx.closePath();
         ctx.fill();
+        ctx.restore();
+      } else if (type === 64 || type === 65 || type === 66 || type === 67 || type === 68 || type === 69) {
+        const x = s[5];
+        const y = s[6];
+        const w = s[7];
+        const h = s[8];
+        const rotDeg = s[9];
+        const skew = s.length >= 11 && type !== 68 ? Number(s[10]) || 0 : 0;
+        if (cullBounds) {
+          const bound = 0.5 * Math.hypot(w + Math.abs(skew) * h, h);
+          if (x + bound < cullBounds.minX || x - bound > cullBounds.maxX || y + bound < cullBounds.minY || y - bound > cullBounds.maxY) {
+            continue;
+          }
+        }
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate((rotDeg * Math.PI) / 180);
+        if (skew) ctx.transform(1, 0, skew, 1, 0, 0);
+        ctx.scale(Math.max(0.5, w / 2), Math.max(0.5, h / 2));
+        if (type === 68) {
+          const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${a / 255})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(0, 0, 1, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (type === 69) {
+          const grad = ctx.createLinearGradient(0, -1, 0, 1);
+          grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${a / 255})`);
+          grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(-1, -1, 2, 2);
+        } else {
+          ctx.fillStyle = a >= 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a / 255})`;
+          ctx.beginPath();
+          if (type === 64) {
+            ctx.moveTo(-1, -1);
+            ctx.lineTo(1, 1);
+            ctx.lineTo(-1, 1);
+          } else if (type === 65) {
+            ctx.moveTo(-1, -1);
+            ctx.arc(-1, -1, 2, 0, Math.PI * 0.5, false);
+          } else if (type === 66) {
+            ctx.moveTo(-1, 1);
+            ctx.lineTo(-1, -1);
+            ctx.arc(1, -1, 2, Math.PI, Math.PI * 0.5, true);
+          } else {
+            const rIn = 2.0 * (83.5 / 128.5);
+            ctx.arc(-1, -1, 2, 0, Math.PI * 0.5, false);
+            ctx.arc(-1, -1, rIn, Math.PI * 0.5, 0, true);
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
         ctx.restore();
       } else if (type === 16) {
         const x = s[5];

@@ -4,6 +4,8 @@ export class GenerateTab {
   constructor(app) {
     this.app = app;
     this.selectedImagePath = null;
+    this._baseProfileValues = null;
+    this._saveAtManuallyEdited = false;
     this.els = {
       addImagesBtn: document.getElementById("gen-add-images-btn"),
       dropzone: document.getElementById("gen-dropzone"),
@@ -18,15 +20,26 @@ export class GenerateTab {
       importPresetBtn: document.getElementById("gen-import-preset-btn"),
       openPresetBtn: document.getElementById("gen-open-preset-btn"),
       customToggle: document.getElementById("gen-custom-toggle"),
+      customBadge: document.getElementById("gen-custom-badge"),
+      resetCustomBtn: document.getElementById("gen-reset-custom-btn"),
+      presetSummary: document.getElementById("gen-preset-summary"),
       customBody: document.getElementById("gen-custom-body"),
       savePresetBtn: document.getElementById("gen-save-preset-btn"),
       stopAt: document.getElementById("custom-stop-at"),
+      layersWarn: document.getElementById("custom-layers-warn"),
       maxRes: document.getElementById("custom-max-res"),
       randomSamples: document.getElementById("custom-random"),
       mutatedSamples: document.getElementById("custom-mutated"),
       saveAt: document.getElementById("custom-save-at"),
       preprocess: document.getElementById("custom-preprocess"),
       shapeMode: document.getElementById("custom-shape-mode"),
+      batchK: document.getElementById("custom-batch-k"),
+      perceptualWeight: document.getElementById("custom-perceptual-weight"),
+      perceptualVal: document.getElementById("custom-perceptual-val"),
+      enableGradients: document.getElementById("custom-enable-gradients"),
+      enableSkew: document.getElementById("custom-enable-skew"),
+      forceOpaque: document.getElementById("custom-force-opaque"),
+      turboOnlyFields: Array.from(document.querySelectorAll("#gen-custom-body [data-turbo-only='true']")),
       startBtn: document.getElementById("gen-start-btn"),
       stopBtn: document.getElementById("gen-stop-btn"),
       openOutputBtn: document.getElementById("gen-open-output-btn"),
@@ -63,10 +76,46 @@ export class GenerateTab {
     els.openPresetBtn.addEventListener("click", () => callApi("open_preset_folder"));
 
     els.customToggle.addEventListener("change", () => this.syncCustomState());
+    if (els.resetCustomBtn) {
+      els.resetCustomBtn.addEventListener("click", () => this.resetCustomToProfile());
+    }
+    els.stopAt.addEventListener("input", () => {
+      this._syncSaveAtFromStopAt();
+      this._validateLayersInput();
+      this._updateCustomDiffUI();
+    });
+    els.saveAt.addEventListener("input", () => {
+      this._saveAtManuallyEdited = true;
+      this._updateCustomDiffUI();
+    });
+    if (els.perceptualWeight) {
+      els.perceptualWeight.addEventListener("input", () => {
+        if (els.perceptualVal) {
+          els.perceptualVal.textContent = Number(els.perceptualWeight.value || 0).toFixed(2);
+        }
+        this._updateCustomDiffUI();
+      });
+    }
+    for (const ctrl of [els.maxRes, els.randomSamples, els.mutatedSamples, els.preprocess, els.shapeMode, els.batchK, els.enableGradients, els.enableSkew, els.forceOpaque]) {
+      if (!ctrl) continue;
+      const evt = ctrl.tagName === "INPUT" && ctrl.type !== "checkbox" ? "input" : "change";
+      ctrl.addEventListener(evt, () => this._updateCustomDiffUI());
+    }
+
     els.savePresetBtn.addEventListener("click", () => {
+      const baseName = (els.profileSelect.value || "custom").replace(/^\d+\.\s*/, "").replace(/\s*\/\s*/g, " - ");
       els.saveNameInput.value = "";
+      els.saveNameInput.placeholder = `${baseName} (custom)`;
       els.saveModal.classList.add("open");
       els.saveNameInput.focus();
+    });
+    els.saveNameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.confirmSavePreset();
+      } else if (e.key === "Escape") {
+        els.saveModal.classList.remove("open");
+      }
     });
     els.saveCancelBtn.addEventListener("click", () => els.saveModal.classList.remove("open"));
     els.saveConfirmBtn.addEventListener("click", () => this.confirmSavePreset());
@@ -116,6 +165,7 @@ export class GenerateTab {
     this.renderEngines();
     this.renderGpuOptions();
     this.renderParallelOptions();
+    this._syncTurboOnlyFields();
     this.syncCustomState();
     this.setRunningState(Boolean(this.app.state.generation_running));
     if (this.app.state.images.length && !this.selectedImagePath) {
@@ -230,22 +280,176 @@ export class GenerateTab {
     this.syncProfileDescription();
   }
 
+  _currentProfile() {
+    const label = this.els.profileSelect.value;
+    return (this.app.state.settings || []).find((s) => s.label === label) || null;
+  }
+
+  _normalizedProfileValues(item) {
+    const v = (item && item.values) || {};
+    const stopAt = String(v.stopAt || "1800");
+    return {
+      stopAt,
+      maxResolution: String(v.maxResolution || "1400"),
+      randomSamples: String(v.randomSamples || "96000"),
+      mutatedSamples: String(v.mutatedSamples || "4096"),
+      saveAt: String(v.saveAt || stopAt),
+      preprocessMode: String(v.preprocessMode || "none"),
+      shapeMode: String(v.shapeMode || "dynamic"),
+      batchK: String(v.batchK !== undefined ? v.batchK : "0"),
+      perceptualWeight: Number(v.perceptualWeight || 0).toFixed(2),
+      enableGradients: String(v.enableGradients !== undefined ? v.enableGradients : "true").toLowerCase() === "true" ? "true" : "false",
+      enableSkew: String(v.enableSkew !== undefined ? v.enableSkew : "true").toLowerCase() === "true" ? "true" : "false",
+      forceOpaqueShapes: String(v.forceOpaqueShapes || "false").toLowerCase() === "true" ? "true" : "false",
+    };
+  }
+
+  _populateCustomFromProfile(item) {
+    const norm = this._normalizedProfileValues(item);
+    this._baseProfileValues = norm;
+    this._saveAtManuallyEdited = false;
+
+    this.els.stopAt.value = norm.stopAt;
+    this.els.maxRes.value = norm.maxResolution;
+    this.els.randomSamples.value = norm.randomSamples;
+    this.els.mutatedSamples.value = norm.mutatedSamples;
+    this.els.saveAt.value = norm.saveAt;
+    this.els.preprocess.value = norm.preprocessMode;
+    if (this.els.shapeMode) this.els.shapeMode.value = norm.shapeMode;
+    if (this.els.batchK) this.els.batchK.value = norm.batchK;
+    if (this.els.perceptualWeight) this.els.perceptualWeight.value = norm.perceptualWeight;
+    if (this.els.perceptualVal) this.els.perceptualVal.textContent = norm.perceptualWeight;
+    if (this.els.enableGradients) this.els.enableGradients.checked = norm.enableGradients === "true";
+    if (this.els.enableSkew) this.els.enableSkew.checked = norm.enableSkew === "true";
+    if (this.els.forceOpaque) this.els.forceOpaque.checked = norm.forceOpaqueShapes === "true";
+
+    this._validateLayersInput();
+    this._updatePresetSummary(norm);
+    this._updateCustomDiffUI();
+  }
+
+  _updatePresetSummary(norm) {
+    if (!this.els.presetSummary || !norm) return;
+    const isTurbo = this.app.state.selected_engine === "turbo";
+    const kSamples = Number(norm.randomSamples || 0);
+    const samplesText = kSamples >= 1000 ? `${Math.round(kSamples / 1000)}k` : String(kSamples);
+    const parts = [
+      `${norm.stopAt} L`,
+      `${norm.maxResolution}px`,
+      `${samplesText} samples`,
+    ];
+    if (isTurbo) {
+      parts.push(norm.shapeMode);
+      parts.push(norm.batchK === "0" ? "Batch K Auto" : `Batch K ${norm.batchK}`);
+      if (Number(norm.perceptualWeight) > 0) {
+        parts.push(`Edge ${norm.perceptualWeight}`);
+      }
+    }
+    this.els.presetSummary.textContent = parts.join(" · ");
+  }
+
+  _syncSaveAtFromStopAt() {
+    if (this._saveAtManuallyEdited || !this._baseProfileValues) return;
+    const newStop = parseInt(this.els.stopAt.value, 10);
+    if (!Number.isFinite(newStop) || newStop <= 0) return;
+    const baseParts = String(this._baseProfileValues.saveAt || "")
+      .split(",")
+      .map((s) => parseInt(s.trim(), 10))
+      .filter((n) => Number.isFinite(n) && n > 0 && n < newStop);
+    baseParts.push(newStop);
+    const deduped = Array.from(new Set(baseParts)).sort((a, b) => a - b);
+    this.els.saveAt.value = deduped.join(",");
+  }
+
+  _validateLayersInput() {
+    const val = parseInt(this.els.stopAt.value, 10);
+    const overLimit = Number.isFinite(val) && val > 3000;
+    const invalid = !Number.isFinite(val) || val <= 0;
+    this.els.stopAt.classList.toggle("error", overLimit || invalid);
+    if (this.els.layersWarn) {
+      this.els.layersWarn.style.display = overLimit ? "block" : "none";
+    }
+  }
+
+  _updateCustomDiffUI() {
+    if (!this._baseProfileValues) return;
+    const base = this._baseProfileValues;
+    const isTurbo = this.app.state.selected_engine === "turbo";
+    const checks = [
+      [this.els.stopAt, this.els.stopAt.value.trim() !== base.stopAt],
+      [this.els.maxRes, this.els.maxRes.value.trim() !== base.maxResolution],
+      [this.els.randomSamples, this.els.randomSamples.value.trim() !== base.randomSamples],
+      [this.els.mutatedSamples, this.els.mutatedSamples.value.trim() !== base.mutatedSamples],
+      [this.els.saveAt, this.els.saveAt.value.trim() !== base.saveAt],
+      [this.els.preprocess, this.els.preprocess.value !== base.preprocessMode],
+      [this.els.forceOpaque, (this.els.forceOpaque && this.els.forceOpaque.checked ? "true" : "false") !== base.forceOpaqueShapes],
+    ];
+    if (isTurbo) {
+      if (this.els.shapeMode) checks.push([this.els.shapeMode, this.els.shapeMode.value !== base.shapeMode]);
+      if (this.els.batchK) checks.push([this.els.batchK, this.els.batchK.value !== base.batchK]);
+      if (this.els.perceptualWeight) {
+        checks.push([
+          this.els.perceptualWeight,
+          Math.abs(Number(this.els.perceptualWeight.value || 0) - Number(base.perceptualWeight || 0)) > 0.005,
+        ]);
+      }
+      if (this.els.enableGradients) {
+        checks.push([this.els.enableGradients, (this.els.enableGradients.checked ? "true" : "false") !== base.enableGradients]);
+      }
+      if (this.els.enableSkew) {
+        checks.push([this.els.enableSkew, (this.els.enableSkew.checked ? "true" : "false") !== base.enableSkew]);
+      }
+    }
+
+    let modCount = 0;
+    for (const [el, changed] of checks) {
+      if (!el) continue;
+      const field = el.closest(".field");
+      if (field) field.classList.toggle("is-modified", changed);
+      if (changed) modCount += 1;
+    }
+
+    const enabled = this.els.customToggle.checked;
+    if (this.els.customBadge) {
+      this.els.customBadge.style.display = enabled && modCount > 0 ? "inline-flex" : "none";
+      if (modCount > 0) {
+        this.els.customBadge.textContent = this.app.tr("custom_modified_count").replace("{count}", String(modCount));
+      }
+    }
+    if (this.els.resetCustomBtn) {
+      this.els.resetCustomBtn.style.display = enabled ? "inline-flex" : "none";
+      this.els.resetCustomBtn.disabled = modCount === 0;
+    }
+    if (this.els.savePresetBtn) {
+      this.els.savePresetBtn.style.display = enabled ? "inline-flex" : "none";
+    }
+  }
+
+  _syncTurboOnlyFields() {
+    const isTurbo = this.app.state.selected_engine === "turbo";
+    for (const field of this.els.turboOnlyFields || []) {
+      field.style.display = isTurbo ? "" : "none";
+    }
+    if (this._baseProfileValues) {
+      this._updatePresetSummary(this._baseProfileValues);
+      this._updateCustomDiffUI();
+    }
+  }
+
+  resetCustomToProfile() {
+    const item = this._currentProfile();
+    if (item) {
+      this._populateCustomFromProfile(item);
+    }
+  }
+
   syncProfileDescription() {
     const label = this.els.profileSelect.value;
     this.app.state.selected_profile_label = label;
-    const item = (this.app.state.settings || []).find((s) => s.label === label);
+    const item = this._currentProfile();
     this.els.profileDesc.textContent = item ? item.description : "";
-    if (item && !this.els.customToggle.checked) {
-      const v = item.values || {};
-      this.els.stopAt.value = v.stopAt || "3000";
-      this.els.maxRes.value = v.maxResolution || "1200";
-      this.els.randomSamples.value = v.randomSamples || "3000";
-      this.els.mutatedSamples.value = v.mutatedSamples || "1000";
-      this.els.saveAt.value = v.saveAt || v.stopAt || "3000";
-      this.els.preprocess.value = v.preprocessMode || "none";
-      if (this.els.shapeMode) {
-        this.els.shapeMode.value = v.shapeMode || "dynamic";
-      }
+    if (item) {
+      this._populateCustomFromProfile(item);
     }
   }
 
@@ -267,6 +471,7 @@ export class GenerateTab {
           this.renderProfiles();
         }
         this.renderEngines();
+        this._syncTurboOnlyFields();
         this.app.updateEngineBadge();
       });
       engineSeg.appendChild(btn);
@@ -315,6 +520,8 @@ export class GenerateTab {
     this.els.customBody.classList.toggle("open", enabled);
     if (!enabled) {
       this.syncProfileDescription();
+    } else {
+      this._updateCustomDiffUI();
     }
   }
 
@@ -339,15 +546,25 @@ export class GenerateTab {
   }
 
   _customValues() {
-    return {
+    const vals = {
       stopAt: this.els.stopAt.value.trim(),
       maxResolution: this.els.maxRes.value.trim(),
       randomSamples: this.els.randomSamples.value.trim(),
       mutatedSamples: this.els.mutatedSamples.value.trim(),
       saveAt: this.els.saveAt.value.trim(),
       preprocessMode: this.els.preprocess.value,
-      shapeMode: this.els.shapeMode ? this.els.shapeMode.value : "dynamic",
+      forceOpaqueShapes: this.els.forceOpaque && this.els.forceOpaque.checked ? "true" : "false",
     };
+    if (this.app.state.selected_engine === "turbo") {
+      if (this.els.shapeMode) vals.shapeMode = this.els.shapeMode.value;
+      if (this.els.batchK) vals.batchK = this.els.batchK.value;
+      if (this.els.perceptualWeight) {
+        vals.perceptualWeight = Number(this.els.perceptualWeight.value || 0).toFixed(2);
+      }
+      if (this.els.enableGradients) vals.enableGradients = this.els.enableGradients.checked ? "true" : "false";
+      if (this.els.enableSkew) vals.enableSkew = this.els.enableSkew.checked ? "true" : "false";
+    }
+    return vals;
   }
 
   async startGenerate() {

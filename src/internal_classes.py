@@ -41,3 +41,4 @@ class Shape:
     rot_deg: int
     color: Color
     is_mask: bool
+    skew: float = 0.0

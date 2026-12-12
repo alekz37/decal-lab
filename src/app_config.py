@@ -27,18 +27,23 @@ DETAILED_LOG_MEMORY_LIMIT = 120000
 FH6_AUTO_LOCATE_MAX_SECONDS = 300
 FH6_AUTO_LOCATE_TIMEOUT_SECONDS = 360
 UPDATE_CHECK_TIMEOUT_SECONDS = 8
+UPDATE_DOWNLOAD_TIMEOUT_SECONDS = 30
 
 
 # ---------------------------------------------------------------------------
 # Update URLs
 # ---------------------------------------------------------------------------
+UPDATE_GITHUB_REPO = "alekz37/forza-painter-fh6-enhanced"
+UPDATE_LATEST_RELEASE_API_URL = (
+    f"https://api.github.com/repos/{UPDATE_GITHUB_REPO}/releases/latest"
+)
 UPDATE_VERSION_URL = (
-    "https://raw.githubusercontent.com/alekz37/forza-painter-fh6-enhanced/main/src/version.py"
+    f"https://raw.githubusercontent.com/{UPDATE_GITHUB_REPO}/main/src/version.py"
 )
 UPDATE_CHANGELOG_URL = (
-    "https://raw.githubusercontent.com/alekz37/forza-painter-fh6-enhanced/main/CHANGELOG.md"
+    f"https://raw.githubusercontent.com/{UPDATE_GITHUB_REPO}/main/CHANGELOG.md"
 )
-UPDATE_RELEASE_URL = "https://github.com/alekz37/forza-painter-fh6-enhanced/releases/latest"
+UPDATE_RELEASE_URL = f"https://github.com/{UPDATE_GITHUB_REPO}/releases/latest"
 MARKET_URL = "https://painter6.com"
 
 

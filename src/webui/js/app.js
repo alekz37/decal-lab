@@ -38,15 +38,20 @@ class LiquidGlassApp {
       processPopover: document.getElementById("process-popover"),
       processRefreshBtn: document.getElementById("process-refresh-btn"),
       globalProcessSelect: document.getElementById("global-process-select"),
-      ecoToggleBtn: document.getElementById("eco-toggle-btn"),
-      blurToggleText: document.getElementById("blur-toggle-text"),
       langSelect: document.getElementById("lang-select"),
       updateBtn: document.getElementById("update-btn"),
+      updateBtnText: document.getElementById("update-btn-text"),
       updateBadge: document.getElementById("update-badge"),
       updateModal: document.getElementById("update-modal"),
+      updateModalTitle: document.getElementById("update-modal-title"),
       updateCloseBtn: document.getElementById("update-close-btn"),
       updateLaterBtn: document.getElementById("update-later-btn"),
+      updateRecheckBtn: document.getElementById("update-recheck-btn"),
       updateOpenBtn: document.getElementById("update-open-btn"),
+      updateInstallBtn: document.getElementById("update-install-btn"),
+      updateProgressWrap: document.getElementById("update-progress-wrap"),
+      updateProgressFill: document.getElementById("update-progress-fill"),
+      updateProgressText: document.getElementById("update-progress-text"),
       updateMsg: document.getElementById("update-modal-msg"),
       updateChangelog: document.getElementById("update-modal-changelog"),
       statusDot: document.getElementById("status-dot"),
@@ -78,7 +83,7 @@ class LiquidGlassApp {
     this.els.versionBadge.textContent = `v${this.state.version}`;
 
     this.populateLanguages();
-    this.applyGlassMode(this.state.glass_mode || "full");
+    this.applyGlassMode("full");
     this.applyTranslations();
     this.renderProcesses();
     this.updateEngineBadge();
@@ -131,16 +136,13 @@ class LiquidGlassApp {
     this.els.statusText.textContent = this.tr("ready");
     this.updateEngineBadge();
     this.renderProcesses();
+    this.renderUpdateState();
     requestAnimationFrame(() => this._positionNavIndicator());
   }
 
   applyGlassMode(mode) {
-    const isEco = mode === "eco";
-    document.body.classList.toggle("eco-mode", isEco);
-    if (this.els.blurToggleText) {
-      this.els.blurToggleText.textContent = isEco ? "Blur: Off" : "Blur: On";
-    }
-    this.state.glass_mode = mode;
+    document.body.classList.remove("eco-mode");
+    this.state.glass_mode = "full";
   }
 
   updateEngineBadge() {
@@ -241,12 +243,6 @@ class LiquidGlassApp {
       }
     });
 
-    els.ecoToggleBtn.addEventListener("click", async () => {
-      const next = this.state.glass_mode === "eco" ? "full" : "eco";
-      const res = await callApi("set_glass_mode", next);
-      this.applyGlassMode(res.glass_mode);
-    });
-
     els.langSelect.addEventListener("change", async () => {
       const res = await callApi("set_language", els.langSelect.value);
       this.state.lang = res.lang;
@@ -254,6 +250,7 @@ class LiquidGlassApp {
       this.applyTranslations();
       this.generateTab.renderEngines();
       this.generateTab.renderGpuOptions();
+      this.generateTab._updateCustomDiffUI();
       if (this.regionTab) this.regionTab.applyRegionState(this.regionTab.regionState || {});
       if (this.textTab) this.textTab.render();
       if (this.exportTab) this.exportTab.renderNotes();
@@ -263,12 +260,30 @@ class LiquidGlassApp {
     els.closeLogsBtn.addEventListener("click", () => this.toggleLogs(false));
     els.exportLogsBtn.addEventListener("click", () => callApi("export_detailed_log"));
 
-    els.updateBtn.addEventListener("click", () => this.openUpdateModal());
+    els.updateBtn.addEventListener("click", () => {
+      this.openUpdateModal();
+      const st = this.state.update_state || {};
+      if (!["downloading", "installing", "restarting"].includes(st.status)) {
+        callApi("check_updates", true);
+      }
+    });
     els.updateCloseBtn.addEventListener("click", () => els.updateModal.classList.remove("open"));
     els.updateLaterBtn.addEventListener("click", () => els.updateModal.classList.remove("open"));
+    els.updateRecheckBtn.addEventListener("click", () => callApi("check_updates", true));
     els.updateOpenBtn.addEventListener("click", () => {
-      callApi("open_url", this.state.release_url);
-      els.updateModal.classList.remove("open");
+      callApi("open_url", (this.state.update_state && this.state.update_state.release_url) || this.state.release_url);
+    });
+    els.updateInstallBtn.addEventListener("click", async () => {
+      els.updateInstallBtn.disabled = true;
+      els.updateRecheckBtn.disabled = true;
+      const res = await callApi("install_update");
+      if (res && res.ok === false) {
+        els.updateInstallBtn.disabled = false;
+        els.updateRecheckBtn.disabled = false;
+        if (res.error) {
+          els.updateMsg.textContent = res.error;
+        }
+      }
     });
 
     els.openMarketBtn.addEventListener("click", () => callApi("open_url", this.state.market_url));
@@ -310,9 +325,8 @@ class LiquidGlassApp {
 
     onEvent("update_status", (data) => {
       this.state.update_state = data;
-      const available = data && data.status === "available";
-      this.els.updateBadge.classList.toggle("visible", Boolean(available));
-      if (available) {
+      this.renderUpdateState();
+      if (data && data.auto_open && data.status === "available") {
         this.openUpdateModal();
       }
     });
@@ -327,23 +341,98 @@ class LiquidGlassApp {
     }
   }
 
-  openUpdateModal() {
+  renderUpdateState() {
     const st = this.state.update_state || {};
-    if (st.status === "available") {
+    const status = st.status || "current";
+    const busy = status === "checking" || status === "downloading" || status === "installing" || status === "restarting";
+    const available = status === "available";
+
+    if (this.els.updateBadge) {
+      this.els.updateBadge.classList.toggle("visible", available);
+    }
+    if (this.els.updateBtn) {
+      this.els.updateBtn.classList.toggle("has-update", available);
+      this.els.updateBtn.classList.toggle("is-busy", busy);
+    }
+    if (this.els.updateBtnText) {
+      if (available && st.latest) {
+        this.els.updateBtnText.textContent = this.tr("update_btn_available").replace("{latest}", st.latest);
+      } else if (status === "checking") {
+        this.els.updateBtnText.textContent = this.tr("update_checking");
+      } else if (status === "downloading" || status === "installing" || status === "restarting") {
+        this.els.updateBtnText.textContent = this.tr("update_installing");
+      } else {
+        this.els.updateBtnText.textContent = this.tr("update_btn_label");
+      }
+    }
+
+    if (!this.els.updateModal) return;
+
+    const showProgress = status === "downloading" || status === "installing" || status === "restarting";
+    this.els.updateProgressWrap.style.display = showProgress ? "flex" : "none";
+    this.els.updateRecheckBtn.disabled = busy;
+    this.els.updateLaterBtn.disabled = status === "installing" || status === "restarting";
+
+    if (status === "checking") {
+      this.els.updateModalTitle.textContent = this.tr("update_btn_label");
+      this.els.updateMsg.textContent = this.tr("update_checking");
+      this.els.updateChangelog.textContent = "";
+      this.els.updateChangelog.style.display = "none";
+      this.els.updateInstallBtn.style.display = "none";
+      this.els.updateOpenBtn.style.display = "inline-flex";
+    } else if (status === "available") {
+      this.els.updateModalTitle.textContent = this.tr("update_available_title");
       this.els.updateMsg.textContent = this.tr("update_available_message")
         .replace("{current}", st.current || this.state.version)
         .replace("{latest}", st.latest || "");
+      this.els.updateChangelog.style.display = "block";
       this.els.updateChangelog.textContent = st.changelog || "No changelog section was available.";
+      this.els.updateInstallBtn.style.display = st.can_auto_install ? "inline-flex" : "none";
+      this.els.updateInstallBtn.disabled = false;
       this.els.updateOpenBtn.style.display = "inline-flex";
-    } else if (st.status === "failed") {
+    } else if (status === "downloading") {
+      const pct = typeof st.percent === "number" ? Math.max(0, Math.min(100, st.percent)) : 0;
+      const mbDone = ((st.downloaded || 0) / (1024 * 1024)).toFixed(1);
+      const mbTotal = st.total > 0 ? ` / ${(st.total / (1024 * 1024)).toFixed(1)} MB` : "";
+      this.els.updateModalTitle.textContent = this.tr("update_available_title");
+      this.els.updateMsg.textContent = this.tr("update_downloading").replace("{latest}", st.latest || "");
+      this.els.updateProgressFill.style.width = `${pct.toFixed(1)}%`;
+      this.els.updateProgressText.textContent = `${pct.toFixed(0)}% (${mbDone} MB${mbTotal})`;
+      this.els.updateInstallBtn.style.display = "inline-flex";
+      this.els.updateInstallBtn.disabled = true;
+      this.els.updateOpenBtn.style.display = "none";
+    } else if (status === "installing") {
+      this.els.updateMsg.textContent = this.tr("update_installing");
+      this.els.updateProgressFill.style.width = "100%";
+      this.els.updateProgressText.textContent = "100%";
+      this.els.updateInstallBtn.style.display = "inline-flex";
+      this.els.updateInstallBtn.disabled = true;
+      this.els.updateOpenBtn.style.display = "none";
+    } else if (status === "restarting") {
+      this.els.updateMsg.textContent = this.tr("update_restarting");
+      this.els.updateProgressFill.style.width = "100%";
+      this.els.updateProgressText.textContent = "100%";
+      this.els.updateInstallBtn.style.display = "none";
+      this.els.updateOpenBtn.style.display = "none";
+    } else if (status === "failed") {
+      this.els.updateModalTitle.textContent = this.tr("update_check_failed_title");
       this.els.updateMsg.textContent = this.tr("update_check_failed_message").replace("{error}", st.error || "");
       this.els.updateChangelog.textContent = "";
-      this.els.updateOpenBtn.style.display = "none";
+      this.els.updateChangelog.style.display = "none";
+      this.els.updateInstallBtn.style.display = "none";
+      this.els.updateOpenBtn.style.display = "inline-flex";
     } else {
+      this.els.updateModalTitle.textContent = this.tr("update_btn_label");
       this.els.updateMsg.textContent = this.tr("update_current").replace("{version}", this.state.version);
       this.els.updateChangelog.textContent = st.changelog || "";
+      this.els.updateChangelog.style.display = st.changelog ? "block" : "none";
+      this.els.updateInstallBtn.style.display = "none";
       this.els.updateOpenBtn.style.display = "inline-flex";
     }
+  }
+
+  openUpdateModal() {
+    this.renderUpdateState();
     this.els.updateModal.classList.add("open");
   }
 }

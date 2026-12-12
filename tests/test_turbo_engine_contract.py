@@ -128,7 +128,18 @@ class TestTurboBinaryContracts:
         assert "Scoring mode:" in stdout
         assert any(
             f"[30/30] Added {label} #30" in stdout
-            for label in ("rotated ellipse", "rotated rectangle", "rotated triangle", "half circle")
+            for label in (
+                "rotated ellipse",
+                "rotated rectangle",
+                "rotated triangle",
+                "half circle",
+                "right triangle",
+                "quarter circle",
+                "concave corner",
+                "quarter arc",
+                "radial gradient",
+                "linear gradient",
+            )
         )
         assert "FINISHED" in stdout
 
@@ -426,7 +437,7 @@ class TestTurboBinaryContracts:
         assert p_dyn.returncode == 0, p_dyn.stderr
         dyn_payload = json.loads(out_dyn.with_suffix(".json").read_text(encoding="utf-8"))
         dyn_types = {s["type"] for s in dyn_payload["shapes"][1:]}
-        assert dyn_types <= {2, 4, 16, 32} and len(dyn_types) >= 2
+        assert dyn_types <= {2, 4, 16, 32, 64, 65, 66, 67, 68, 69} and len(dyn_types) >= 2
 
         ini_resume = tmp_path / "modes_resume.ini"
         ini_resume.write_text(
@@ -489,6 +500,40 @@ class TestEngineScopedPresets:
         )
         assert overridden["randomSamples"] == "32000"
         assert overridden["enableProgressiveSampling"] == "false"
+
+    def test_write_custom_settings_persists_turbo_and_opaque_overrides(self, monkeypatch, tmp_path):
+        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
+        balanced = next(p for p in turbo_profiles if "balanced" in p.path.stem.lower())
+        monkeypatch.setattr(gb, "CUSTOM_SETTINGS_DIR", tmp_path / "custom")
+        monkeypatch.setattr(gb, "USER_SETTINGS_DIR", tmp_path / "user")
+
+        custom = gb.write_custom_settings(
+            balanced,
+            {
+                "stopAt": "1200",
+                "saveAt": "600,1200",
+                "batchK": "4",
+                "perceptualWeight": "0.85",
+                "forceOpaqueShapes": "true",
+            },
+        )
+        assert custom.values["batchK"] == "4"
+        assert custom.values["perceptualWeight"] == "0.85"
+        assert custom.values["forceOpaqueShapes"] == "true"
+        written = gb.parse_settings(custom.path)
+        assert written["batchK"] == "4"
+        assert written["perceptualWeight"] == "0.85"
+        assert written["forceOpaqueShapes"] == "true"
+
+        user_ini = gb.write_user_settings_preset(
+            balanced,
+            {"batchK": "8", "perceptualWeight": "0.50", "forceOpaqueShapes": "true"},
+            "custom_test",
+        )
+        parsed_user = gb.parse_settings(user_ini)
+        assert parsed_user["batchK"] == "8"
+        assert parsed_user["perceptualWeight"] == "0.50"
+        assert parsed_user["forceOpaqueShapes"] == "true"
 
     def test_turbo_binary_honors_ini_batch_k_and_cli_override(self, tmp_path):
         img = np.zeros((128, 128, 3), dtype=np.uint8)

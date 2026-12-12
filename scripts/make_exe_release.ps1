@@ -58,6 +58,7 @@ $common = @(
     "--hidden-import", "fh6_typecode_import",
     "--hidden-import", "fh6_typecode_trim",
     "--hidden-import", "preprocess.luma",
+    "--hidden-import", "self_updater",
     "--hidden-import", "webview",
     "--collect-all", "webview"
 )

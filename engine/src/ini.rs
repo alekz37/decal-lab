@@ -22,6 +22,10 @@ pub struct GeneratorSettings {
     pub shape_mode: String,
     pub batch_k: usize,
     pub perceptual_weight: f32,
+    pub enable_gradients: bool,
+    pub enable_skew: bool,
+    pub prune_passes: u32,
+    pub post_polish: bool,
     pub save_at: BTreeSet<u32>,
     pub save_every: u32,
     pub stop_at: u32,
@@ -52,6 +56,10 @@ impl Default for GeneratorSettings {
             shape_mode: "dynamic".to_string(),
             batch_k: 0,
             perceptual_weight: 0.0,
+            enable_gradients: true,
+            enable_skew: true,
+            prune_passes: 3,
+            post_polish: true,
             save_at,
             save_every: 50,
             stop_at: 1800,
@@ -157,6 +165,12 @@ impl GeneratorSettings {
                         "rectangles" | "rectangle" | "rects" => "rectangles".to_string(),
                         "triangles" | "triangle" => "triangles".to_string(),
                         "semicircles" | "semicircle" | "half_circles" | "halfcircles" | "half_circle" => "semicircles".to_string(),
+                        "right_triangles" | "right_triangle" | "righttriangles" => "right_triangles".to_string(),
+                        "quarter_circles" | "quarter_circle" | "quartercircles" => "quarter_circles".to_string(),
+                        "concave_corners" | "concave_corner" | "concavecorners" | "spandrels" => "concave_corners".to_string(),
+                        "quarter_arcs" | "quarter_arc" | "quarterarcs" | "arcs" => "quarter_arcs".to_string(),
+                        "gradients" | "gradient" => "gradients".to_string(),
+                        "solid_dynamic" | "solids" | "solid" => "solid_dynamic".to_string(),
                         "dynamic" | "mixed" | "auto" => "dynamic".to_string(),
                         _ => cfg.shape_mode,
                     };
@@ -172,6 +186,20 @@ impl GeneratorSettings {
                             cfg.perceptual_weight = w.clamp(0.0, 2.0);
                         }
                     }
+                }
+                "enableGradients" => {
+                    cfg.enable_gradients = parse_bool(val);
+                }
+                "enableSkew" => {
+                    cfg.enable_skew = parse_bool(val);
+                }
+                "prunePasses" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        cfg.prune_passes = n.min(6);
+                    }
+                }
+                "postPolish" => {
+                    cfg.post_polish = parse_bool(val);
                 }
                 "saveAt" => {
                     let mut set = BTreeSet::new();

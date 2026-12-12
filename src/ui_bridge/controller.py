@@ -43,6 +43,7 @@ from app_config import (
 from app_paths import ROOT
 from game_profiles import PROFILES
 from geometry_json import ShapeType, normalize_geometry_payload
+import self_updater
 from generator_backend import (
     GENERATOR_ENGINE_LEGACY,
     GENERATOR_ENGINE_TURBO,
@@ -209,8 +210,10 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         self._preview_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._preview_cache_lock = threading.Lock()
 
-        self.update_state: dict[str, Any] = {"status": "checking"}
+        self.update_state: dict[str, Any] = {"status": "checking", "current": __version__, "release_url": UPDATE_RELEASE_URL}
         self.update_check_started = False
+        self.update_in_progress = False
+        self.update_lock = threading.Lock()
 
         self._init_region_state()
         self._init_text_state()
@@ -313,6 +316,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         }
 
     def start_background_checks(self) -> dict[str, Any]:
+        self_updater.cleanup_stale_updates()
         self.refresh_gpu_devices()
         self.check_updates()
         return {"ok": True}
@@ -432,44 +436,112 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         threading.Thread(target=_worker, daemon=True).start()
         return {"started": True}
 
-    def check_updates(self) -> dict[str, Any]:
-        if self.closed or self.update_check_started:
+    def check_updates(self, force: bool = False) -> dict[str, Any]:
+        if self.closed:
             return {"started": False, "update_state": self.update_state}
-        self.update_check_started = True
+        with self.update_lock:
+            if self.update_in_progress:
+                return {"started": False, "update_state": self.update_state}
+            if not force and self.update_check_started:
+                return {"started": False, "update_state": self.update_state}
+            self.update_check_started = True
+            if force:
+                self.update_state = {
+                    "status": "checking",
+                    "current": __version__,
+                    "release_url": UPDATE_RELEASE_URL,
+                }
+                self._emit("update_status", self.update_state)
 
         def _worker():
-            app_mod = _app_helpers()
-            try:
-                version_source = app_mod.fetch_text_url(UPDATE_VERSION_URL)
-                latest_version = app_mod.parse_version_source(version_source)
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                self.update_state = {"status": "failed", "error": str(exc)}
-                self._record_detail(f"Update check failed: {exc}")
-                self._emit("update_status", self.update_state)
-                return
-
-            changelog = ""
-            try:
-                changelog = app_mod.fetch_text_url(UPDATE_CHANGELOG_URL)
-            except (OSError, urllib.error.URLError) as exc:
-                self._record_detail(f"Update changelog fetch failed: {exc}")
-
-            payload = {
-                "current": __version__,
-                "latest": latest_version,
-                "changelog": app_mod.extract_changelog_section(changelog, latest_version),
-                "release_url": UPDATE_RELEASE_URL,
-            }
-            if app_mod.version_key(latest_version) > app_mod.version_key(__version__):
-                self.update_state = {"status": "available", **payload}
-                self._log_line(f"New version available: v{latest_version} (current v{__version__})")
+            info = self_updater.check_github_update(current_version=__version__)
+            payload = info.to_dict()
+            with self.update_lock:
+                if self.update_in_progress:
+                    return
+                self.update_state = payload
+            if info.status == "available":
+                self._log_line(f"New version available: v{info.latest} (current v{info.current})")
+            elif info.status == "failed":
+                self._record_detail(f"Update check failed: {info.error}")
             else:
-                self.update_state = {"status": "current", **payload}
-                self._record_detail(f"Update check OK: latest={latest_version}")
-            self._emit("update_status", self.update_state)
+                self._record_detail(f"Update check OK: latest={info.latest or __version__}")
+            self._emit("update_status", {**payload, "auto_open": not force and info.status == "available"})
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"started": True}
+
+    def install_update(self) -> dict[str, Any]:
+        if self.closed:
+            return {"ok": False, "error": "Application is closing."}
+        with self.generation_lock:
+            gen_busy = self.generation_running
+        if gen_busy or getattr(self, "region_running", False):
+            msg = tr(self.lang, "update_busy_generation")
+            self._log_line(msg)
+            return {"ok": False, "error": msg}
+
+        with self.update_lock:
+            if self.update_in_progress:
+                return {"ok": False, "error": "Update is already in progress."}
+            st = dict(self.update_state or {})
+            if st.get("status") != "available":
+                return {"ok": False, "error": "No update is currently available."}
+            if not st.get("can_auto_install"):
+                return {"ok": False, "error": "Automatic install is unavailable for this release."}
+            self.update_in_progress = True
+
+        info = self_updater.UpdateInfo(
+            status=str(st.get("status") or "available"),
+            current=str(st.get("current") or __version__),
+            latest=str(st.get("latest") or ""),
+            changelog=str(st.get("changelog") or ""),
+            release_url=str(st.get("release_url") or UPDATE_RELEASE_URL),
+            asset_name=str(st.get("asset_name") or ""),
+            asset_url=str(st.get("asset_url") or ""),
+            asset_size=int(st.get("asset_size") or 0),
+            asset_sha256=str(st.get("asset_sha256") or ""),
+            install_mode=str(st.get("install_mode") or self_updater.detect_install_mode()),
+            can_auto_install=bool(st.get("can_auto_install")),
+            source=str(st.get("source") or ""),
+        )
+
+        def _worker():
+            def _on_status(progress: dict[str, Any]) -> None:
+                merged = {
+                    **info.to_dict(),
+                    **progress,
+                }
+                with self.update_lock:
+                    self.update_state = merged
+                self._emit("update_status", merged)
+
+            try:
+                self._log_line(f"Installing update v{info.latest} ({info.install_mode})...")
+                self_updater.install_and_restart(info, on_status=_on_status)
+                self._log_line(f"Update v{info.latest} staged. Restarting application...")
+                time.sleep(0.45)
+                self.shutdown()
+                if self._window is not None:
+                    try:
+                        self._window.destroy()
+                    except Exception:
+                        pass
+                os._exit(0)
+            except Exception as exc:
+                err_payload = {
+                    **info.to_dict(),
+                    "status": "failed",
+                    "error": str(exc),
+                }
+                with self.update_lock:
+                    self.update_in_progress = False
+                    self.update_state = err_payload
+                self._log_line(f"Update failed: {exc}")
+                self._emit("update_status", err_payload)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"ok": True}
 
     def open_url(self, url: str) -> dict[str, Any]:
         target = str(url or "").strip()
@@ -713,18 +785,23 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
                         if shape_type == int(ShapeType.RECTANGLE) and len(coords) >= 4:
                             x, y, w, h = [float(v) for v in coords[:4]]
                             compact_shapes.append([int(ShapeType.RECTANGLE), r, g, b, a, x, y, w, h])
-                        elif shape_type == int(ShapeType.ROTATED_RECTANGLE) and len(coords) >= 5:
+                        elif shape_type in (
+                            int(ShapeType.ROTATED_RECTANGLE),
+                            int(ShapeType.ROTATED_TRIANGLE),
+                            int(ShapeType.ROTATED_ELLIPSE),
+                            int(ShapeType.HALF_CIRCLE),
+                            int(ShapeType.RIGHT_TRIANGLE),
+                            int(ShapeType.QUARTER_CIRCLE),
+                            int(ShapeType.CONCAVE_CORNER),
+                            int(ShapeType.QUARTER_ARC),
+                            int(ShapeType.RADIAL_GRADIENT),
+                            int(ShapeType.LINEAR_GRADIENT),
+                        ) and len(coords) >= 5:
                             x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
-                            compact_shapes.append([int(ShapeType.ROTATED_RECTANGLE), r, g, b, a, x, y, w, h, rot_deg])
-                        elif shape_type == int(ShapeType.ROTATED_TRIANGLE) and len(coords) >= 5:
-                            x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
-                            compact_shapes.append([int(ShapeType.ROTATED_TRIANGLE), r, g, b, a, x, y, w, h, rot_deg])
-                        elif shape_type == int(ShapeType.ROTATED_ELLIPSE) and len(coords) >= 5:
-                            x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
-                            compact_shapes.append([int(ShapeType.ROTATED_ELLIPSE), r, g, b, a, x, y, w, h, rot_deg])
-                        elif shape_type == int(ShapeType.HALF_CIRCLE) and len(coords) >= 5:
-                            x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
-                            compact_shapes.append([int(ShapeType.HALF_CIRCLE), r, g, b, a, x, y, w, h, rot_deg])
+                            entry: list[float | int] = [shape_type, r, g, b, a, x, y, w, h, rot_deg]
+                            if len(coords) >= 6 and abs(float(coords[5])) >= 1e-4 and shape_type not in (int(ShapeType.ROTATED_ELLIPSE), int(ShapeType.RADIAL_GRADIENT)):
+                                entry.append(round(float(coords[5]), 4))
+                            compact_shapes.append(entry)
                     return {
                         "ok": True,
                         "mode": "vector",
