@@ -12,6 +12,7 @@ inline float eval_masked_oklab_delta(
     float S_mdc,
     float S_m2cc,
     float trans_cnt,
+    float v_spill,
     float area_scale,
     float3 ref_lab,
     int posterize_levels,
@@ -36,9 +37,11 @@ inline float eval_masked_oklab_delta(
     );
     float e0_l2 = native_sqrt(S_w * S_dd) + 0.025f * S_dd;
     float e1_l2 = native_sqrt(S_w * e1_sq) + 0.025f * e1_sq;
-    float spill = trans_cnt * (0.40f + 0.60f * af) * 420.0f;
+    float spill_alpha = 0.85f + 0.15f * af;
+    float spill = trans_cnt * spill_alpha * 420.0f;
+    float v_pen = v_spill * 220.0f;
     *out_rgb = rgb;
-    return (e1_l2 + spill - e0_l2) * area_scale;
+    return (e1_l2 + spill - e0_l2) * area_scale + v_pen;
 }
 
 inline int pick_prim_from_cdf(__global const float *prim_cdf, int bin_idx, float u) {
@@ -80,7 +83,7 @@ __kernel void generate_and_eval_candidates(
     __local int l_cx, l_cy, l_w, l_h, l_rot, l_shape_type;
     __local int l_bx0, l_by0, l_bx1, l_by1, l_stride, l_nx, l_sample_count;
     __local int l_x0, l_y0, l_cw, l_ch, l_do_snap, l_smart_prop;
-    __local float l_wp, l_hp, l_sn, l_cs, l_skew;
+    __local float l_wp, l_hp, l_sn, l_cs, l_skew, l_v_spill;
     __local float l_base_ang, l_tol, l_r_probe_max;
     __local float3 l_ref_lab;
     __local uint l_seed_rng;
@@ -293,9 +296,9 @@ __kernel void generate_and_eval_candidates(
                 } else if (diag_ratio < 0.72f && u_hint < 0.22f) {
                     const int corner_prims[4] = {4, 64, 65, 66};
                     stype = corner_prims[(int)(rng_f01(&rng) * 4.0f) & 3];
-                } else if (coh > 0.60f && ew > eh * 2 && u_hint < 0.28f) {
-                    const int edge_prims[3] = {2, 16, 67};
-                    stype = edge_prims[(int)(rng_f01(&rng) * 3.0f) % 3];
+                } else if (coh > 0.60f && ew > eh * 2 && u_hint < 0.42f) {
+                    const int edge_prims[5] = {2, 2, 16, 32, 65};
+                    stype = edge_prims[(int)(rng_f01(&rng) * 5.0f) % 5];
                 } else {
                     stype = pick_prim_from_cdf(prim_cdf, coh_bin, rng_f01(&rng));
                 }
@@ -331,8 +334,13 @@ __kernel void generate_and_eval_candidates(
             }
 
             if (shape_mode == 1 || shape_mode == 10) {
-                int coh_bin = (coh > 0.38f || edge_aligned) ? 1 : 0;
-                stype = pick_prim_from_cdf(prim_cdf, coh_bin, rng_f01(&rng));
+                if (edge_aligned && coh > 0.65f && rng_f01(&rng) < 0.40f) {
+                    const int smooth_prims[4] = {2, 16, 32, 65};
+                    stype = smooth_prims[(int)(rng_f01(&rng) * 4.0f) & 3];
+                } else {
+                    int coh_bin = (coh > 0.38f || edge_aligned) ? 1 : 0;
+                    stype = pick_prim_from_cdf(prim_cdf, coh_bin, rng_f01(&rng));
+                }
             } else {
                 stype = 16;
             }
@@ -396,6 +404,7 @@ __kernel void generate_and_eval_candidates(
         l_sn = sn;
         l_cs = cs;
         l_skew = skew;
+        l_v_spill = eval_vertex_spill(target_lab, img_w, img_h, stype, cx, cy, ew, eh, sn, cs, skew);
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -550,6 +559,7 @@ __kernel void generate_and_eval_candidates(
     float S_mdc = smem[9][0];
     float S_m2cc = smem[10][0];
     float trans_cnt = smem[11][0];
+    float v_spill = l_v_spill;
     float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
 
     float best_delta = 1e30f;
@@ -560,7 +570,7 @@ __kernel void generate_and_eval_candidates(
         if (lid == 0) {
             best_delta = eval_masked_oklab_delta(
                 255.0f, S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                trans_cnt, area_scale, ref_lab, posterize_levels, &best_rgb
+                trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &best_rgb
             );
             best_a = 255.0f;
         }
@@ -578,7 +588,7 @@ __kernel void generate_and_eval_candidates(
                 float3 rgb_m;
                 float d = eval_masked_oklab_delta(
                     cand_a[lid], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                    trans_cnt, area_scale, ref_lab, posterize_levels, &rgb_m
+                    trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &rgb_m
                 );
                 smem[0][lid] = d;
                 smem[1][lid] = rgb_m.x;
@@ -608,7 +618,7 @@ __kernel void generate_and_eval_candidates(
                     float3 rgb_p;
                     float d = eval_masked_oklab_delta(
                         pa, S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
-                        trans_cnt, area_scale, ref_lab, posterize_levels, &rgb_p
+                        trans_cnt, v_spill, area_scale, ref_lab, posterize_levels, &rgb_p
                     );
                     if (d < best_delta) {
                         best_delta = d;

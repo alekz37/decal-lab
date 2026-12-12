@@ -28,7 +28,7 @@ __kernel void init_target_and_canvas(
     float cr = bg_r * alpha;
     float cg = bg_g * alpha;
     float cb = bg_b * alpha;
-    canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+    canvas_rgb[idx] = (float4)(cr, cg, cb, alpha);
     canvas_lab[idx] = (float4)(rgb255_to_oklab(cr, cg, cb), 0.0f);
 }
 
@@ -66,7 +66,43 @@ __kernel void compute_target_gradients(
         (target_alpha[yp * img_w + px] >= 128) &&
         (target_alpha[yp * img_w + xp] >= 128);
     if (!a_ok) {
-        struct_tensor[idx] = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+        float a00 = (float)target_alpha[ym * img_w + xm] * (1.0f / 255.0f);
+        float a01 = (float)target_alpha[ym * img_w + px] * (1.0f / 255.0f);
+        float a02 = (float)target_alpha[ym * img_w + xp] * (1.0f / 255.0f);
+        float a10 = (float)target_alpha[py * img_w + xm] * (1.0f / 255.0f);
+        float a12 = (float)target_alpha[py * img_w + xp] * (1.0f / 255.0f);
+        float a20 = (float)target_alpha[yp * img_w + xm] * (1.0f / 255.0f);
+        float a21 = (float)target_alpha[yp * img_w + px] * (1.0f / 255.0f);
+        float a22 = (float)target_alpha[yp * img_w + xp] * (1.0f / 255.0f);
+
+        float agx = ((a02 + 2.0f * a12 + a22) - (a00 + 2.0f * a10 + a20)) * 0.25f;
+        float agy = ((a20 + 2.0f * a21 + a22) - (a00 + 2.0f * a01 + a02)) * 0.25f;
+        float amag = native_sqrt(agx * agx + agy * agy);
+
+        float agx_c = agx;
+        float agy_c = agy;
+        if (px >= 3 && py >= 3 && px < img_w - 3 && py < img_h - 3) {
+            int xm3 = px - 3, xp3 = px + 3;
+            int ym3 = py - 3, yp3 = py + 3;
+            float axm3 = (float)target_alpha[py * img_w + xm3] * (1.0f / 255.0f);
+            float axp3 = (float)target_alpha[py * img_w + xp3] * (1.0f / 255.0f);
+            float aym3 = (float)target_alpha[ym3 * img_w + px] * (1.0f / 255.0f);
+            float ayp3 = (float)target_alpha[yp3 * img_w + px] * (1.0f / 255.0f);
+            agx_c += (axp3 - axm3) * 0.5f;
+            agy_c += (ayp3 - aym3) * 0.5f;
+        }
+        float amag_c = native_sqrt(agx_c * agx_c + agy_c * agy_c);
+
+        float energy = clamp(amag * 36.0f, 0.0f, 36.0f);
+        float coh = (amag > 0.05f) ? clamp(amag * 1.35f, 0.45f, 0.98f) : 0.0f;
+        float ang_fine = (amag > 1e-3f)
+            ? (atan2(agy, agx) * (180.0f / M_PI_F) + 90.0f)
+            : 0.0f;
+        float ang_coarse = (amag_c > 1e-3f)
+            ? (atan2(agy_c, agx_c) * (180.0f / M_PI_F) + 90.0f)
+            : ang_fine;
+
+        struct_tensor[idx] = (float4)(ang_fine, energy, coh, ang_coarse);
         return;
     }
 
@@ -85,6 +121,7 @@ __kernel void compute_target_gradients(
     float Jxx = dot(gx, gx);
     float Jxy = dot(gx, gy);
     float Jyy = dot(gy, gy);
+    float tr = Jxx + Jyy;
 
     // Coarse-scale structure tensor at radius 3 for smoother orientations
     float Jxx_c = Jxx, Jxy_c = Jxy, Jyy_c = Jyy;
@@ -98,10 +135,15 @@ __kernel void compute_target_gradients(
             Jxx_c += dot(gxc, gxc);
             Jxy_c += dot(gxc, gyc);
             Jyy_c += dot(gyc, gyc);
+        } else if (tr < 4.0f) {
+            float agxc = ((float)target_alpha[py * img_w + xp3] - (float)target_alpha[py * img_w + xm3]) * (0.5f / 255.0f);
+            float agyc = ((float)target_alpha[yp3 * img_w + px] - (float)target_alpha[ym3 * img_w + px]) * (0.5f / 255.0f);
+            Jxx_c += 18.0f * agxc * agxc;
+            Jxy_c += 18.0f * agxc * agyc;
+            Jyy_c += 18.0f * agyc * agyc;
         }
     }
 
-    float tr = Jxx + Jyy;
     float diff = Jxx - Jyy;
     float disc = native_sqrt(diff * diff + 4.0f * Jxy * Jxy);
     float lam1 = 0.5f * (tr + disc);
@@ -141,7 +183,7 @@ __kernel void compute_pixel_weights(
     int idx = py * img_w + px;
     if (target_alpha[idx] < 128) {
         float td = trans_dist[idx];
-        target_lab[idx].w = -(1.0f + 0.65f * td * td);
+        target_lab[idx].w = -(2.4f + 1.4f * td * td);
         saliency_out[idx] = 0.0f;
         return;
     }
@@ -280,7 +322,7 @@ __kernel void reset_canvas_to_bg(
     float3 clab = rgb255_to_oklab(cr, cg, cb);
     float4 tl = target_lab[idx];
     float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
-    canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+    canvas_rgb[idx] = (float4)(cr, cg, cb, alpha);
     canvas_lab[idx] = (float4)(clab, w_e0);
 }
 
@@ -323,6 +365,7 @@ __kernel void rasterize_shapes_region(
     float cr = 0.0f;
     float cg = 0.0f;
     float cb = 0.0f;
+    float ca = 0.0f;
     bool touched = false;
 
     for (int s_i = 0; s_i < num_shapes; ++s_i) {
@@ -349,6 +392,7 @@ __kernel void rasterize_shapes_region(
                 cr = c4.x;
                 cg = c4.y;
                 cb = c4.z;
+                ca = c4.w;
                 touched = true;
             }
             float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
@@ -356,11 +400,12 @@ __kernel void rasterize_shapes_region(
             cr = inv_a * cr + eff_a * (float)sh.r;
             cg = inv_a * cg + eff_a * (float)sh.g;
             cb = inv_a * cb + eff_a * (float)sh.b;
+            ca = ca + eff_a * inv_a;
         }
     }
 
     if (touched) {
-        canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+        canvas_rgb[idx] = (float4)(cr, cg, cb, ca);
         float3 clab = rgb255_to_oklab(cr, cg, cb);
         float4 tl = target_lab[idx];
         float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
@@ -408,21 +453,27 @@ __kernel void downsample_canvas_preview(
         for (int px = x0; px < x1; px += sx) {
             int idx = py * img_w + px;
             float4 c4 = canvas_rgb[idx];
-            sr += c4.x;
-            sg += c4.y;
-            sb += c4.z;
             if (has_transparency != 0) {
-                sa += (float)target_rgba[idx].w;
+                float w = (float)target_rgba[idx].w;
+                sr += c4.x * w;
+                sg += c4.y * w;
+                sb += c4.z * w;
+                sa += w;
+            } else {
+                sr += c4.x;
+                sg += c4.y;
+                sb += c4.z;
             }
             cnt += 1.0f;
         }
     }
     float inv = 1.0f / max(1.0f, cnt);
+    float rgb_inv = (has_transparency != 0 && sa > 1e-3f) ? (1.0f / sa) : inv;
     uchar a = (has_transparency != 0) ? (uchar)clamp(round(sa * inv), 0.0f, 255.0f) : (uchar)255;
     preview_out[out_idx] = (uchar4)(
-        (uchar)clamp(round(sr * inv), 0.0f, 255.0f),
-        (uchar)clamp(round(sg * inv), 0.0f, 255.0f),
-        (uchar)clamp(round(sb * inv), 0.0f, 255.0f),
+        (uchar)clamp(round(sr * rgb_inv), 0.0f, 255.0f),
+        (uchar)clamp(round(sg * rgb_inv), 0.0f, 255.0f),
+        (uchar)clamp(round(sb * rgb_inv), 0.0f, 255.0f),
         a
     );
 }

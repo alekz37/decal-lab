@@ -50,7 +50,7 @@ __kernel void hill_climb_step(
     __local float l_opt_r, l_opt_g, l_opt_b;
     __local float3 l_opaque_lab, l_ref_lab;
     __local int l_valid, l_fixed_color, l_coh;
-    __local float smem[10][EVAL_WG_SIZE];
+    __local float smem[11][EVAL_WG_SIZE];
 
     if (lid == 0) {
         GpuShape base = seeds[seed_idx];
@@ -364,7 +364,7 @@ __kernel void hill_climb_step(
     float s_m2 = 0.0f;
     float s_mdR = 0.0f, s_mdG = 0.0f, s_mdB = 0.0f;
     float s_m2cR = 0.0f, s_m2cG = 0.0f, s_m2cB = 0.0f;
-    float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f;
+    float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f, s_unpainted = 0.0f;
 
     int off_s = stride >> 1;
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
@@ -378,9 +378,9 @@ __kernel void hill_climb_step(
             float4 tl = target_lab[idx];
             if (tl.w > 0.0f) {
                 float w = tl.w;
+                float4 crgb = canvas_rgb[idx];
                 if (l_fixed_color == 0) {
                     uchar4 trgba = target_rgba[idx];
-                    float4 crgb = canvas_rgb[idx];
                     float dr = (float)trgba.x - crgb.x;
                     float dg = (float)trgba.y - crgb.y;
                     float db = (float)trgba.z - crgb.z;
@@ -396,6 +396,7 @@ __kernel void hill_climb_step(
                 }
                 s_e0 += canvas_lab[idx].w;
                 s_cnt += w;
+                s_unpainted += w * max(0.0f, 1.0f - crgb.w);
             } else {
                 s_trans_cnt += (-tl.w) * m;
             }
@@ -414,6 +415,7 @@ __kernel void hill_climb_step(
     smem[7][lid] = s_e0;
     smem[8][lid] = s_cnt;
     smem[9][lid] = s_trans_cnt;
+    smem[10][lid] = s_unpainted;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
@@ -426,6 +428,7 @@ __kernel void hill_climb_step(
             smem[7][lid] += smem[7][lid + off];
             smem[8][lid] += smem[8][lid + off];
             smem[9][lid] += smem[9][lid + off];
+            smem[10][lid] += smem[10][lid + off];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -515,9 +518,12 @@ __kernel void hill_climb_step(
 
     if (lid == 0) {
         float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
-        float spill_alpha = 0.40f + 0.60f * af;
+        float spill_alpha = 0.85f + 0.15f * af;
+        float v_spill = eval_vertex_spill(target_lab, img_w, img_h, l_shape_type, cx, cy, l_w, l_h, l_sn, l_cs, l_skew);
         float spill = smem[9][0] * spill_alpha * 420.0f;
-        float delta = (smem[0][0] + spill - smem[7][0]) * area_scale;
+        float v_pen = v_spill * 220.0f;
+        float uncov_pen = smem[10][0] * (1.0f - af) * 85.0f * area_scale;
+        float delta = (smem[0][0] + spill - smem[7][0]) * area_scale + v_pen + uncov_pen;
         GpuShape out_sh;
         out_sh.x = cx;
         out_sh.y = cy;

@@ -14,61 +14,135 @@ pub struct LoadedImage {
     pub background_color: [u8; 4],
 }
 
-pub fn bleed_transparent_rgb(rgba: &mut [u8], width: u32, height: u32, passes: usize) {
+fn bleed_rgb_from_alpha_threshold(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    passes: usize,
+    alpha_threshold: u8,
+) {
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 || passes == 0 {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return;
     }
-
-    let mut known: Vec<bool> = rgba
-        .chunks_exact(4)
-        .map(|px| px[3] >= ALPHA_OPAQUE_THRESHOLD)
-        .collect();
-    let mut next_rgba = rgba.to_vec();
-    let mut next_known = known.clone();
-
-    for _ in 0..passes {
-        let mut changed = false;
-        for y in 0..h {
-            for x in 0..w {
-                let idx = y * w + x;
-                if known[idx] {
-                    continue;
-                }
-                let mut sum_r = 0u32;
-                let mut sum_g = 0u32;
-                let mut sum_b = 0u32;
-                let mut cnt = 0u32;
-
-                let y0 = y.saturating_sub(1);
-                let y1 = (y + 1).min(h - 1);
-                let x0 = x.saturating_sub(1);
-                let x1 = (x + 1).min(w - 1);
-                for ny in y0..=y1 {
-                    for nx in x0..=x1 {
-                        let nidx = ny * w + nx;
-                        if known[nidx] {
-                            sum_r += rgba[nidx * 4] as u32;
-                            sum_g += rgba[nidx * 4 + 1] as u32;
-                            sum_b += rgba[nidx * 4 + 2] as u32;
-                            cnt += 1;
+    let total = w * h;
+    let mut known = vec![false; total];
+    let mut frontier = Vec::new();
+    for (i, px) in rgba[..total * 4].chunks_exact(4).enumerate() {
+        if px[3] >= alpha_threshold {
+            known[i] = true;
+            frontier.push(i);
+        }
+    }
+    if frontier.is_empty() {
+        return;
+    }
+    let unlimited = passes == 0 || passes == usize::MAX;
+    let mut depth = 0usize;
+    let mut sums = vec![[0u32; 3]; total];
+    let mut counts = vec![0u8; total];
+    while !frontier.is_empty() && (unlimited || depth < passes) {
+        let mut candidates = Vec::new();
+        for &idx in &frontier {
+            let x = idx % w;
+            let y = idx / w;
+            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let ni = ny * w + nx;
+                    if !known[ni] {
+                        if counts[ni] == 0 {
+                            candidates.push(ni);
                         }
+                        sums[ni][0] += rgba[idx * 4] as u32;
+                        sums[ni][1] += rgba[idx * 4 + 1] as u32;
+                        sums[ni][2] += rgba[idx * 4 + 2] as u32;
+                        counts[ni] += 1;
                     }
-                }
-                if cnt > 0 {
-                    next_rgba[idx * 4] = (sum_r / cnt) as u8;
-                    next_rgba[idx * 4 + 1] = (sum_g / cnt) as u8;
-                    next_rgba[idx * 4 + 2] = (sum_b / cnt) as u8;
-                    next_known[idx] = true;
-                    changed = true;
                 }
             }
         }
-        rgba.copy_from_slice(&next_rgba);
-        known.copy_from_slice(&next_known);
-        if !changed {
-            break;
+        for &idx in &candidates {
+            let count = counts[idx] as u32;
+            if count > 0 {
+                rgba[idx * 4] = (sums[idx][0] / count) as u8;
+                rgba[idx * 4 + 1] = (sums[idx][1] / count) as u8;
+                rgba[idx * 4 + 2] = (sums[idx][2] / count) as u8;
+                known[idx] = true;
+            }
+            sums[idx] = [0; 3];
+            counts[idx] = 0;
+        }
+        frontier = candidates;
+        depth += 1;
+    }
+}
+
+pub fn bleed_transparent_rgb(rgba: &mut [u8], width: u32, height: u32, passes: usize) {
+    bleed_rgb_from_alpha_threshold(rgba, width, height, passes, ALPHA_OPAQUE_THRESHOLD);
+}
+
+pub fn decontaminate_alpha_rim(rgba: &mut [u8], width: u32, height: u32, passes: usize) {
+    bleed_rgb_from_alpha_threshold(rgba, width, height, passes, 250);
+}
+
+fn heal_isolated_alpha_pinholes(rgba: &mut [u8], width: u32, height: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 3 || h < 3 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let orig_a: Vec<u8> = rgba[..w * h * 4].chunks_exact(4).map(|px| px[3]).collect();
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            let idx = y * w + x;
+            let a = orig_a[idx];
+            if (96..ALPHA_OPAQUE_THRESHOLD).contains(&a) {
+                let opaque_neighbors = (orig_a[idx - 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                    + (orig_a[idx + 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                    + (orig_a[idx - w] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                    + (orig_a[idx + w] >= ALPHA_OPAQUE_THRESHOLD) as u8;
+                if opaque_neighbors >= 3 {
+                    rgba[idx * 4 + 3] = ALPHA_OPAQUE_THRESHOLD;
+                }
+            }
+        }
+    }
+}
+
+pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) {
+    let mut semi_cnt: u64 = 0;
+    let mut le_alpha_cnt: u64 = 0;
+    let mut solid_cnt: u64 = 0;
+    let mut solid_max_sum: u64 = 0;
+
+    for px in rgba.chunks_exact(4) {
+        let a = px[3];
+        let max_c = px[0].max(px[1]).max(px[2]);
+        if (1..=220).contains(&a) {
+            semi_cnt += 1;
+            if max_c <= a.saturating_add(16) {
+                le_alpha_cnt += 1;
+            }
+        } else if a >= 250 {
+            solid_cnt += 1;
+            solid_max_sum += max_c as u64;
+        }
+    }
+
+    if semi_cnt >= 16
+        && solid_cnt >= 16
+        && (solid_max_sum / solid_cnt) >= 80
+        && le_alpha_cnt * 100 >= semi_cnt * 95
+    {
+        for px in rgba.chunks_exact_mut(4) {
+            let a = px[3];
+            if (1..250).contains(&a) {
+                let scale = 255.0f32 / (a as f32);
+                px[0] = ((px[0] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                px[1] = ((px[1] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
 }
@@ -166,49 +240,64 @@ pub fn load_target_image_with_dims(
     allow_upscale: bool,
     forced_dims: Option<(u32, u32)>,
 ) -> Result<LoadedImage, String> {
-    let img = image::open(path)
-        .map_err(|e| format!("failed to open image {}: {e}", path.display()))?;
+    let img =
+        image::open(path).map_err(|e| format!("failed to open image {}: {e}", path.display()))?;
     let (orig_w, orig_h) = img.dimensions();
     let max_dim = orig_w.max(orig_h);
 
-    let (target_w, target_h, filter) = if let Some((fw, fh)) = forced_dims.filter(|&(w, h)| w > 0 && h > 0) {
-        if (orig_w, orig_h) == (fw, fh) {
-            (orig_w, orig_h, None)
-        } else if fw > orig_w || fh > orig_h {
-            (fw, fh, Some(FilterType::CatmullRom))
-        } else {
-            (fw, fh, Some(FilterType::Lanczos3))
-        }
-    } else if max_resolution > 0 && max_dim > max_resolution {
-        let ratio = max_resolution as f64 / max_dim as f64;
-        let new_w = ((orig_w as f64 * ratio).round() as u32).max(1);
-        let new_h = ((orig_h as f64 * ratio).round() as u32).max(1);
-        (new_w, new_h, Some(FilterType::Lanczos3))
-    } else if allow_upscale {
-        let min_target = if max_resolution > 0 {
-            max_resolution.min(768)
-        } else {
-            768
-        };
-        if max_dim > 0 && max_dim < min_target {
-            let ratio = min_target as f64 / max_dim as f64;
+    let (target_w, target_h, filter) =
+        if let Some((fw, fh)) = forced_dims.filter(|&(w, h)| w > 0 && h > 0) {
+            if (orig_w, orig_h) == (fw, fh) {
+                (orig_w, orig_h, None)
+            } else if fw > orig_w || fh > orig_h {
+                (fw, fh, Some(FilterType::CatmullRom))
+            } else {
+                (fw, fh, Some(FilterType::Lanczos3))
+            }
+        } else if max_resolution > 0 && max_dim > max_resolution {
+            let ratio = max_resolution as f64 / max_dim as f64;
             let new_w = ((orig_w as f64 * ratio).round() as u32).max(1);
             let new_h = ((orig_h as f64 * ratio).round() as u32).max(1);
-            (new_w, new_h, Some(FilterType::CatmullRom))
+            (new_w, new_h, Some(FilterType::Lanczos3))
+        } else if allow_upscale {
+            let min_target = if max_resolution > 0 {
+                max_resolution.min(768)
+            } else {
+                768
+            };
+            if max_dim > 0 && max_dim < min_target {
+                let ratio = min_target as f64 / max_dim as f64;
+                let new_w = ((orig_w as f64 * ratio).round() as u32).max(1);
+                let new_h = ((orig_h as f64 * ratio).round() as u32).max(1);
+                (new_w, new_h, Some(FilterType::CatmullRom))
+            } else {
+                (orig_w, orig_h, None)
+            }
         } else {
             (orig_w, orig_h, None)
-        }
-    } else {
-        (orig_w, orig_h, None)
-    };
+        };
 
     let mut raw_rgba = img.to_rgba8();
     let raw_has_transparency = raw_rgba.pixels().any(|p| p[3] < 255);
 
-    let rgba_img: RgbaImage = if let Some(filter_type) = filter {
-        if raw_has_transparency {
-            bleed_transparent_rgb(raw_rgba.as_mut(), orig_w, orig_h, 4);
+    let rgba_img: RgbaImage = if raw_has_transparency {
+        unpremultiply_if_black_matted(raw_rgba.as_mut());
+        decontaminate_alpha_rim(raw_rgba.as_mut(), orig_w, orig_h, 4);
+        if let Some(filter_type) = filter {
+            let scale = (orig_w.max(orig_h) as f64) / (target_w.max(target_h).max(1) as f64);
+            let pre_passes = ((scale * 3.0).ceil() as usize + 2).clamp(8, 32);
+            bleed_transparent_rgb(raw_rgba.as_mut(), orig_w, orig_h, pre_passes);
+            let mut out = DynamicImage::ImageRgba8(raw_rgba)
+                .resize_exact(target_w, target_h, filter_type)
+                .to_rgba8();
+            heal_isolated_alpha_pinholes(out.as_mut(), target_w, target_h);
+            bleed_transparent_rgb(out.as_mut(), target_w, target_h, 4);
+            out
+        } else {
+            bleed_transparent_rgb(raw_rgba.as_mut(), orig_w, orig_h, 8);
+            raw_rgba
         }
+    } else if let Some(filter_type) = filter {
         DynamicImage::ImageRgba8(raw_rgba)
             .resize_exact(target_w, target_h, filter_type)
             .to_rgba8()
@@ -390,6 +479,87 @@ mod tests {
     }
 
     #[test]
+    fn bleed_transparent_rgb_reaches_pixels_beyond_four_pixels() {
+        let mut rgba = vec![0u8; 17 * 17 * 4];
+        let center = (8 * 17 + 8) * 4;
+        rgba[center..center + 4].copy_from_slice(&[240, 30, 10, 255]);
+        bleed_transparent_rgb(&mut rgba, 17, 17, usize::MAX);
+        let distant = 0;
+        assert_eq!(&rgba[distant..distant + 3], &[240, 30, 10]);
+        assert_eq!(rgba[distant + 3], 0);
+    }
+
+    #[test]
+    fn transparent_resize_keeps_red_edges_and_opaque_pixels_unchanged() {
+        let dir = std::env::temp_dir().join("fp_turbo_alpha_resize_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("circle.png");
+        let mut circle = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        for y in 0..32 {
+            for x in 0..32 {
+                let dx = x as f32 - 15.5;
+                let dy = y as f32 - 15.5;
+                if dx * dx + dy * dy <= 10.0 * 10.0 {
+                    circle.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+                }
+            }
+        }
+        circle.save(&p).unwrap();
+        let resized = load_target_image_with_dims(&p, 0, false, Some((64, 64))).unwrap();
+        assert!(
+            resized
+                .rgba
+                .chunks_exact(4)
+                .all(|px| px[3] == 0 || px[0] > 200),
+            "bad edge: {:?}",
+            resized
+                .rgba
+                .chunks_exact(4)
+                .find(|px| px[3] > 0 && px[0] <= 200)
+        );
+
+        let opaque_path = dir.join("opaque.png");
+        let opaque = RgbaImage::from_pixel(4, 3, Rgba([12, 34, 56, 255]));
+        opaque.save(&opaque_path).unwrap();
+        let loaded = load_target_image_with_dims(&opaque_path, 0, false, None).unwrap();
+        assert_eq!(loaded.rgba, opaque.into_raw());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transparent_downscale_lanczos3_avoids_dark_halos_and_ringing() {
+        let dir = std::env::temp_dir().join("fp_turbo_downscale_alpha_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("circle_128.png");
+        let mut circle = RgbaImage::from_pixel(128, 128, Rgba([0, 0, 0, 0]));
+        for y in 0..128 {
+            for x in 0..128 {
+                let dx = x as f32 - 63.5;
+                let dy = y as f32 - 63.5;
+                if dx * dx + dy * dy <= 40.0 * 40.0 {
+                    circle.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+                }
+            }
+        }
+        circle.save(&p).unwrap();
+
+        let resized = load_target_image_with_dims(&p, 0, false, Some((64, 64))).unwrap();
+        assert!(resized.has_transparency);
+        for px in resized.rgba.chunks_exact(4) {
+            if px[3] >= ALPHA_OPAQUE_THRESHOLD {
+                assert!(px[0] > 200, "dark/ringed red pixel on opaque/edge: {:?}", px);
+                assert!(px[1] < 40 && px[2] < 40, "color ringing on edge: {:?}", px);
+            }
+        }
+        let has_bled_transparent = resized
+            .rgba
+            .chunks_exact(4)
+            .any(|px| px[3] == 0 && px[0] > 200);
+        assert!(has_bled_transparent, "expected bled RGB near resized edge");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn compute_outside_distance_field_measures_chamfer_distance() {
         let mut rgba = vec![0u8; 7 * 7 * 4];
         let c = (3 * 7 + 3) * 4;
@@ -442,5 +612,128 @@ mod tests {
         assert_eq!((forced.width, forced.height), (768, 384));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn black_matted_white_shape_rim_is_decontaminated() {
+        let dir = std::env::temp_dir().join("fp_turbo_decontam_rim_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("black_matted.png");
+        let mut img = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        for y in 8..24 {
+            for x in 8..24 {
+                let is_rim = x == 8 || x == 23 || y == 8 || y == 23;
+                if is_rim {
+                    // Black-matted AA rim: darkened grey RGB with alpha >= 128
+                    img.put_pixel(x, y, Rgba([140, 142, 143, 160]));
+                } else {
+                    img.put_pixel(x, y, Rgba([225, 228, 229, 255]));
+                }
+            }
+        }
+        img.save(&p).unwrap();
+
+        let same_size = load_target_image_with_dims(&p, 0, false, None).unwrap();
+        for px in same_size.rgba.chunks_exact(4) {
+            if px[3] >= ALPHA_OPAQUE_THRESHOLD {
+                assert!(
+                    px[0] >= 220 && px[1] >= 220 && px[2] >= 220,
+                    "dark rim pixel survived without resize: {:?}",
+                    px
+                );
+            }
+        }
+
+        let upscaled = load_target_image_with_dims(&p, 0, false, Some((64, 64))).unwrap();
+        for px in upscaled.rgba.chunks_exact(4) {
+            if px[3] >= ALPHA_OPAQUE_THRESHOLD {
+                assert!(
+                    px[0] >= 220 && px[1] >= 220 && px[2] >= 220,
+                    "dark rim pixel survived with upscale: {:?}",
+                    px
+                );
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn black_matted_thin_stroke_far_from_solid_is_unpremultiplied() {
+        let dir = std::env::temp_dir().join("fp_turbo_unpremult_thin_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("thin_black_matted.png");
+        let mut img = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
+        for y in 2..12 {
+            for x in 2..12 {
+                let is_rim = x == 2 || x == 11 || y == 2 || y == 11;
+                if is_rim {
+                    img.put_pixel(x, y, Rgba([113, 114, 115, 128]));
+                } else {
+                    img.put_pixel(x, y, Rgba([225, 228, 229, 255]));
+                }
+            }
+        }
+        // Thin stem >10px away from solid pixels, only reaching alpha=143..160
+        for y in 20..28 {
+            img.put_pixel(24, y, Rgba([126, 128, 128, 143]));
+            img.put_pixel(25, y, Rgba([141, 143, 144, 160]));
+        }
+        img.save(&p).unwrap();
+
+        let loaded = load_target_image_with_dims(&p, 0, false, None).unwrap();
+        for y in 20..28 {
+            for x in 24..=25 {
+                let idx = (y * 32 + x) * 4;
+                assert!(
+                    loaded.rgba[idx] >= 220
+                        && loaded.rgba[idx + 1] >= 220
+                        && loaded.rgba[idx + 2] >= 220,
+                    "thin black-matted stem stayed dark at ({x},{y}): {:?}",
+                    &loaded.rgba[idx..idx + 4]
+                );
+            }
+        }
+
+        // Straight-alpha image with bright RGB at low alpha must not be altered
+        let straight_p = dir.join("straight_alpha.png");
+        let mut straight = RgbaImage::from_pixel(24, 24, Rgba([0, 0, 0, 0]));
+        for y in 4..10 {
+            for x in 4..10 {
+                straight.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+            }
+        }
+        for y in 14..20 {
+            for x in 14..20 {
+                straight.put_pixel(x, y, Rgba([255, 0, 0, 128]));
+            }
+        }
+        straight.save(&straight_p).unwrap();
+        let loaded_straight = load_target_image_with_dims(&straight_p, 0, false, None).unwrap();
+        let idx = (16 * 24 + 16) * 4;
+        assert_eq!(&loaded_straight.rgba[idx..idx + 4], &[255, 0, 0, 128]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heal_isolated_alpha_pinholes_closes_single_interior_notch_only() {
+        let mut rgba = vec![0u8; 7 * 7 * 4];
+        for y in 1..6 {
+            for x in 1..6 {
+                let idx = (y * 7 + x) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&[225, 228, 229, 255]);
+            }
+        }
+        // Interior pinhole surrounded by 4 opaque neighbors
+        let pin = (3 * 7 + 3) * 4;
+        rgba[pin + 3] = 110;
+        // Exterior rim pixel with only 1 opaque neighbor
+        let ext = (0 * 7 + 3) * 4;
+        rgba[ext + 3] = 110;
+
+        heal_isolated_alpha_pinholes(&mut rgba, 7, 7);
+        assert_eq!(rgba[pin + 3], ALPHA_OPAQUE_THRESHOLD);
+        assert_eq!(rgba[ext + 3], 110);
     }
 }

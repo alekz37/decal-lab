@@ -346,3 +346,129 @@ inline float quantize_channel(float val, int posterize_levels) {
     (void)posterize_levels;
     return round(clamp(val, 0.0f, 255.0f));
 }
+
+inline float eval_vertex_spill(
+    __global const float4 *target_lab,
+    int img_w,
+    int img_h,
+    int stype,
+    int cx,
+    int cy,
+    int ew,
+    int eh,
+    float sn,
+    float cs,
+    float skew
+) {
+    float us[8];
+    float vs[8];
+    int npts = 0;
+
+    if (stype == 16 || stype == 68) {
+        const float k = 0.70710678f;
+        us[0] =  1.0f; vs[0] =  0.0f;
+        us[1] = -1.0f; vs[1] =  0.0f;
+        us[2] =  0.0f; vs[2] =  1.0f;
+        us[3] =  0.0f; vs[3] = -1.0f;
+        us[4] =  k;    vs[4] =  k;
+        us[5] = -k;    vs[5] =  k;
+        us[6] =  k;    vs[6] = -k;
+        us[7] = -k;    vs[7] = -k;
+        npts = 8;
+    } else if (stype == 2) {
+        us[0] = -1.0f; vs[0] = -1.0f;
+        us[1] =  1.0f; vs[1] = -1.0f;
+        us[2] =  1.0f; vs[2] =  1.0f;
+        us[3] = -1.0f; vs[3] =  1.0f;
+        us[4] =  0.0f; vs[4] = -1.0f;
+        us[5] =  1.0f; vs[5] =  0.0f;
+        us[6] =  0.0f; vs[6] =  1.0f;
+        us[7] = -1.0f; vs[7] =  0.0f;
+        npts = 8;
+    } else if (stype == 4) {
+        us[0] =  0.0f; vs[0] = -1.0f;
+        us[1] = -1.0f; vs[1] =  1.0f;
+        us[2] =  1.0f; vs[2] =  1.0f;
+        us[3] = -0.5f; vs[3] =  0.0f;
+        us[4] =  0.5f; vs[4] =  0.0f;
+        us[5] =  0.0f; vs[5] =  1.0f;
+        npts = 6;
+    } else if (stype == 64) {
+        us[0] = -1.0f; vs[0] = -1.0f;
+        us[1] = -1.0f; vs[1] =  1.0f;
+        us[2] =  1.0f; vs[2] =  1.0f;
+        us[3] = -1.0f; vs[3] =  0.0f;
+        us[4] =  0.0f; vs[4] =  1.0f;
+        us[5] =  0.0f; vs[5] =  0.0f;
+        npts = 6;
+    } else if (stype == 66) {
+        us[0] = -1.0f; vs[0] = -1.0f;
+        us[1] = -1.0f; vs[1] =  1.0f;
+        us[2] =  1.0f; vs[2] =  1.0f;
+        us[3] = -1.0f; vs[3] = -0.5f;
+        us[4] =  0.5f; vs[4] =  1.0f;
+        us[5] = -1.0f; vs[5] =  0.0f;
+        us[6] =  0.0f; vs[6] =  1.0f;
+        npts = 7;
+    } else if (stype == 65) {
+        us[0] = -1.0f;       vs[0] = -1.0f;
+        us[1] =  1.0f;       vs[1] = -1.0f;
+        us[2] = -1.0f;       vs[2] =  1.0f;
+        us[3] =  0.41421356f; vs[3] =  0.41421356f;
+        us[4] =  0.847759f;  vs[4] = -0.234633f;
+        us[5] = -0.234633f;  vs[5] =  0.847759f;
+        npts = 6;
+    } else if (stype == 67) {
+        us[0] =  1.0f;       vs[0] = -1.0f;
+        us[1] = -1.0f;       vs[1] =  1.0f;
+        us[2] =  0.41421356f; vs[2] =  0.41421356f;
+        us[3] =  0.847759f;  vs[3] = -0.234633f;
+        us[4] = -0.234633f;  vs[4] =  0.847759f;
+        us[5] =  0.3f;       vs[5] = -1.0f;
+        us[6] = -1.0f;       vs[6] =  0.3f;
+        npts = 7;
+    } else if (stype == 32) {
+        us[0] = -1.0f;       vs[0] = -1.0f;
+        us[1] =  1.0f;       vs[1] = -1.0f;
+        us[2] =  0.0f;       vs[2] =  1.0f;
+        us[3] = -0.70710678f; vs[3] =  0.41421356f;
+        us[4] =  0.70710678f; vs[4] =  0.41421356f;
+        us[5] =  0.0f;       vs[5] = -1.0f;
+        npts = 6;
+    } else {
+        us[0] = -1.0f; vs[0] = -1.0f;
+        us[1] =  1.0f; vs[1] = -1.0f;
+        us[2] =  1.0f; vs[2] =  1.0f;
+        us[3] = -1.0f; vs[3] =  1.0f;
+        npts = 4;
+    }
+
+    float v_spill = 0.0f;
+    float fw = (float)ew;
+    float fh = (float)eh;
+    float eff_skew = (stype == 68) ? 0.0f : skew;
+    for (int i = 0; i < npts; ++i) {
+        float dx, dy;
+        if (stype == 16) {
+            float uw = us[i] * fw;
+            float uh = vs[i] * fh;
+            dx = uw * cs + uh * sn;
+            dy = uw * sn - uh * cs;
+        } else {
+            float ly = vs[i] * fh;
+            float lx = us[i] * fw + eff_skew * ly;
+            dx = lx * cs - ly * sn;
+            dy = lx * sn + ly * cs;
+        }
+        int ix = cx + (int)round(dx);
+        int iy = cy + (int)round(dy);
+        if (ix >= 0 && ix < img_w && iy >= 0 && iy < img_h) {
+            float vw = target_lab[iy * img_w + ix].w;
+            if (vw < 0.0f) {
+                float pen = -vw;
+                v_spill += pen * pen;
+            }
+        }
+    }
+    return v_spill;
+}
