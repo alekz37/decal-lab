@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "src/generator_backend.py": {
-    "mtime": 1796467299.2150772,
-    "seen": 1796467507.956139,
-    "ast_hash": "867e20a3278cb60367ed7d90cdce43b3",
+    "mtime": 1797080182.7444499,
+    "seen": 1797080304.6368313,
+    "ast_hash": "cd00d765be97ece732a3a2e902e8f827",
     "semantic_hash": ""
   },
   "src/geometry_json.py": {
@@ -480,9 +480,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1796424603.6493418,
-    "seen": 1796424619.107246,
-    "ast_hash": "344032370fa0efb4d3b4959a3cd1193e",
+    "mtime": 1797080012.256222,
+    "seen": 1797080304.6579325,
+    "ast_hash": "6d7565e0c8f1e1b5a9483b6af8313590",
     "semantic_hash": ""
   },
   "README.zh-CN.md": {
@@ -9036,9 +9036,9 @@
     "semantic_hash": ""
   },
   "engine/src/batch_select.rs": {
-    "mtime": 1796411049.3892367,
-    "seen": 1796411148.0179427,
-    "ast_hash": "1784c27f7930ac5786e416efebd0f428",
+    "mtime": 1797080091.5885465,
+    "seen": 1797080304.6323247,
+    "ast_hash": "ba7c2877f256fb561056837e70e7f73c",
     "semantic_hash": ""
   },
   "engine/src/cli.rs": {
@@ -9048,15 +9048,15 @@
     "semantic_hash": ""
   },
   "engine/src/gpu_engine.rs": {
-    "mtime": 1796469094.441149,
-    "seen": 1796469275.479638,
-    "ast_hash": "2dd60f5b0f5dedd006610e1dfd5d2947",
+    "mtime": 1797080193.1146402,
+    "seen": 1797080304.6323247,
+    "ast_hash": "4bd3abf30ab8b94a461564ace2758c61",
     "semantic_hash": ""
   },
   "engine/src/image_io.rs": {
-    "mtime": 1796420866.6705508,
-    "seen": 1796423408.1283004,
-    "ast_hash": "d12a8842e581bef3a7a2e990eed7f263",
+    "mtime": 1797080091.6111352,
+    "seen": 1797080304.6323247,
+    "ast_hash": "8041f99755308f31419ecf48e0d62c3b",
     "semantic_hash": ""
   },
   "engine/src/ini.rs": {
@@ -9066,21 +9066,21 @@
     "semantic_hash": ""
   },
   "engine/src/json_io.rs": {
-    "mtime": 1796411393.9193313,
-    "seen": 1796411420.7273707,
-    "ast_hash": "59d0d10234df6c286d2af3d50b2f180b",
+    "mtime": 1797080193.18452,
+    "seen": 1797080304.6323247,
+    "ast_hash": "a96a09c2fd2cb887de49c9dfd6495547",
     "semantic_hash": ""
   },
   "engine/src/main.rs": {
-    "mtime": 1796469037.8305626,
-    "seen": 1796469275.480638,
-    "ast_hash": "20e18b0eea5a7e21f365d561d62011cc",
+    "mtime": 1797080158.7498915,
+    "seen": 1797080304.6323247,
+    "ast_hash": "e78ffa3d455763cff34acc88c5ec7d09",
     "semantic_hash": ""
   },
   "engine/src/opencl_ffi.rs": {
-    "mtime": 1796467961.8198216,
-    "seen": 1796468104.3929088,
-    "ast_hash": "2732df969324016ab46d26ca346add8f",
+    "mtime": 1797080091.5750222,
+    "seen": 1797080304.6323247,
+    "ast_hash": "ee414b8236f600c424f8fcb9a098549d",
     "semantic_hash": ""
   },
   "tests/benchmarks/bench_generators.py": {
@@ -9090,9 +9090,9 @@
     "semantic_hash": ""
   },
   "tests/test_turbo_engine_contract.py": {
-    "mtime": 1796469215.8044562,
-    "seen": 1796469275.5006378,
-    "ast_hash": "416c8cba59502d07c9515010380980eb",
+    "mtime": 1797080222.3584747,
+    "seen": 1797080304.654934,
+    "ast_hash": "f9c7c4b103893a6197b70e3ce9a44bc0",
     "semantic_hash": ""
   },
   ".specify/memory/constitution.md": {
@@ -9192,9 +9192,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/controller.py": {
-    "mtime": 1796469084.601653,
-    "seen": 1796469275.4916375,
-    "ast_hash": "bcc5a63559898b6da071580ffe98f815",
+    "mtime": 1797080182.766894,
+    "seen": 1797080304.6448474,
+    "ast_hash": "020e0ecd66e243abc7ec285c9a16b1f0",
     "semantic_hash": ""
   },
   "src/ui_bridge/webview_host.py": {
@@ -9375,6 +9375,30 @@
     "mtime": 1796469166.785759,
     "seen": 1796469275.4976377,
     "ast_hash": "f6f41226b6c9c48167335b3b642dc778",
+    "semantic_hash": ""
+  },
+  "specs/006-turbo-extreme-speed/benchmark-v0.3.md": {
+    "mtime": 1797080287.7111452,
+    "seen": 1797080304.6639478,
+    "ast_hash": "dbef9503514c770479ba67a77d942fd9",
+    "semantic_hash": ""
+  },
+  "specs/006-turbo-extreme-speed/plan.md": {
+    "mtime": 1797079848.6199026,
+    "seen": 1797080304.6639478,
+    "ast_hash": "df06aa9b7f96db9049aaa5ec1e1f2b43",
+    "semantic_hash": ""
+  },
+  "specs/006-turbo-extreme-speed/spec.md": {
+    "mtime": 1797079848.613077,
+    "seen": 1797080304.6639478,
+    "ast_hash": "c54a35740ce916fd993dd8dca6567c7d",
+    "semantic_hash": ""
+  },
+  "specs/006-turbo-extreme-speed/tasks.md": {
+    "mtime": 1797080287.722186,
+    "seen": 1797080304.6639478,
+    "ast_hash": "da6e5877997789727bf3427229b1f181",
     "semantic_hash": ""
   }
 }

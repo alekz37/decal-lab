@@ -43,6 +43,8 @@ pub const CL_MEM_READ_ONLY: cl_bitfield = 1 << 2;
 pub const CL_MEM_COPY_HOST_PTR: cl_bitfield = 1 << 5;
 
 pub const CL_PROGRAM_BUILD_LOG: cl_uint = 0x1183;
+pub const CL_PROGRAM_BINARY_SIZES: cl_uint = 0x1185;
+pub const CL_PROGRAM_BINARIES: cl_uint = 0x1186;
 pub const CL_CONTEXT_PLATFORM: isize = 0x1084;
 
 #[link(name = "kernel32")]
@@ -64,6 +66,8 @@ type FnReleaseMemObject = unsafe extern "system" fn(cl_mem) -> cl_int;
 type FnEnqueueReadBuffer = unsafe extern "system" fn(cl_command_queue, cl_mem, cl_bool, usize, usize, *mut c_void, cl_uint, *const cl_event, *mut cl_event) -> cl_int;
 type FnEnqueueWriteBuffer = unsafe extern "system" fn(cl_command_queue, cl_mem, cl_bool, usize, usize, *const c_void, cl_uint, *const cl_event, *mut cl_event) -> cl_int;
 type FnCreateProgramWithSource = unsafe extern "system" fn(cl_context, cl_uint, *const *const c_char, *const usize, *mut cl_int) -> cl_program;
+type FnCreateProgramWithBinary = unsafe extern "system" fn(cl_context, cl_uint, *const cl_device_id, *const usize, *const *const u8, *mut cl_int, *mut cl_int) -> cl_program;
+type FnGetProgramInfo = unsafe extern "system" fn(cl_program, cl_uint, usize, *mut c_void, *mut usize) -> cl_int;
 type FnReleaseProgram = unsafe extern "system" fn(cl_program) -> cl_int;
 type FnBuildProgram = unsafe extern "system" fn(cl_program, cl_uint, *const cl_device_id, *const c_char, *const c_void, *mut c_void) -> cl_int;
 type FnGetProgramBuildInfo = unsafe extern "system" fn(cl_program, cl_device_id, cl_uint, usize, *mut c_void, *mut usize) -> cl_int;
@@ -88,6 +92,8 @@ pub struct OpenClApi {
     clEnqueueReadBuffer: FnEnqueueReadBuffer,
     clEnqueueWriteBuffer: FnEnqueueWriteBuffer,
     clCreateProgramWithSource: FnCreateProgramWithSource,
+    clCreateProgramWithBinary: Option<FnCreateProgramWithBinary>,
+    clGetProgramInfo: Option<FnGetProgramInfo>,
     clReleaseProgram: FnReleaseProgram,
     clBuildProgram: FnBuildProgram,
     clGetProgramBuildInfo: FnGetProgramBuildInfo,
@@ -106,6 +112,16 @@ unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
         return Err(format!("missing OpenCL symbol: {name}"));
     }
     Ok(std::mem::transmute_copy(&ptr))
+}
+
+unsafe fn load_opt_sym<T>(module: *mut c_void, name: &str) -> Option<T> {
+    let cname = CString::new(name).unwrap();
+    let ptr = GetProcAddress(module, cname.as_ptr());
+    if ptr.is_null() {
+        None
+    } else {
+        Some(std::mem::transmute_copy(&ptr))
+    }
 }
 
 impl OpenClApi {
@@ -130,6 +146,8 @@ impl OpenClApi {
                 clEnqueueReadBuffer: load_sym(module, "clEnqueueReadBuffer")?,
                 clEnqueueWriteBuffer: load_sym(module, "clEnqueueWriteBuffer")?,
                 clCreateProgramWithSource: load_sym(module, "clCreateProgramWithSource")?,
+                clCreateProgramWithBinary: load_opt_sym(module, "clCreateProgramWithBinary"),
+                clGetProgramInfo: load_opt_sym(module, "clGetProgramInfo"),
                 clReleaseProgram: load_sym(module, "clReleaseProgram")?,
                 clBuildProgram: load_sym(module, "clBuildProgram")?,
                 clGetProgramBuildInfo: load_sym(module, "clGetProgramBuildInfo")?,
@@ -351,7 +369,53 @@ impl ClContext {
         })
     }
 
-    pub fn build_program(&self, source: &str) -> Result<ClProgram<'_>, String> {
+    pub fn build_program(&self, source: &str, extra_opts: &str) -> Result<ClProgram<'_>, String> {
+        let full_opts = if extra_opts.trim().is_empty() {
+            String::from("-cl-fast-relaxed-math -cl-mad-enable")
+        } else {
+            format!("-cl-fast-relaxed-math -cl-mad-enable {}", extra_opts.trim())
+        };
+        let opts = CString::new(full_opts.as_str()).unwrap();
+        let cache_path = self.program_cache_path(source, &full_opts);
+
+        if let Some(create_bin) = self.api.clCreateProgramWithBinary {
+            if let Ok(bin_bytes) = std::fs::read(&cache_path) {
+                if !bin_bytes.is_empty() {
+                    let bin_len = bin_bytes.len();
+                    let bin_ptr = bin_bytes.as_ptr();
+                    let mut bin_status: cl_int = 0;
+                    let mut err: cl_int = 0;
+                    let program = unsafe {
+                        create_bin(
+                            self.context,
+                            1,
+                            &self.device.device,
+                            &bin_len,
+                            &bin_ptr,
+                            &mut bin_status,
+                            &mut err,
+                        )
+                    };
+                    if err == CL_SUCCESS && bin_status == CL_SUCCESS && !program.is_null() {
+                        let build_err = unsafe {
+                            (self.api.clBuildProgram)(
+                                program,
+                                1,
+                                &self.device.device,
+                                opts.as_ptr(),
+                                ptr::null(),
+                                ptr::null_mut(),
+                            )
+                        };
+                        if build_err == CL_SUCCESS {
+                            return Ok(ClProgram { ctx: self, program });
+                        }
+                        unsafe { (self.api.clReleaseProgram)(program) };
+                    }
+                }
+            }
+        }
+
         let c_src = CString::new(source).map_err(|_| "NUL byte in OpenCL source".to_string())?;
         let ptr_src = c_src.as_ptr();
         let len_src = source.len();
@@ -363,7 +427,6 @@ impl ClContext {
             return Err(format!("clCreateProgramWithSource failed: {err}"));
         }
 
-        let opts = CString::new("-cl-fast-relaxed-math -cl-mad-enable").unwrap();
         let build_err = unsafe {
             (self.api.clBuildProgram)(
                 program,
@@ -389,7 +452,69 @@ impl ClContext {
             return Err(format!("OpenCL build failed ({build_err}):\n{log}"));
         }
 
+        self.save_program_binary_cache(program, &cache_path);
         Ok(ClProgram { ctx: self, program })
+    }
+
+    fn program_cache_path(&self, source: &str, opts: &str) -> std::path::PathBuf {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |hash: &mut u64, data: &[u8]| {
+            for &b in data {
+                *hash ^= b as u64;
+                *hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+            *hash ^= 0xff;
+            *hash = hash.wrapping_mul(0x0100_0000_01b3);
+        };
+        mix_bytes(&mut h, source.as_bytes());
+        mix_bytes(&mut h, opts.as_bytes());
+        mix_bytes(&mut h, self.device.name.as_bytes());
+        mix_bytes(&mut h, self.device.vendor.as_bytes());
+        mix_bytes(&mut h, &self.device.compute_units.to_le_bytes());
+        std::env::temp_dir()
+            .join("forza-painter-turbo-ocl-cache")
+            .join(format!("ocl_{h:016x}.bin"))
+    }
+
+    fn save_program_binary_cache(&self, program: cl_program, cache_path: &std::path::Path) {
+        let Some(get_info) = self.api.clGetProgramInfo else {
+            return;
+        };
+        let mut bin_size: usize = 0;
+        let err = unsafe {
+            get_info(
+                program,
+                CL_PROGRAM_BINARY_SIZES,
+                std::mem::size_of::<usize>(),
+                &mut bin_size as *mut usize as *mut c_void,
+                ptr::null_mut(),
+            )
+        };
+        if err != CL_SUCCESS || bin_size == 0 {
+            return;
+        }
+        let mut buf = vec![0u8; bin_size];
+        let mut ptr_buf = buf.as_mut_ptr();
+        let err = unsafe {
+            get_info(
+                program,
+                CL_PROGRAM_BINARIES,
+                std::mem::size_of::<*mut u8>(),
+                &mut ptr_buf as *mut *mut u8 as *mut c_void,
+                ptr::null_mut(),
+            )
+        };
+        if err != CL_SUCCESS {
+            return;
+        }
+        if let Some(parent) = cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = cache_path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, &buf).is_ok() {
+            let _ = std::fs::rename(&tmp, cache_path);
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     pub fn alloc_rw(&self, bytes: usize) -> Result<ClBuffer<'_>, String> {

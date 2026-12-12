@@ -1,11 +1,11 @@
-// Batched rasterization, Sobel gradient precomputation, occlusion culling, and canvas setup kernels.
+// Batched rasterization, Sobel gradient precomputation, occlusion culling, preview downsample, and canvas setup kernels.
 
 __kernel void init_target_and_canvas(
     __global const uchar *target_rgba,
-    __global float3 *target_lab,
+    __global float4 *target_lab,
     __global uchar *target_alpha,
-    __global float *canvas_rgb,
-    __global float3 *canvas_lab,
+    __global float4 *canvas_rgb,
+    __global float4 *canvas_lab,
     int total_pixels,
     float bg_r,
     float bg_g,
@@ -20,42 +20,19 @@ __kernel void init_target_and_canvas(
     float tb = (float)target_rgba[idx * 4 + 2];
     uchar ta = target_rgba[idx * 4 + 3];
 
-    target_lab[idx] = rgb255_to_oklab(tr, tg, tb);
+    target_lab[idx] = (float4)(rgb255_to_oklab(tr, tg, tb), 1.0f);
     target_alpha[idx] = ta;
 
     float alpha = bg_a * (1.0f / 255.0f);
     float cr = bg_r * alpha;
     float cg = bg_g * alpha;
     float cb = bg_b * alpha;
-    canvas_rgb[idx * 3 + 0] = cr;
-    canvas_rgb[idx * 3 + 1] = cg;
-    canvas_rgb[idx * 3 + 2] = cb;
-    canvas_lab[idx] = rgb255_to_oklab(cr, cg, cb);
-}
-
-__kernel void reset_canvas_to_bg(
-    __global float *canvas_rgb,
-    __global float3 *canvas_lab,
-    int total_pixels,
-    float bg_r,
-    float bg_g,
-    float bg_b,
-    float bg_a
-) {
-    int idx = get_global_id(0);
-    if (idx >= total_pixels) return;
-    float alpha = bg_a * (1.0f / 255.0f);
-    float cr = bg_r * alpha;
-    float cg = bg_g * alpha;
-    float cb = bg_b * alpha;
-    canvas_rgb[idx * 3 + 0] = cr;
-    canvas_rgb[idx * 3 + 1] = cg;
-    canvas_rgb[idx * 3 + 2] = cb;
-    canvas_lab[idx] = rgb255_to_oklab(cr, cg, cb);
+    canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+    canvas_lab[idx] = (float4)(rgb255_to_oklab(cr, cg, cb), 0.0f);
 }
 
 __kernel void compute_target_gradients(
-    __global const float3 *target_lab,
+    __global const float4 *target_lab,
     __global const uchar *target_alpha,
     __global float *grad_angle_deg,
     __global float *grad_mag,
@@ -109,10 +86,10 @@ __kernel void compute_target_gradients(
 }
 
 __kernel void compute_pixel_weights(
-    __global const float3 *target_lab,
+    __global float4 *target_lab,
     __global const uchar *target_alpha,
     __global const float *grad_mag,
-    __global float *pixel_weight,
+    __global const float *trans_dist,
     int img_w,
     int img_h,
     float perceptual_weight
@@ -122,40 +99,45 @@ __kernel void compute_pixel_weights(
     if (px >= img_w || py >= img_h) return;
 
     int idx = py * img_w + px;
-    if (target_alpha[idx] < 128 || perceptual_weight <= 0.0f) {
-        pixel_weight[idx] = 1.0f;
+    if (target_alpha[idx] < 128) {
+        float td = trans_dist[idx];
+        target_lab[idx].w = -(1.0f + 0.65f * td * td);
+        return;
+    }
+    if (perceptual_weight <= 0.0f) {
+        target_lab[idx].w = 1.0f;
         return;
     }
 
     float e_norm = clamp(grad_mag[idx] * (1.0f / 12.0f), 0.0f, 1.0f);
-    float3 c_lab = target_lab[idx];
+    float3 c_lab = target_lab[idx].xyz;
     float csum = 0.0f;
     int ncount = 0;
     if (px > 0) {
         int n_idx = idx - 1;
         if (target_alpha[n_idx] >= 128) {
-            csum += oklab_dist(c_lab, target_lab[n_idx]);
+            csum += oklab_dist(c_lab, target_lab[n_idx].xyz);
             ncount++;
         }
     }
     if (px + 1 < img_w) {
         int n_idx = idx + 1;
         if (target_alpha[n_idx] >= 128) {
-            csum += oklab_dist(c_lab, target_lab[n_idx]);
+            csum += oklab_dist(c_lab, target_lab[n_idx].xyz);
             ncount++;
         }
     }
     if (py > 0) {
         int n_idx = idx - img_w;
         if (target_alpha[n_idx] >= 128) {
-            csum += oklab_dist(c_lab, target_lab[n_idx]);
+            csum += oklab_dist(c_lab, target_lab[n_idx].xyz);
             ncount++;
         }
     }
     if (py + 1 < img_h) {
         int n_idx = idx + img_w;
         if (target_alpha[n_idx] >= 128) {
-            csum += oklab_dist(c_lab, target_lab[n_idx]);
+            csum += oklab_dist(c_lab, target_lab[n_idx].xyz);
             ncount++;
         }
     }
@@ -164,12 +146,11 @@ __kernel void compute_pixel_weights(
         ? clamp((csum / (float)ncount) * (1.0f / 15.0f), 0.0f, 1.0f)
         : 0.0f;
     float saliency = clamp(0.65f * e_norm + 0.35f * c_norm, 0.0f, 1.0f);
-    pixel_weight[idx] = 1.0f + perceptual_weight * 2.5f * saliency;
+    target_lab[idx].w = 1.0f + perceptual_weight * 2.5f * saliency;
 }
 
 __kernel void reduce_pixel_weight_sums(
-    __global const uchar *target_alpha,
-    __global const float *pixel_weight,
+    __global const float4 *target_lab,
     int total_pixels,
     __global float *partial_sums,
     __global float *partial_counts
@@ -184,8 +165,9 @@ __kernel void reduce_pixel_weight_sums(
     float acc_sum = 0.0f;
     float acc_cnt = 0.0f;
     for (int i = gid * 256 + lid; i < total_pixels; i += stride) {
-        if (target_alpha[i] >= 128) {
-            acc_sum += pixel_weight[i];
+        float w = target_lab[i].w;
+        if (w > 0.0f) {
+            acc_sum += w;
             acc_cnt += 1.0f;
         }
     }
@@ -208,20 +190,59 @@ __kernel void reduce_pixel_weight_sums(
 }
 
 __kernel void scale_pixel_weights(
-    __global const uchar *target_alpha,
-    __global float *pixel_weight,
+    __global float4 *target_lab,
     int total_pixels,
     float scale
 ) {
     int idx = get_global_id(0);
-    if (idx < total_pixels && target_alpha[idx] >= 128) {
-        pixel_weight[idx] *= scale;
+    if (idx < total_pixels) {
+        float w = target_lab[idx].w;
+        if (w > 0.0f) {
+            target_lab[idx].w = w * scale;
+        }
     }
 }
 
+__kernel void refresh_canvas_errors(
+    __global const float4 *target_lab,
+    __global float4 *canvas_lab,
+    int total_pixels
+) {
+    int idx = get_global_id(0);
+    if (idx >= total_pixels) return;
+    float4 tl = target_lab[idx];
+    float4 cl = canvas_lab[idx];
+    cl.w = (tl.w > 0.0f) ? (tl.w * perceptual_energy(cl.xyz, tl.xyz)) : 0.0f;
+    canvas_lab[idx] = cl;
+}
+
+__kernel void reset_canvas_to_bg(
+    __global float4 *canvas_rgb,
+    __global float4 *canvas_lab,
+    __global const float4 *target_lab,
+    int total_pixels,
+    float bg_r,
+    float bg_g,
+    float bg_b,
+    float bg_a
+) {
+    int idx = get_global_id(0);
+    if (idx >= total_pixels) return;
+    float alpha = bg_a * (1.0f / 255.0f);
+    float cr = bg_r * alpha;
+    float cg = bg_g * alpha;
+    float cb = bg_b * alpha;
+    float3 clab = rgb255_to_oklab(cr, cg, cb);
+    float4 tl = target_lab[idx];
+    float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
+    canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+    canvas_lab[idx] = (float4)(clab, w_e0);
+}
+
 __kernel void rasterize_shapes_region(
-    __global float *canvas_rgb,
-    __global float3 *canvas_lab,
+    __global float4 *canvas_rgb,
+    __global float4 *canvas_lab,
+    __global const float4 *target_lab,
     __global const GpuShape *shapes,
     int num_shapes,
     int img_w,
@@ -287,9 +308,10 @@ __kernel void rasterize_shapes_region(
 
         if (hit) {
             if (!touched) {
-                cr = canvas_rgb[idx * 3 + 0];
-                cg = canvas_rgb[idx * 3 + 1];
-                cb = canvas_rgb[idx * 3 + 2];
+                float4 c4 = canvas_rgb[idx];
+                cr = c4.x;
+                cg = c4.y;
+                cb = c4.z;
                 touched = true;
             }
             float alpha = (float)sh.a * (1.0f / 255.0f);
@@ -301,11 +323,71 @@ __kernel void rasterize_shapes_region(
     }
 
     if (touched) {
-        canvas_rgb[idx * 3 + 0] = cr;
-        canvas_rgb[idx * 3 + 1] = cg;
-        canvas_rgb[idx * 3 + 2] = cb;
-        canvas_lab[idx] = rgb255_to_oklab(cr, cg, cb);
+        canvas_rgb[idx] = (float4)(cr, cg, cb, 0.0f);
+        float3 clab = rgb255_to_oklab(cr, cg, cb);
+        float4 tl = target_lab[idx];
+        float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
+        canvas_lab[idx] = (float4)(clab, w_e0);
     }
+}
+
+__kernel void downsample_canvas_preview(
+    __global const float4 *canvas_rgb,
+    __global const uchar4 *target_rgba,
+    int img_w,
+    int img_h,
+    int out_w,
+    int out_h,
+    int has_transparency,
+    __global uchar4 *preview_out
+) {
+    int ox = get_global_id(0);
+    int oy = get_global_id(1);
+    if (ox >= out_w || oy >= out_h) return;
+
+    int out_idx = oy * out_w + ox;
+    if (out_w == img_w && out_h == img_h) {
+        float4 c4 = canvas_rgb[out_idx];
+        uchar a = (has_transparency != 0) ? target_rgba[out_idx].w : (uchar)255;
+        preview_out[out_idx] = (uchar4)(
+            (uchar)clamp(round(c4.x), 0.0f, 255.0f),
+            (uchar)clamp(round(c4.y), 0.0f, 255.0f),
+            (uchar)clamp(round(c4.z), 0.0f, 255.0f),
+            a
+        );
+        return;
+    }
+
+    int x0 = (ox * img_w) / out_w;
+    int x1 = max(x0 + 1, ((ox + 1) * img_w) / out_w);
+    int y0 = (oy * img_h) / out_h;
+    int y1 = max(y0 + 1, ((oy + 1) * img_h) / out_h);
+    int sx = max(1, (x1 - x0) / 4);
+    int sy = max(1, (y1 - y0) / 4);
+
+    float sr = 0.0f, sg = 0.0f, sb = 0.0f, sa = 0.0f;
+    float cnt = 0.0f;
+    for (int py = y0; py < y1; py += sy) {
+        for (int px = x0; px < x1; px += sx) {
+            int idx = py * img_w + px;
+            float4 c4 = canvas_rgb[idx];
+            sr += c4.x;
+            sg += c4.y;
+            sb += c4.z;
+            if (has_transparency != 0) {
+                sa += (float)target_rgba[idx].w;
+            }
+            cnt += 1.0f;
+        }
+    }
+    float inv = 1.0f / max(1.0f, cnt);
+    uchar a = (has_transparency != 0) ? (uchar)clamp(round(sa * inv), 0.0f, 255.0f) : (uchar)255;
+    preview_out[out_idx] = (uchar4)(
+        (uchar)clamp(round(sr * inv), 0.0f, 255.0f),
+        (uchar)clamp(round(sg * inv), 0.0f, 255.0f),
+        (uchar)clamp(round(sb * inv), 0.0f, 255.0f),
+        a
+    );
 }
 
 __kernel void mark_visible_shapes(

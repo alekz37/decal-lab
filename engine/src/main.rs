@@ -20,7 +20,7 @@ use cli::parse_args;
 use gpu_engine::{
     gpu_shape_to_record, shape_record_to_gpu, GpuEngine, GpuShape, MAX_CANDIDATES_PER_STEP,
 };
-use image_io::{load_target_image_with_dims, save_preview_png};
+use image_io::{load_target_image_with_dims, save_preview_rgba_png};
 use ini::GeneratorSettings;
 use json_io::{load_resume_shapes, save_geometry_atomic, ShapeRecord};
 
@@ -47,7 +47,7 @@ fn resolve_seed(arg_seed: Option<u64>) -> u64 {
 }
 
 struct PreviewSlot {
-    pending: Option<(Vec<f32>, u32, u32)>,
+    pending: Option<(Vec<u8>, u32, u32, u32, u32)>,
     stop: bool,
 }
 
@@ -57,14 +57,7 @@ struct PreviewWorker {
 }
 
 impl PreviewWorker {
-    fn new(
-        path: PathBuf,
-        width: u32,
-        height: u32,
-        target_rgba: Arc<Vec<u8>>,
-        has_transparency: bool,
-        max_preview_size: u32,
-    ) -> Self {
+    fn new(path: PathBuf) -> Self {
         let state = Arc::new((
             Mutex::new(PreviewSlot {
                 pending: None,
@@ -87,18 +80,10 @@ impl PreviewWorker {
                     continue;
                 }
             };
-            let Some((canvas_rgb, cur_layer, stop_at)) = job else {
+            let Some((rgba, pw, ph, cur_layer, stop_at)) = job else {
                 break;
             };
-            match save_preview_png(
-                &path,
-                width,
-                height,
-                &canvas_rgb,
-                &target_rgba,
-                has_transparency,
-                max_preview_size,
-            ) {
+            match save_preview_rgba_png(&path, pw, ph, &rgba) {
                 Ok(()) => {
                     println!(
                         "[{}/{}] Saved preview snapshot: {}",
@@ -119,9 +104,9 @@ impl PreviewWorker {
         }
     }
 
-    fn submit(&self, canvas_rgb: Vec<f32>, cur_layer: u32, stop_at: u32) {
+    fn submit(&self, rgba: Vec<u8>, pw: u32, ph: u32, cur_layer: u32, stop_at: u32) {
         let mut guard = self.state.0.lock().unwrap();
-        guard.pending = Some((canvas_rgb, cur_layer, stop_at));
+        guard.pending = Some((rgba, pw, ph, cur_layer, stop_at));
         self.state.1.notify_one();
     }
 
@@ -259,16 +244,9 @@ fn run() -> Result<(), String> {
 
     if args.render_only {
         if let Some(ref prev_path) = args.preview_path {
-            let canvas_rgb = session.read_canvas_rgb()?;
-            save_preview_png(
-                prev_path,
-                loaded_img.width,
-                loaded_img.height,
-                &canvas_rgb,
-                &loaded_img.rgba,
-                loaded_img.has_transparency,
-                settings.max_preview_size,
-            )?;
+            let (pw, ph, rgba) =
+                session.read_preview_rgba(settings.max_preview_size, loaded_img.has_transparency)?;
+            save_preview_rgba_png(prev_path, pw, ph, &rgba)?;
             println!("[0/0] Saved preview snapshot: {}", prev_path.display());
         }
         println!("FINISHED");
@@ -281,20 +259,11 @@ fn run() -> Result<(), String> {
         .clone()
         .unwrap_or_else(|| default_output_prefix(&args.image_path));
 
-    let img_w = loaded_img.width;
-    let img_h = loaded_img.height;
     let has_transparency = loaded_img.has_transparency;
-    let target_rgba = Arc::new(loaded_img.rgba);
-    let mut preview_worker = args.preview_path.as_ref().map(|prev_path| {
-        PreviewWorker::new(
-            prev_path.clone(),
-            img_w,
-            img_h,
-            Arc::clone(&target_rgba),
-            has_transparency,
-            settings.max_preview_size,
-        )
-    });
+    let mut preview_worker = args
+        .preview_path
+        .as_ref()
+        .map(|prev_path| PreviewWorker::new(prev_path.clone()));
 
     let mut cur_layer = (shapes.len().saturating_sub(1)) as u32;
     let stop_at = settings.stop_at;
@@ -397,8 +366,9 @@ fn run() -> Result<(), String> {
 
         candidates.retain(|s| s.a > 0 && s.delta.is_finite() && s.delta < 0.0);
         candidates.sort_by(|a, b| a.delta.partial_cmp(&b.delta).unwrap_or(std::cmp::Ordering::Equal));
-        if candidates.len() > 128 {
-            candidates.truncate(128);
+        let exact_cap = if limit_k == 1 { 32 } else { 96 };
+        if candidates.len() > exact_cap {
+            candidates.truncate(exact_cap);
         }
         session.eval_exact_batch(
             &mut candidates,
@@ -494,8 +464,9 @@ fn run() -> Result<(), String> {
                         .map(|t| t.elapsed() >= Duration::from_millis(300))
                         .unwrap_or(true);
                 if allow_write {
-                    let canvas_rgb = session.read_canvas_rgb()?;
-                    worker.submit(canvas_rgb, cur_layer, stop_at);
+                    let (pw, ph, rgba) =
+                        session.read_preview_rgba(settings.max_preview_size, has_transparency)?;
+                    worker.submit(rgba, pw, ph, cur_layer, stop_at);
                     last_preview_write = Some(Instant::now());
                     last_preview_layer = Some(cur_layer);
                 }
@@ -509,8 +480,9 @@ fn run() -> Result<(), String> {
 
     if let Some(ref mut worker) = preview_worker {
         if last_preview_layer != Some(cur_layer) {
-            let canvas_rgb = session.read_canvas_rgb()?;
-            worker.submit(canvas_rgb, cur_layer, stop_at);
+            let (pw, ph, rgba) =
+                session.read_preview_rgba(settings.max_preview_size, has_transparency)?;
+            worker.submit(rgba, pw, ph, cur_layer, stop_at);
         }
         worker.finish();
     }

@@ -126,9 +126,9 @@ class TestTurboBinaryContracts:
         assert "Loaded image:" in stdout
         assert "Settings:" in stdout
         assert "Scoring mode:" in stdout
-        assert (
-            "[30/30] Added rotated ellipse #30" in stdout
-            or "[30/30] Added rotated rectangle #30" in stdout
+        assert any(
+            f"[30/30] Added {label} #30" in stdout
+            for label in ("rotated ellipse", "rotated rectangle", "rotated triangle", "half circle")
         )
         assert "FINISHED" in stdout
 

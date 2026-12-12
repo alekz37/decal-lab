@@ -257,6 +257,37 @@ pub fn load_target_image_with_dims(
     })
 }
 
+pub fn save_preview_rgba_png(
+    path: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create preview dir {}: {e}", parent.display()))?;
+        }
+    }
+
+    let img: RgbaImage = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| "invalid preview RGBA buffer size".to_string())?;
+
+    let tmp_name = format!(
+        "{}.{}.tmp.png",
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("preview"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    img.save_with_format(&tmp_path, image::ImageFormat::Png)
+        .map_err(|e| format!("failed to write preview {}: {e}", tmp_path.display()))?;
+    replace_file_with_retry(&tmp_path, path, 6, 20)
+        .map_err(|e| format!("failed to rename preview {}: {e}", path.display()))
+}
+
+#[allow(dead_code)]
 pub fn save_preview_png(
     path: &Path,
     width: u32,

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -15,9 +16,9 @@ pub struct ShapeRecord {
     pub score: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeometryPayload {
-    pub shapes: Vec<ShapeRecord>,
+#[derive(Serialize)]
+struct GeometryPayloadRef<'a> {
+    shapes: &'a [ShapeRecord],
 }
 
 pub fn load_resume_shapes(path: &Path) -> Result<Vec<ShapeRecord>, String> {
@@ -91,11 +92,7 @@ pub fn save_geometry_atomic(path: &Path, shapes: &[ShapeRecord]) -> Result<(), S
                 .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
         }
     }
-    let payload = GeometryPayload {
-        shapes: shapes.to_vec(),
-    };
-    let serialized = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("failed to serialize geometry JSON: {e}"))?;
+    let payload = GeometryPayloadRef { shapes };
 
     let tmp_name = format!(
         "{}.{}.tmp",
@@ -105,8 +102,16 @@ pub fn save_geometry_atomic(path: &Path, shapes: &[ShapeRecord]) -> Result<(), S
         std::process::id()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, serialized)
-        .map_err(|e| format!("failed to write temp JSON {}: {e}", tmp_path.display()))?;
+    {
+        let file = File::create(&tmp_path)
+            .map_err(|e| format!("failed to create temp JSON {}: {e}", tmp_path.display()))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer(&mut writer, &payload)
+            .map_err(|e| format!("failed to write geometry JSON: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("failed to flush temp JSON {}: {e}", tmp_path.display()))?;
+    }
     replace_file_with_retry(&tmp_path, path, 12, 25)
         .map_err(|e| format!("failed to rename JSON {}: {e}", path.display()))
 }

@@ -17,6 +17,12 @@ impl Default for BatchPolicy {
     }
 }
 
+pub fn adaptive_pad(sh: &GpuShape, max_pad: i32) -> i32 {
+    let bw = (sh.bx1 - sh.bx0 + 1).max(1);
+    let bh = (sh.by1 - sh.by0 + 1).max(1);
+    (bw.max(bh) / 2).clamp(16, max_pad.max(16))
+}
+
 pub fn effective_batch_limit(
     requested_batch_k: usize,
     cur_layer: u32,
@@ -36,8 +42,8 @@ pub fn effective_batch_limit(
     if requested_batch_k == 1 {
         return 1;
     }
-    let target_k = if requested_batch_k == 0 { 8 } else { requested_batch_k };
-    let warmup = (stop_at / 12).clamp(30, 80);
+    let target_k = if requested_batch_k == 0 { 12 } else { requested_batch_k };
+    let warmup = (stop_at / 16).clamp(20, 60);
     if cur_layer < warmup {
         return 1;
     }
@@ -79,7 +85,7 @@ pub fn select_disjoint_batch(
     }
 
     let delta_cutoff = best.delta * policy.rel_delta_threshold;
-    let pad = policy.hill_climb_pad;
+    let max_pad = policy.hill_climb_pad;
     let mut picked: Vec<GpuShape> = Vec::with_capacity(limit_k);
     let mut padded_boxes: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(limit_k);
 
@@ -95,6 +101,7 @@ pub fn select_disjoint_batch(
         if area > policy.max_area_fraction * canvas_area {
             continue;
         }
+        let pad = adaptive_pad(&cand, max_pad);
         let ax0 = cand.bx0 - pad;
         let ay0 = cand.by0 - pad;
         let ax1 = cand.bx1 + pad;
@@ -157,5 +164,15 @@ mod tests {
     fn caps_batch_at_save_at_milestone() {
         assert_eq!(effective_batch_limit(0, 497, 1000, Some(500)), 3);
         assert_eq!(effective_batch_limit(1, 500, 1000, Some(1000)), 1);
+    }
+
+    #[test]
+    fn adaptive_pad_scales_with_shape_span() {
+        let small = mk_shape(10, 10, 20, 20, -10.0);
+        assert_eq!(adaptive_pad(&small, 48), 16);
+        let medium = mk_shape(10, 10, 69, 39, -10.0);
+        assert_eq!(adaptive_pad(&medium, 48), 30);
+        let large = mk_shape(0, 0, 200, 200, -10.0);
+        assert_eq!(adaptive_pad(&large, 48), 48);
     }
 }

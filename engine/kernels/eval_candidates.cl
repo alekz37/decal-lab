@@ -1,13 +1,9 @@
-// GPU-side candidate generation (error-weighted + Sobel edge-aligned),
-// 6-alpha optimal color solver, and hybrid perceptual Oklab DeltaE scoring.
-
-#define EVAL_WG_SIZE 64
+// GPU-side single-pass algebraic candidate evaluation (error-weighted + Sobel edge-aligned),
+// inverse-Oklab optimal color solver, and dynamic chunk reduction.
 
 __kernel void generate_and_eval_candidates(
-    __global const uchar4 *target_rgba,
-    __global const float3 *target_lab,
-    __global const float *canvas_rgb,
-    __global const float3 *canvas_lab,
+    __global const float4 *target_lab,
+    __global const float4 *canvas_lab,
     __global const float *error_cdf,
     __global const float *grad_angle_deg,
     __global const float *grad_mag,
@@ -23,10 +19,8 @@ __kernel void generate_and_eval_candidates(
     uint seed_hi,
     int candidate_offset,
     __global GpuShape *candidates_out,
-    __global const float *trans_dist,
     int shape_mode,
-    float rect_prob,
-    __global const float *pixel_weight
+    float rect_prob
 ) {
     int g = get_group_id(0);
     int lid = get_local_id(0);
@@ -34,11 +28,9 @@ __kernel void generate_and_eval_candidates(
     __local int l_cx, l_cy, l_w, l_h, l_rot, l_shape_type;
     __local int l_bx0, l_by0, l_bx1, l_by1, l_stride, l_nx, l_sample_count;
     __local float l_inv_w2, l_inv_h2, l_sn, l_cs;
-    __local float l_opt_r[6], l_opt_g[6], l_opt_b[6], l_alphas[6];
-    __local float3 l_opaque_lab;
-    __local int l_num_alphas;
+    __local float3 l_ref_lab;
 
-    __local float smem[9][EVAL_WG_SIZE];
+    __local float smem[11][EVAL_WG_SIZE];
 
     if (lid == 0) {
         int cand_id = candidate_offset + g;
@@ -94,7 +86,6 @@ __kernel void generate_and_eval_candidates(
         float gmag = grad_mag[p_idx];
         bool edge_aligned = (gmag > 3.0f && rng_f01(&rng) < 0.50f);
         if (edge_aligned) {
-            // Edge-aligned candidate: stretch w along edge tangent (grad_angle + 90 deg)
             float gang = grad_angle_deg[p_idx];
             float jitter = (rng_f01(&rng) * 2.0f - 1.0f) * 10.0f;
             rot = (((int)round(gang + 90.0f + jitter)) % 360 + 360) % 360;
@@ -161,6 +152,7 @@ __kernel void generate_and_eval_candidates(
         l_stride = stride;
         l_nx = nx;
         l_sample_count = nx * ny;
+        l_ref_lab = target_lab[p_idx].xyz;
         if (stype == 2) {
             l_inv_w2 = (float)ew;
             l_inv_h2 = (float)eh;
@@ -188,50 +180,58 @@ __kernel void generate_and_eval_candidates(
     float inv_h2 = l_inv_h2;
     float sn = l_sn;
     float cs = l_cs;
+    float3 ref_lab = l_ref_lab;
 
-    float s_tr = 0.0f, s_tg = 0.0f, s_tb = 0.0f;
-    float s_cr = 0.0f, s_cg = 0.0f, s_cb = 0.0f;
-    float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f;
+    float s_w = 0.0f;
+    float s_tL = 0.0f, s_tA = 0.0f, s_tB = 0.0f;
+    float s_cL = 0.0f, s_cA = 0.0f, s_cB = 0.0f;
+    float s_tt = 0.0f, s_cc = 0.0f, s_tc = 0.0f;
+    float s_trans = 0.0f;
 
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
         int gy = k / nx;
         int gx = k - gy * nx;
         int px = bx0 + gx * stride;
         int py = by0 + gy * stride;
-        int idx = py * img_w + px;
         if (inside_fh6_shape(stype, px, py, cx, cy, inv_w2, inv_h2, sn, cs)) {
-            uchar4 trgba = target_rgba[idx];
-            if (trgba.w >= 128) {
-                float w = pixel_weight[idx];
-                s_tr += w * (float)trgba.x;
-                s_tg += w * (float)trgba.y;
-                s_tb += w * (float)trgba.z;
-                s_cr += w * canvas_rgb[idx * 3 + 0];
-                s_cg += w * canvas_rgb[idx * 3 + 1];
-                s_cb += w * canvas_rgb[idx * 3 + 2];
-                s_e0 += w * perceptual_energy(canvas_lab[idx], target_lab[idx]);
-                s_cnt += w;
+            int idx = py * img_w + px;
+            float4 tl = target_lab[idx];
+            if (tl.w > 0.0f) {
+                float w = tl.w;
+                float3 t = tl.xyz - ref_lab;
+                float3 c = canvas_lab[idx].xyz - ref_lab;
+                s_w += w;
+                s_tL += w * t.x;
+                s_tA += w * t.y;
+                s_tB += w * t.z;
+                s_cL += w * c.x;
+                s_cA += w * c.y;
+                s_cB += w * c.z;
+                s_tt += w * dot(t, t);
+                s_cc += w * dot(c, c);
+                s_tc += w * dot(t, c);
             } else {
-                float td = trans_dist[idx];
-                s_trans_cnt += (1.0f + 0.65f * td * td);
+                s_trans += -tl.w;
             }
         }
     }
 
-    smem[0][lid] = s_tr;
-    smem[1][lid] = s_tg;
-    smem[2][lid] = s_tb;
-    smem[3][lid] = s_cr;
-    smem[4][lid] = s_cg;
-    smem[5][lid] = s_cb;
-    smem[6][lid] = s_e0;
-    smem[7][lid] = s_cnt;
-    smem[8][lid] = s_trans_cnt;
+    smem[0][lid] = s_w;
+    smem[1][lid] = s_tL;
+    smem[2][lid] = s_tA;
+    smem[3][lid] = s_tB;
+    smem[4][lid] = s_cL;
+    smem[5][lid] = s_cA;
+    smem[6][lid] = s_cB;
+    smem[7][lid] = s_tt;
+    smem[8][lid] = s_cc;
+    smem[9][lid] = s_tc;
+    smem[10][lid] = s_trans;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
-            for (int c = 0; c < 9; ++c) {
+            for (int c = 0; c < 11; ++c) {
                 smem[c][lid] += smem[c][lid + off];
             }
         }
@@ -239,40 +239,8 @@ __kernel void generate_and_eval_candidates(
     }
 
     if (lid == 0) {
-        float cnt = smem[7][0];
-        if (cnt < 1e-3f) {
-            l_num_alphas = 0;
-        } else {
-            float tr = smem[0][0], tg = smem[1][0], tb = smem[2][0];
-            float cr = smem[3][0], cg = smem[4][0], cb = smem[5][0];
-            if (force_opaque) {
-                l_num_alphas = 1;
-                l_alphas[0] = 255.0f;
-                l_opt_r[0] = quantize_channel(tr / cnt, posterize_levels);
-                l_opt_g[0] = quantize_channel(tg / cnt, posterize_levels);
-                l_opt_b[0] = quantize_channel(tb / cnt, posterize_levels);
-            } else {
-                const float cand_a[4] = {64.0f, 128.0f, 192.0f, 255.0f};
-                l_num_alphas = 4;
-                for (int m = 0; m < 4; ++m) {
-                    float a_u8 = cand_a[m];
-                    float af = a_u8 * (1.0f / 255.0f);
-                    float inv_a = 1.0f - af;
-                    l_alphas[m] = a_u8;
-                    l_opt_r[m] = quantize_channel((tr - inv_a * cr) / (af * cnt), posterize_levels);
-                    l_opt_g[m] = quantize_channel((tg - inv_a * cg) / (af * cnt), posterize_levels);
-                    l_opt_b[m] = quantize_channel((tb - inv_a * cb) / (af * cnt), posterize_levels);
-                }
-            }
-            int om = l_num_alphas - 1;
-            l_opaque_lab = rgb255_to_oklab(l_opt_r[om], l_opt_g[om], l_opt_b[om]);
-        }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    int num_alphas = l_num_alphas;
-    if (num_alphas == 0) {
-        if (lid == 0) {
+        float tot_w = smem[0][0];
+        if (tot_w < 1e-3f) {
             GpuShape empty_sh;
             empty_sh.x = cx;
             empty_sh.y = cy;
@@ -290,80 +258,59 @@ __kernel void generate_and_eval_candidates(
             empty_sh.bx1 = l_bx1;
             empty_sh.by1 = l_by1;
             candidates_out[candidate_offset + g] = empty_sh;
+            return;
         }
-        return;
-    }
 
-    float e0_saved = smem[6][0];
-    float trans_cnt_saved = smem[8][0];
-    float err_m[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    float3 olab = l_opaque_lab;
-    float r_af[4], r_inva[4], r_or[4], r_og[4], r_ob[4];
-    for (int m = 0; m < num_alphas - 1 && m < 4; ++m) {
-        float af_v = l_alphas[m] * (1.0f / 255.0f);
-        r_af[m] = af_v;
-        r_inva[m] = 1.0f - af_v;
-        r_or[m] = l_opt_r[m];
-        r_og[m] = l_opt_g[m];
-        r_ob[m] = l_opt_b[m];
-    }
-    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-        int gy = k / nx;
-        int gx = k - gy * nx;
-        int px = bx0 + gx * stride;
-        int py = by0 + gy * stride;
-        int idx = py * img_w + px;
-        if (inside_fh6_shape(stype, px, py, cx, cy, inv_w2, inv_h2, sn, cs) && target_rgba[idx].w >= 128) {
-            float w = pixel_weight[idx];
-            float3 tlab = target_lab[idx];
-            if (num_alphas > 1) {
-                float cr = canvas_rgb[idx * 3 + 0];
-                float cg = canvas_rgb[idx * 3 + 1];
-                float cb = canvas_rgb[idx * 3 + 2];
-                for (int m = 0; m < num_alphas - 1; ++m) {
-                    float af = r_af[m];
-                    float inv_a = r_inva[m];
-                    float nr = inv_a * cr + af * r_or[m];
-                    float ng = inv_a * cg + af * r_og[m];
-                    float nb = inv_a * cb + af * r_ob[m];
-                    err_m[m] += w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tlab);
-                }
-            }
-            err_m[num_alphas - 1] += w * perceptual_energy(olab, tlab);
-        }
-    }
+        float3 S_t = (float3)(smem[1][0], smem[2][0], smem[3][0]);
+        float3 S_c = (float3)(smem[4][0], smem[5][0], smem[6][0]);
+        float S_tt = smem[7][0];
+        float S_cc = smem[8][0];
+        float S_tc = smem[9][0];
+        float trans_cnt = smem[10][0];
 
-    for (int m = 0; m < num_alphas; ++m) {
-        smem[m][lid] = err_m[m];
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
+        float e0_sq = max(0.0f, S_tt - 2.0f * S_tc + S_cc);
+        float e0_equiv = native_sqrt(tot_w * e0_sq) + 0.025f * e0_sq;
 
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
-        if (lid < off) {
-            for (int m = 0; m < num_alphas; ++m) {
-                smem[m][lid] += smem[m][lid + off];
-            }
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
+        const float cand_a[4] = {64.0f, 128.0f, 192.0f, 255.0f};
+        int start_m = (force_opaque != 0) ? 3 : 0;
 
-    if (lid == 0) {
+        float best_delta = 1e30f;
+        uchar best_r = 0, best_g = 0, best_b = 0, best_a = 0;
         float area_scale = (float)(stride * stride);
-        int best_m = 0;
-        float af_0 = l_alphas[0] * (1.0f / 255.0f);
-        float spill_alpha_0 = 0.40f + 0.60f * af_0;
-        float spill_0 = trans_cnt_saved * spill_alpha_0 * 420.0f;
-        float best_delta = (smem[0][0] + spill_0 - e0_saved) * area_scale;
-        for (int m = 1; m < num_alphas; ++m) {
-            float af_m = l_alphas[m] * (1.0f / 255.0f);
-            float spill_alpha_m = 0.40f + 0.60f * af_m;
-            float spill_m = trans_cnt_saved * spill_alpha_m * 420.0f;
-            float d = (smem[m][0] + spill_m - e0_saved) * area_scale;
+
+        for (int m = start_m; m < 4; ++m) {
+            float a_u8 = cand_a[m];
+            float af = a_u8 * (1.0f / 255.0f);
+            float inv_a = 1.0f - af;
+
+            float3 u = S_t - inv_a * S_c;
+            float3 s_lab = ref_lab + u / (af * tot_w);
+            float3 rgb = round(oklab_to_rgb255(s_lab));
+            rgb.x = quantize_channel(rgb.x, posterize_levels);
+            rgb.y = quantize_channel(rgb.y, posterize_levels);
+            rgb.z = quantize_channel(rgb.z, posterize_levels);
+
+            float3 s_hat = rgb255_to_oklab(rgb.x, rgb.y, rgb.z) - ref_lab;
+            float e1_sq = max(
+                0.0f,
+                S_tt
+                - 2.0f * inv_a * S_tc
+                + (inv_a * inv_a) * S_cc
+                - 2.0f * af * dot(s_hat, u)
+                + (af * af) * tot_w * dot(s_hat, s_hat)
+            );
+            float e1_equiv = native_sqrt(tot_w * e1_sq) + 0.025f * e1_sq;
+            float spill = trans_cnt * (0.40f + 0.60f * af) * 420.0f;
+            float d = (e1_equiv + spill - e0_equiv) * area_scale;
             if (d < best_delta) {
                 best_delta = d;
-                best_m = m;
+                best_r = (uchar)clamp(rgb.x, 0.0f, 255.0f);
+                best_g = (uchar)clamp(rgb.y, 0.0f, 255.0f);
+                best_b = (uchar)clamp(rgb.z, 0.0f, 255.0f);
+                best_a = (uchar)a_u8;
             }
         }
+
         GpuShape out_sh;
         out_sh.x = cx;
         out_sh.y = cy;
@@ -371,10 +318,10 @@ __kernel void generate_and_eval_candidates(
         out_sh.h = l_h;
         out_sh.rot_deg = l_rot;
         out_sh.shape_type = stype;
-        out_sh.r = (uchar)clamp(l_opt_r[best_m], 0.0f, 255.0f);
-        out_sh.g = (uchar)clamp(l_opt_g[best_m], 0.0f, 255.0f);
-        out_sh.b = (uchar)clamp(l_opt_b[best_m], 0.0f, 255.0f);
-        out_sh.a = (uchar)clamp(l_alphas[best_m], 0.0f, 255.0f);
+        out_sh.r = best_r;
+        out_sh.g = best_g;
+        out_sh.b = best_b;
+        out_sh.a = best_a;
         out_sh.delta = best_delta;
         out_sh.bx0 = l_bx0;
         out_sh.by0 = l_by0;
@@ -384,16 +331,17 @@ __kernel void generate_and_eval_candidates(
     }
 }
 
-// Reduce N candidates to Top-M best per chunk (1 work-group per chunk of 64 candidates)
+// Reduce N candidates to Top-M best per chunk (1 work-group per chunk of `chunk_size` candidates)
 __kernel void reduce_best_per_chunk(
     __global const GpuShape *candidates,
     int total_candidates,
+    int chunk_size,
     __global GpuShape *reduced_out
 ) {
     int g = get_group_id(0);
     int lid = get_local_id(0);
-    int start = g * 64;
-    int end = min(total_candidates, start + 64);
+    int start = g * chunk_size;
+    int end = min(total_candidates, start + chunk_size);
 
     __local float l_delta[EVAL_WG_SIZE];
     __local int l_idx[EVAL_WG_SIZE];

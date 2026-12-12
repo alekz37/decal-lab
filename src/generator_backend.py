@@ -45,7 +45,7 @@ CUSTOM_SETTINGS_DIR = ROOT / "runtime" / "custom-settings"
 
 GENERATOR_PREVIEW_SCAN_SECONDS = 0.5
 GENERATOR_JSON_SCAN_SECONDS = 2.0
-GENERATOR_POLL_SLEEP_SECONDS = 0.2
+GENERATOR_POLL_SLEEP_SECONDS = 0.05
 
 
 # ---------------------------------------------------------------------------

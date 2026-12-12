@@ -3,17 +3,14 @@
 #define CDF_WG_SIZE 256
 
 __kernel void compute_error_grid_cells(
-    __global const float3 *target_lab,
-    __global const uchar *target_alpha,
-    __global const float3 *canvas_lab,
+    __global const float4 *canvas_lab,
     __global float *error_grid,
     int grid_size,
     int img_w,
     int img_h,
     int dirty_only,
     __global const int *dirty_boxes,
-    int num_dirty,
-    __global const float *pixel_weight
+    int num_dirty
 ) {
     int cell_id = get_group_id(0);
     int total_cells = grid_size * grid_size;
@@ -53,10 +50,7 @@ __kernel void compute_error_grid_cells(
         int dx = k - dy * cw;
         int px = x0 + dx;
         int py = y0 + dy;
-        int idx = py * img_w + px;
-        if (target_alpha[idx] >= 128) {
-            acc += perceptual_energy(canvas_lab[idx], target_lab[idx]) * pixel_weight[idx];
-        }
+        acc += canvas_lab[py * img_w + px].w;
     }
     l_sum[lid] = acc;
     barrier(CLK_LOCAL_MEM_FENCE);

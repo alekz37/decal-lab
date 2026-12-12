@@ -1079,7 +1079,12 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         progress = re.match(r"\[(\d+)/(\d+)\]\s+(.*)", text)
         if progress:
             current, total, detail = progress.groups()
-            if "Added rotated ellipse" in detail or "Added rotated rectangle" in detail:
+            if (
+                "Added rotated ellipse" in detail
+                or "Added rotated rectangle" in detail
+                or "Added rotated triangle" in detail
+                or "Added half circle" in detail
+            ):
                 return f"Generated layer {current}/{total}"
             if "Saved geometry checkpoint" in detail:
                 return f"Saved JSON checkpoint {current}/{total}"
@@ -1340,6 +1345,8 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
 
         last_preview_mtime = None
         last_generator_message = None
+        last_progress_emit = 0.0
+        pending_layer_friendly: str | None = None
         output_queue: queue.Queue[str | None] = queue.Queue()
 
         def _reader():
@@ -1354,8 +1361,8 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         reader = threading.Thread(target=_reader, daemon=True)
         reader.start()
 
-        def _drain():
-            nonlocal last_generator_message
+        def _drain(force: bool = False):
+            nonlocal last_generator_message, last_progress_emit, pending_layer_friendly
             while True:
                 try:
                     raw_line = output_queue.get_nowait()
@@ -1364,9 +1371,31 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
                 if raw_line is None:
                     continue
                 friendly = self._friendly_generator_line(raw_line)
+                if friendly and friendly.startswith("Generated layer ") and track_eta:
+                    pending_layer_friendly = friendly
+                    now_m = time.monotonic()
+                    if now_m - last_progress_emit >= 0.10:
+                        last_generator_message = self._emit_generator_message(
+                            pending_layer_friendly, last_generator_message, prefix=prefix, track_eta=track_eta
+                        )
+                        last_progress_emit = now_m
+                        pending_layer_friendly = None
+                else:
+                    if pending_layer_friendly is not None and friendly:
+                        last_generator_message = self._emit_generator_message(
+                            pending_layer_friendly, last_generator_message, prefix=prefix, track_eta=track_eta
+                        )
+                        last_progress_emit = time.monotonic()
+                        pending_layer_friendly = None
+                    last_generator_message = self._emit_generator_message(
+                        friendly, last_generator_message, prefix=prefix, track_eta=track_eta
+                    )
+            if force and pending_layer_friendly is not None:
                 last_generator_message = self._emit_generator_message(
-                    friendly, last_generator_message, prefix=prefix, track_eta=track_eta
+                    pending_layer_friendly, last_generator_message, prefix=prefix, track_eta=track_eta
                 )
+                last_progress_emit = time.monotonic()
+                pending_layer_friendly = None
 
         next_preview_scan = 0.0
         try:
@@ -1375,7 +1404,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
                     self._terminate_process(proc)
                     self._log_line(tr(self.lang, "checkpoint_manual_hint"))
                     return "stopped"
-                _drain()
+                _drain(force=False)
                 now = time.monotonic()
                 if now >= next_preview_scan:
                     next_preview_scan = now + GENERATOR_PREVIEW_SCAN_SECONDS
@@ -1390,7 +1419,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
             if _is_generation_stopped(self):
                 return "stopped"
             reader.join(timeout=1)
-            _drain()
+            _drain(force=True)
         finally:
             self._unregister_process(proc)
             self._unregister_generator_proc(proc)
