@@ -377,8 +377,28 @@ class TestLiquidGlassController:
             "text_layer_estimate_idle",
         )
         for locale in LANGUAGES.values():
+            missing_direct = sorted(k for k in keys if k not in i18n.TEXT[locale])
+            assert missing_direct == [], f"Locale {locale} missing direct i18n keys: {missing_direct}"
             merged = controller_mod._merged_translations(locale)
             missing_merged = sorted(k for k in keys if k not in merged)
             assert missing_merged == [], f"Locale {locale} missing merged i18n keys: {missing_merged}"
             missing_new = sorted(k for k in new_keys if k not in i18n.TEXT[locale])
             assert missing_new == [], f"Locale {locale} missing new i18n keys: {missing_new}"
+
+    def test_region_pass_worker_clears_running_before_emitting_region_done(self, isolated_prefs, monkeypatch, tmp_path):
+        from PIL import Image
+        import ui_bridge.region_mixin as region_mixin_mod
+
+        ctrl = LiquidGlassController()
+        ctrl.region_running = True
+        observed_states = []
+        ctrl._emit = lambda ev, data: observed_states.append((ev, dict(data), ctrl.region_running))
+        monkeypatch.setattr(region_mixin_mod, "prepare_region_pass", lambda **kw: {"error": "boom"})
+
+        ctrl._region_pass_worker(tmp_path, 50, Image.new("L", (16, 16), 255))
+        done_events = [(d, run_flag) for ev, d, run_flag in observed_states if ev == "region_done"]
+        assert len(done_events) == 1
+        payload, running_when_emitted = done_events[0]
+        assert running_when_emitted is False
+        assert payload["state"]["running"] is False
+        assert payload["ok"] is False

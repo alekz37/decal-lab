@@ -246,12 +246,17 @@ class RegionPaintMixin:
         return {"ok": True}
 
     def region_stop(self) -> dict[str, Any]:
+        with self._region_lock:
+            was_running = bool(self.region_running)
         self.region_stop_event.set()
         proc = self.region_proc
         if proc is not None:
             self._terminate_process(proc)
         self._log_line("Region Paint: stop requested.")
-        self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped")})
+        if was_running:
+            self._emit("status", {"state": "stopping", "label": tr(self.lang, "stopping_generation")})
+        else:
+            self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped")})
         return {"ok": True}
 
     def _run_region_generator(self, cmd: list[Any], output_dir: Path) -> tuple[bool, str]:
@@ -388,6 +393,11 @@ class RegionPaintMixin:
         total_budget: int,
         output_dir: Path,
     ) -> None:
+        completion: dict[str, Any] = {
+            "ok": False,
+            "error": "Region Paint first pass failed",
+            "is_first_pass": True,
+        }
         try:
             prep = prepare_first_pass(
                 image_path=str(image_path),
@@ -400,19 +410,19 @@ class RegionPaintMixin:
             )
             if "error" in prep:
                 self._log_line(prep["error"])
-                self._emit_region_completion(False, error=prep["error"], is_first_pass=True)
+                completion = {"ok": False, "error": prep["error"], "is_first_pass": True}
                 return
 
             ok, err = self._run_region_generator(prep["cmd"], output_dir)
             if not ok:
                 self._log_line(f"Region Paint first pass: {err}")
-                self._emit_region_completion(False, error=err, is_first_pass=True)
+                completion = {"ok": False, "error": err, "is_first_pass": True}
                 return
 
             result = finalize_first_pass(prep)
             if not result.get("ok"):
                 err = str(result.get("error") or "Finalization failed")
-                self._emit_region_completion(False, error=err, is_first_pass=True)
+                completion = {"ok": False, "error": err, "is_first_pass": True}
                 return
 
             preview_path = Path(prep.get("preview_png") or "")
@@ -431,21 +441,28 @@ class RegionPaintMixin:
             self.region_last_heatmap = heatmap_path if heatmap_path.is_file() else None
             if base_json.is_file() and base_json not in self.outputs:
                 self.outputs.append(base_json)
-            self._emit_region_completion(
-                True,
-                preview_path=self.region_last_preview,
-                heatmap_path=self.region_last_heatmap,
-                is_first_pass=True,
-                added_layers=int(result.get("layers") or 0),
-            )
+            completion = {
+                "ok": True,
+                "preview_path": self.region_last_preview,
+                "heatmap_path": self.region_last_heatmap,
+                "is_first_pass": True,
+                "added_layers": int(result.get("layers") or 0),
+            }
         except Exception as exc:
             self._log_line(f"Region Paint first pass error: {exc}")
-            self._emit_region_completion(False, error=str(exc), is_first_pass=True)
+            completion = {"ok": False, "error": str(exc), "is_first_pass": True}
         finally:
             with self._region_lock:
                 self.region_running = False
+            ok_flag = bool(completion.pop("ok", False))
+            self._emit_region_completion(ok_flag, **completion)
 
     def _region_pass_worker(self, output_dir: Path, region_layers: int, mask: Image.Image) -> None:
+        completion: dict[str, Any] = {
+            "ok": False,
+            "error": "Region Paint pass failed",
+            "is_first_pass": False,
+        }
         try:
             prep = prepare_region_pass(
                 output_dir=str(output_dir),
@@ -456,38 +473,40 @@ class RegionPaintMixin:
             )
             if "error" in prep:
                 self._log_line(prep["error"])
-                self._emit_region_completion(False, error=prep["error"])
+                completion = {"ok": False, "error": prep["error"], "is_first_pass": False}
                 return
 
             ok, err = self._run_region_generator(prep["cmd"], output_dir)
             if not ok:
                 self._log_line(f"Region Paint pass: {err}")
-                self._emit_region_completion(False, error=err)
+                completion = {"ok": False, "error": err, "is_first_pass": False}
                 return
 
             result = finalize_region_pass(prep)
             if not result.get("ok"):
                 err = str(result.get("error") or "Finalization failed")
-                self._emit_region_completion(False, error=err)
+                completion = {"ok": False, "error": err, "is_first_pass": False}
                 return
 
             preview_path = Path(result.get("preview_png") or "")
             heatmap_path = Path(result.get("checkpoint_heatmap") or "")
             self.region_last_preview = preview_path if preview_path.is_file() else None
             self.region_last_heatmap = heatmap_path if heatmap_path.is_file() else None
-            self._emit_region_completion(
-                True,
-                preview_path=self.region_last_preview,
-                heatmap_path=self.region_last_heatmap,
-                is_first_pass=False,
-                added_layers=region_layers,
-            )
+            completion = {
+                "ok": True,
+                "preview_path": self.region_last_preview,
+                "heatmap_path": self.region_last_heatmap,
+                "is_first_pass": False,
+                "added_layers": region_layers,
+            }
         except Exception as exc:
             self._log_line(f"Region Paint pass error: {exc}")
-            self._emit_region_completion(False, error=str(exc))
+            completion = {"ok": False, "error": str(exc), "is_first_pass": False}
         finally:
             with self._region_lock:
                 self.region_running = False
+            ok_flag = bool(completion.pop("ok", False))
+            self._emit_region_completion(ok_flag, **completion)
 
     def region_restore_checkpoint(self, index: int) -> dict[str, Any]:
         if not self.region_output_dir or not self.region_output_dir.exists():

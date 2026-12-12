@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "src/i18n.py": {
-    "mtime": 1797088976.4162796,
-    "seen": 1797089370.030635,
-    "ast_hash": "bdf8d7eaadfdd4936f58e50a7638c42f",
+    "mtime": 1797089522.8254871,
+    "seen": 1797089557.881455,
+    "ast_hash": "5685d6490e46bbc98323e249946834fc",
     "semantic_hash": ""
   },
   "src/internal_classes.py": {
@@ -180,9 +180,9 @@
     "semantic_hash": ""
   },
   "src/region_painter/preview_renderer.py": {
-    "mtime": 1797089065.9469686,
-    "seen": 1797089370.0329099,
-    "ast_hash": "e362f6b46efc0c99e0b5c1b22432bce9",
+    "mtime": 1797089522.8244827,
+    "seen": 1797089557.8839598,
+    "ast_hash": "2d9bb101459e5748602d7d800ad1e594",
     "semantic_hash": ""
   },
   "src/region_painter/state_manager.py": {
@@ -9246,9 +9246,9 @@
     "semantic_hash": ""
   },
   "tests/test_ui_bridge.py": {
-    "mtime": 1797089315.434004,
-    "seen": 1797089370.0501766,
-    "ast_hash": "ed52f8d0478faa6638f40dbc8911956a",
+    "mtime": 1797089534.7350483,
+    "seen": 1797089557.9028063,
+    "ast_hash": "05a969903241736af03b182f1db9f356",
     "semantic_hash": ""
   },
   "specs/003-liquid-glass-ui/plan.md": {
@@ -9294,9 +9294,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/region_mixin.py": {
-    "mtime": 1797087803.15482,
-    "seen": 1797087864.6268456,
-    "ast_hash": "852c06a27653b7da71ec08973c172c26",
+    "mtime": 1797089522.8230608,
+    "seen": 1797089557.891093,
+    "ast_hash": "2496b17a360b21d68a7d3397521b05b9",
     "semantic_hash": ""
   },
   "src/ui_bridge/text_mixin.py": {
@@ -9366,9 +9366,9 @@
     "semantic_hash": ""
   },
   "tests/test_region_painter_fixes.py": {
-    "mtime": 1797089254.1852026,
-    "seen": 1797089370.046523,
-    "ast_hash": "a0613973ab0539ec2db58e86491197e5",
+    "mtime": 1797089534.7340426,
+    "seen": 1797089557.8988042,
+    "ast_hash": "18de5f1998563dbf62be800698afcfd9",
     "semantic_hash": ""
   },
   "tests/test_new_primitives.py": {

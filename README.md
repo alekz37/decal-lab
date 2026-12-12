@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <code>v2.0.1</code> · <code>Windows</code> · <code>Forza Horizon 6</code> · <code>Rust + OpenCL Turbo GPU</code> · <code>Liquid Glass UI</code> · <code>One-file EXE</code>
+  <code>v2.0.2</code> · <code>Windows</code> · <code>Forza Horizon 6</code> · <code>Rust + OpenCL Turbo GPU</code> · <code>Liquid Glass UI</code> · <code>One-file EXE</code>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 **forza-painter FH6 Enhanced** converts PNG, JPG, and BMP images—as well as Unicode text and pixel art—into Forza Horizon 6 Vinyl Group layers and imports them directly into the active FH6 Vinyl Group Editor. Normal users only need the standalone Windows `.exe`—no Python installation, `.venv`, GPU SDK, or manual memory addresses required.
 
-> **Download the EXE:** grab `forza-painter-fh6-enhanced-v2.0.1.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases) and run it from a normal writable folder.
+> **Download the EXE:** grab `forza-painter-fh6-enhanced-v2.0.2.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases) and run it from a normal writable folder.
 > **Upstream & Fork Comparison:** this repository is an enhanced fork of [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6), introducing the native `forza-painter-turbo.exe` OpenCL engine, dynamic multi-shape primitives, and the Liquid Glass UI while preserving 100% compatibility with FH6 workflows and keeping the legacy `forza-painter-geometrize-go.exe` engine as an automatic fallback. See [docs/TURBO_FORK_COMPARISON.md](docs/TURBO_FORK_COMPARISON.md) for the full technical comparison.
 
 ---
@@ -54,7 +54,7 @@ Measured with [`tests/benchmarks/bench_generators.py`](tests/benchmarks/bench_ge
 
 ## Quick Start
 
-1. Download `forza-painter-fh6-enhanced-v2.0.1.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases). *(Normal users do not need GitHub's `Source code` ZIP.)*
+1. Download `forza-painter-fh6-enhanced-v2.0.2.exe` from [Releases](https://github.com/alekz37/forza-painter-fh6-enhanced/releases). *(Normal users do not need GitHub's `Source code` ZIP.)*
 2. Place the `.exe` in a normal writable folder (for example `Desktop\forza-painter-fh6`).
 3. Double-click the `.exe` (run as **Administrator** if Windows blocks process memory access during FH6 import).
 4. In Forza Horizon 6, open `Create Vinyl Group` / `Vinyl Group Editor`, load a plain white circle/sphere template, and **Ungroup** it. Note the exact layer count shown in-game.
@@ -187,7 +187,7 @@ Copy-Item engine\target\release\forza-painter-turbo.exe bin\forza-painter-turbo.
 ```powershell
 .\scripts\make_exe_release.ps1
 ```
-Outputs `forza-painter-fh6-enhanced-v2.0.1.exe` and the release ZIP under `dist/`.
+Outputs `forza-painter-fh6-enhanced-v2.0.2.exe` and the release ZIP under `dist/`.
 
 ---
 

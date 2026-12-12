@@ -150,3 +150,19 @@ def test_heatmap_supports_v4_shapes_and_skew():
     assert preview.shape == (200, 200, 3)
     # Center of semi-transparent radial gradient should blend toward (250, 50, 50) RGB == (50, 50, 250) BGR
     assert preview[140, 100, 0] > 100 and preview[140, 100, 0] < 200
+
+
+def test_render_shapes_to_array_resizes_mismatched_target(tmp_path):
+    from region_painter.preview_renderer import render_shapes_to_array
+
+    target_png = tmp_path / "target_200.png"
+    Image.new("RGB", (200, 200), (10, 20, 30)).save(target_png)
+    shapes = [
+        {"type": 1, "data": [0, 0, 100, 100], "color": [10, 20, 30, 255]},
+        {"type": 1, "data": [50, 50, 40, 40], "color": [220, 40, 10, 255]},
+    ]
+    out = render_shapes_to_array(shapes, target_png)
+    assert out is not None
+    assert out.shape == (100, 100, 3)
+    # BGR pixel at center should reflect overlaid red shape (220, 40, 10 RGB -> 10, 40, 220 BGR)
+    assert int(out[50, 50, 2]) > 200

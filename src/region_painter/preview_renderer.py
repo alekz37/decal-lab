@@ -110,6 +110,8 @@ def render_shapes_to_array(shapes: list[dict], target_path: str | Path) -> "np.n
     canvas = cv2.imread(str(target_path), cv2.IMREAD_COLOR)
     if canvas is None:
         return None
+    if canvas.shape[1] != image_w or canvas.shape[0] != image_h:
+        canvas = cv2.resize(canvas, (image_w, image_h), interpolation=cv2.INTER_AREA)
     # Draw shapes on top (skip shapes[0] — target is the background).
     yy, xx = np.mgrid[0:image_h, 0:image_w].astype(np.float32)
     for shape in shapes[1:]:
