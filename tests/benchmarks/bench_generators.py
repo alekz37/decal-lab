@@ -289,6 +289,24 @@ def compute_quality_metrics(target_bgra: np.ndarray, rendered_bgr: np.ndarray) -
     }
 
 
+def _parse_prefixed_json(stdout: str, prefix: str):
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(prefix):
+            return json.loads(line[len(prefix):])
+    return None
+
+
+def _build_bench_ini(
+    settings_path: Path,
+    ini_path: Path,
+    layers: int | None,
+) -> None:
+    if layers is not None:
+        modify_ini(settings_path, ini_path, stop_at=layers, save_at=[layers])
+    else:
+        ini_path.write_text(settings_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def run_benchmark(
     exe_path: Path,
     image_path: Path,
@@ -298,14 +316,12 @@ def run_benchmark(
     layers: int | None = None,
     extra_args: list[str] | None = None,
     seed: int = 12345,
+    use_native_metrics: bool = True,
 ) -> dict:
     run_dir = work_dir / f"run_{exe_path.stem}_{image_path.stem}"
     run_dir.mkdir(parents=True, exist_ok=True)
     ini_path = run_dir / "bench.ini"
-    if layers is not None:
-        modify_ini(settings_path, ini_path, stop_at=layers, save_at=[layers])
-    else:
-        ini_path.write_text(settings_path.read_text(encoding="utf-8"), encoding="utf-8")
+    _build_bench_ini(settings_path, ini_path, layers)
 
     out_prefix = run_dir / "output"
     json_path = out_prefix.with_suffix(".json")
@@ -323,14 +339,39 @@ def run_benchmark(
     ]
     if extra_args:
         cmd.extend(extra_args)
+    added_metrics_flag = False
+    if use_native_metrics and "-metrics" not in cmd and "--metrics" not in cmd:
+        cmd.append("-metrics")
+        added_metrics_flag = True
 
     t0 = time.perf_counter()
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     elapsed = time.perf_counter() - t0
+    if proc.returncode != 0 and added_metrics_flag and "unknown flag: -metrics" in (proc.stdout + proc.stderr):
+        cmd.remove("-metrics")
+        t0 = time.perf_counter()
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        elapsed = time.perf_counter() - t0
     if proc.returncode != 0 or not json_path.is_file():
         raise RuntimeError(
             f"Generator failed ({proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
+
+    native_metrics = _parse_prefixed_json(proc.stdout, "METRICS_JSON:")
+    if native_metrics is not None:
+        raw_payload = json.loads(json_path.read_text(encoding="utf-8"))
+        shapes_list = raw_payload["shapes"] if isinstance(raw_payload, dict) else raw_payload
+        bg_w, bg_h = [int(v) for v in shapes_list[0]["data"][2:4]]
+        drawable = max(0, len(shapes_list) - 1)
+        return {
+            "exe": exe_path.name,
+            "image": image_path.stem,
+            "resolution": f"{bg_w}x{bg_h}",
+            "layers": drawable,
+            "elapsed_s": elapsed,
+            "ms_per_layer": (elapsed * 1000.0) / max(1, drawable),
+            **native_metrics,
+        }
 
     target_bgra = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
     if target_bgra.shape[2] == 3:
@@ -357,6 +398,77 @@ def run_benchmark(
     }
 
 
+def run_benchmark_batch(
+    exe_path: Path,
+    images: dict[str, Path],
+    image_names: list[str],
+    settings_path: Path,
+    work_dir: Path,
+    *,
+    layers: int | None = None,
+    extra_args: list[str] | None = None,
+    seed: int = 12345,
+) -> list[dict]:
+    jobs = []
+    for name in image_names:
+        image_path = images[name]
+        run_dir = work_dir / f"run_{exe_path.stem}_{image_path.stem}"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        ini_path = run_dir / "bench.ini"
+        _build_bench_ini(settings_path, ini_path, layers)
+        out_prefix = run_dir / "output"
+        json_path = out_prefix.with_suffix(".json")
+        if json_path.exists():
+            json_path.unlink()
+        jobs.append({
+            "id": name,
+            "image": str(image_path),
+            "settings": str(ini_path),
+            "output": str(out_prefix),
+            "seed": seed,
+            "metrics": True,
+        })
+
+    manifest_path = work_dir / f"batch_manifest_{exe_path.stem}.json"
+    manifest_path.write_text(json.dumps({"jobs": jobs}, indent=2), encoding="utf-8")
+
+    cmd = [
+        str(exe_path),
+        "-batch-manifest", str(manifest_path),
+        "-metrics",
+    ]
+    if extra_args:
+        cmd.extend(extra_args)
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Batch generator failed ({proc.returncode}): {' '.join(cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+    batch_results = _parse_prefixed_json(proc.stdout, "BATCH_RESULTS_JSON:")
+    if batch_results is None:
+        raise RuntimeError(
+            f"Missing BATCH_RESULTS_JSON in stdout:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+    rows = []
+    for item in batch_results:
+        metrics = item["metrics"] or {}
+        layers_done = int(item["layers"])
+        elapsed_s = float(item["elapsed_s"])
+        rows.append({
+            "exe": exe_path.name,
+            "image": item.get("id") or Path(item["image"]).stem,
+            "resolution": f"{item['width']}x{item['height']}",
+            "layers": layers_done,
+            "elapsed_s": elapsed_s,
+            "ms_per_layer": (elapsed_s * 1000.0) / max(1, layers_done),
+            **metrics,
+        })
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description="Benchmark Forza Painter generators.")
     parser.add_argument("--exe", action="append", required=True, help="Generator executable path(s)")
@@ -365,6 +477,8 @@ def main():
     parser.add_argument("--images", nargs="*", default=["logo", "scene", "sprite"], choices=["logo", "scene", "sprite"])
     parser.add_argument("--work-dir", default=None)
     parser.add_argument("--extra", default="", help="Extra CLI args string passed to generator")
+    parser.add_argument("--batch", action="store_true", help="Run all images in one OpenCL batch-manifest invocation")
+    parser.add_argument("--no-native-metrics", action="store_true", help="Force legacy Python CPU metrics")
     args = parser.parse_args()
 
     extra_args = args.extra.split() if args.extra else []
@@ -381,22 +495,42 @@ def main():
         rows = []
         for exe in args.exe:
             exe_path = Path(exe)
-            for name in args.images:
-                res = run_benchmark(
+            if args.batch:
+                batch_rows = run_benchmark_batch(
                     exe_path,
-                    images[name],
+                    images,
+                    args.images,
                     settings_path,
                     work_dir,
                     layers=args.layers,
                     extra_args=extra_args,
                 )
-                rows.append(res)
-                print(
-                    f"{res['exe']} | {res['image']} ({res['resolution']}) | "
-                    f"{res['layers']} layers | {res['elapsed_s']:.2f}s ({res['ms_per_layer']:.2f} ms/layer) | "
-                    f"PSNR={res['psnr']:.2f} dB | EdgePSNR={res['edge_psnr']:.2f} dB | RMSE={res['rmse']:.2f} | DeltaE={res['delta_e']:.2f}",
-                    flush=True,
-                )
+                for res in batch_rows:
+                    rows.append(res)
+                    print(
+                        f"{res['exe']} | {res['image']} ({res['resolution']}) | "
+                        f"{res['layers']} layers | {res['elapsed_s']:.2f}s ({res['ms_per_layer']:.2f} ms/layer) | "
+                        f"PSNR={res['psnr']:.2f} dB | EdgePSNR={res['edge_psnr']:.2f} dB | RMSE={res['rmse']:.2f} | DeltaE={res['delta_e']:.2f}",
+                        flush=True,
+                    )
+            else:
+                for name in args.images:
+                    res = run_benchmark(
+                        exe_path,
+                        images[name],
+                        settings_path,
+                        work_dir,
+                        layers=args.layers,
+                        extra_args=extra_args,
+                        use_native_metrics=not args.no_native_metrics,
+                    )
+                    rows.append(res)
+                    print(
+                        f"{res['exe']} | {res['image']} ({res['resolution']}) | "
+                        f"{res['layers']} layers | {res['elapsed_s']:.2f}s ({res['ms_per_layer']:.2f} ms/layer) | "
+                        f"PSNR={res['psnr']:.2f} dB | EdgePSNR={res['edge_psnr']:.2f} dB | RMSE={res['rmse']:.2f} | DeltaE={res['delta_e']:.2f}",
+                        flush=True,
+                    )
         print(json.dumps(rows, indent=2))
     finally:
         if tmp_ctx is not None:

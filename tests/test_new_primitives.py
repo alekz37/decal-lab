@@ -331,3 +331,72 @@ def test_gate1_pixel_parity_all_v4_primitives_and_skew(tmp_path):
     render_preview_high_quality(target_grad_png, grad_shapes, rp_g_p, max_preview_size=256)
     rp_g = np.array(Image.open(rp_g_p).convert("RGB"))
     assert _psnr(gpu_g, rp_g) >= 32.0
+
+
+def test_main_draw_memory_shape_writes_zero_skew_and_u16_shape_id(monkeypatch):
+    import struct
+    from types import SimpleNamespace
+    import main as importer_main
+    from internal_classes import Color
+
+    writes = []
+    monkeypatch.setattr(importer_main, "dereference_pointer", lambda pid, addr: 0x1000)
+    monkeypatch.setattr(importer_main, "write_process_memory", lambda pid, addr, data: writes.append((addr, data)))
+    profile = SimpleNamespace(
+        layer_position_offset=0x18,
+        layer_scale_offset=0x28,
+        layer_rotation_offset=0x50,
+        layer_skew_offset=0x70,
+        layer_color_offset=0x74,
+        layer_shape_id_offset=0x7A,
+        layer_mask_offset=0x78,
+        name="FH6",
+    )
+    shape = SimpleNamespace(
+        type_id=RADIAL_GRADIENT,
+        x=100.0,
+        y=100.0,
+        w=50.0,
+        h=50.0,
+        rot_deg=0.0,
+        skew=0.0,
+        color=Color(255, 128, 64, 255),
+        is_mask=False,
+    )
+    importer_main.draw_memory_shape(1234, profile, shape, 0, 0x2000, 10)
+    by_off = {addr - 0x1000: data for addr, data in writes}
+    assert by_off[0x70] == struct.pack("f", 0.0)
+    assert by_off[0x7A] == struct.pack("<H", 228)
+
+
+def test_fh6_typecode_import_clear_writes_resets_skew():
+    source = (Path(__file__).resolve().parents[1] / "src" / "fh6_typecode_import.py").read_text(encoding="utf-8")
+    assert '(0x70, struct.pack("<f", 0.0))' in source
+
+
+def test_render_geometry_json_rgba_handles_alpha_and_gradients(tmp_path):
+    import io
+    import app as app_mod
+    from geometry_json import ROTATED_ELLIPSE
+
+    shapes = [
+        {"type": 1, "data": [0, 0, 120, 120], "color": [20, 20, 20, 255]},
+        {"type": 1, "data": [40, 60, 40, 40], "color": [220, 20, 20, 128]},
+        {"type": RADIAL_GRADIENT, "data": [85, 60, 40, 40, 0], "color": [20, 220, 20, 255]},
+        {"type": ROTATED_ELLIPSE, "data": [60, 20, 10, 15, 30, 0.0], "color": [20, 20, 220, 128]},
+    ]
+    path = tmp_path / "alpha_grad.json"
+    path.write_text(json.dumps({"shapes": shapes}), encoding="utf-8")
+
+    png_bytes = app_mod.render_geometry_json_rgba(path, max_size=120)
+    assert png_bytes is not None
+    arr = np.array(Image.open(io.BytesIO(png_bytes)).convert("RGB"))
+    # Blended semi-transparent red square over (20,20,20) should have intermediate red channel ~120
+    assert 90 <= int(arr[60, 40, 0]) <= 150
+    # Radial gradient edge should fade below full peak center
+    assert int(arr[60, 85, 1]) > int(arr[60, 103, 1])
+
+    pillow_bytes = app_mod.render_geometry_json_pillow(path, max_size=120)
+    assert pillow_bytes is not None
+    p_arr = np.array(Image.open(io.BytesIO(pillow_bytes)).convert("RGB"))
+    assert 90 <= int(p_arr[60, 40, 0]) <= 150

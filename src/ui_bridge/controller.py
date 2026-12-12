@@ -40,7 +40,7 @@ from app_config import (
     UPDATE_RELEASE_URL,
     UPDATE_VERSION_URL,
 )
-from app_paths import ROOT
+from app_paths import DATA_ROOT, ROOT, USER_OUTPUT_ROOT
 from game_profiles import PROFILES
 from geometry_json import ShapeType, normalize_geometry_payload
 import self_updater
@@ -193,6 +193,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         self.process_lock = threading.Lock()
         self.generation_lock = threading.Lock()
         self.generation_running = False
+        self.generation_thread: threading.Thread | None = None
         self.current_generator_procs: set[subprocess.Popen] = set()
         self.outputs_lock = threading.Lock()
 
@@ -228,7 +229,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
 
         self._log_line(
             tr(self.lang, "runtime_location").format(
-                runtime=ROOT / "runtime",
+                runtime=DATA_ROOT / "runtime",
                 probe=PROBE_DIR.parent,
             )
         )
@@ -1156,13 +1157,10 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         progress = re.match(r"\[(\d+)/(\d+)\]\s+(.*)", text)
         if progress:
             current, total, detail = progress.groups()
-            if (
-                "Added rotated ellipse" in detail
-                or "Added rotated rectangle" in detail
-                or "Added rotated triangle" in detail
-                or "Added half circle" in detail
-            ):
+            if detail.startswith("Added "):
                 return f"Generated layer {current}/{total}"
+            if detail.startswith("Recycled ") or detail.startswith("Post-pass color polish"):
+                return text
             if "Saved geometry checkpoint" in detail:
                 return f"Saved JSON checkpoint {current}/{total}"
             if "Saved preview snapshot" in detail:
@@ -1239,7 +1237,10 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         self._emit("progress", {"percent": 0.0, "text": ""})
         self._emit("status", {"state": "running", "label": tr(self.lang, "running"), "generation_running": True})
         jobs = max(1, min(self.parallel_jobs, len(self.images)))
-        threading.Thread(target=self._generate_worker, args=(setting, jobs), daemon=True).start()
+        worker = threading.Thread(target=self._generate_worker, args=(setting, jobs), daemon=True)
+        with self.generation_lock:
+            self.generation_thread = worker
+        worker.start()
         return {"ok": True}
 
     def stop_generate(self) -> dict[str, Any]:
@@ -1248,14 +1249,33 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
                 self._log_line(tr(self.lang, "no_generation_running"))
                 return {"ok": False}
             procs = list(self.current_generator_procs)
+            worker_alive = self.generation_thread is not None and self.generation_thread.is_alive()
+            if not worker_alive:
+                self.generation_running = False
         self._log_line(tr(self.lang, "stopping_generation"))
         self.generation_cancel_event.set()
         for proc in procs:
             self._terminate_process(proc)
-        self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
+        if worker_alive:
+            self._emit(
+                "status",
+                {
+                    "state": "stopping",
+                    "label": tr(self.lang, "stopping_generation"),
+                    "generation_running": True,
+                },
+            )
+        else:
+            self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
         return {"ok": True}
 
     def _generate_worker(self, setting: dict[str, Any], jobs: int) -> None:
+        final_status: dict[str, Any] = {
+            "state": "failed",
+            "label": tr(self.lang, "failed"),
+            "generation_running": False,
+        }
+        outputs_payload: dict[str, Any] | None = None
         try:
             self._log_line(f"Selected profile: {setting['path'].name}")
             generator_env = self._generator_env()
@@ -1267,24 +1287,26 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
             else:
                 outcome = self._run_sequential_generations(images, setting, generator_env)
             if outcome == "stopped":
-                self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
+                final_status = {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False}
             elif outcome == "failed":
-                self._emit("status", {"state": "failed", "label": tr(self.lang, "failed"), "generation_running": False})
+                final_status = {"state": "failed", "label": tr(self.lang, "failed"), "generation_running": False}
             else:
-                self._emit(
-                    "outputs_updated",
-                    {
-                        "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
-                        "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
-                    },
-                )
-                self._emit("status", {"state": "done", "label": tr(self.lang, "done"), "generation_running": False})
+                outputs_payload = {
+                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                    "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
+                }
+                final_status = {"state": "done", "label": tr(self.lang, "done"), "generation_running": False}
         except Exception as exc:
             self._log_line(f"Generator failed: {exc}")
-            self._emit("status", {"state": "failed", "label": tr(self.lang, "failed"), "generation_running": False})
+            final_status = {"state": "failed", "label": tr(self.lang, "failed"), "generation_running": False}
         finally:
             with self.generation_lock:
                 self.generation_running = False
+                if self.generation_thread is threading.current_thread():
+                    self.generation_thread = None
+            if outputs_payload is not None:
+                self._emit("outputs_updated", outputs_payload)
+            self._emit("status", final_status)
 
     def _run_sequential_generations(self, images: list[Path], setting: dict[str, Any], generator_env: dict[str, str]) -> str:
         for image_path in images:
@@ -1404,9 +1426,10 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         if _is_generation_stopped(self):
             return "stopped"
 
+        DATA_ROOT.mkdir(parents=True, exist_ok=True)
         proc = self._popen_registered(
             cmd,
-            cwd=ROOT,
+            cwd=DATA_ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
@@ -1573,9 +1596,10 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
         env.update({"FORZA_PAINTER_NO_ELEVATE": "1", "FORZA_PAINTER_NO_PAUSE": "1"})
         if self.shutdown_event.is_set():
             return 130
+        DATA_ROOT.mkdir(parents=True, exist_ok=True)
         proc = self._popen_registered(
             [str(x) for x in cmd],
-            cwd=ROOT,
+            cwd=DATA_ROOT,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1847,8 +1871,9 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
     # ------------------------------------------------------------------
     def export_detailed_log(self) -> dict[str, Any]:
         initial = f"forza-painter-fh6-log-{datetime.now().strftime('%Y%m%d-%H%M%S')}.txt"
+        USER_OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
         output = self._file_dialog_save(
-            str(ROOT),
+            str(USER_OUTPUT_ROOT),
             initial,
             ("Text log (*.txt)", "All files (*.*)"),
         )
@@ -1863,6 +1888,7 @@ class LiquidGlassController(RegionPaintMixin, TextVinylMixin, ExportMixin):
                 f"App version: {__version__}",
                 f"Platform: {platform.platform()}",
                 f"Root: {ROOT}",
+                f"Data root: {DATA_ROOT}",
                 f"Engine: {self.selected_engine_key}",
                 "",
             ]

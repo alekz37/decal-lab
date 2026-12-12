@@ -25,6 +25,10 @@ pub struct CliArgs {
     pub post_polish: Option<bool>,
     /// Gate 1 diagnostic mode: render -resume JSON directly to -preview and exit
     pub render_only: bool,
+    /// Compute RMSE/PSNR/DeltaE quality metrics directly in Rust and emit METRICS_JSON
+    pub metrics: bool,
+    /// Optional JSON manifest path to run multiple jobs sharing one OpenCL init
+    pub batch_manifest: Option<PathBuf>,
 }
 
 pub fn print_usage() {
@@ -46,6 +50,8 @@ pub fn print_usage() {
     println!("  -prune-passes int        Contribution pruning passes 0..=6 (default INI)");
     println!("  -post-polish bool        Post-pass color polish (default INI)");
     println!("  -render-only             Render -resume shapes to -preview and exit");
+    println!("  -metrics                 Compute and emit METRICS_JSON on completion");
+    println!("  -batch-manifest path     Run multiple jobs from JSON manifest using one OpenCL init");
 }
 
 pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
@@ -71,6 +77,8 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
     let mut prune_passes: Option<u32> = None;
     let mut post_polish: Option<bool> = None;
     let mut render_only = false;
+    let mut metrics = false;
+    let mut batch_manifest: Option<PathBuf> = None;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -103,6 +111,12 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                 }
                 "render-only" => {
                     render_only = true;
+                }
+                "metrics" => {
+                    metrics = true;
+                }
+                "batch-manifest" => {
+                    batch_manifest = Some(PathBuf::from(take_val(&mut i)?));
                 }
                 "settings" => {
                     settings_path = Some(PathBuf::from(take_val(&mut i)?));
@@ -210,7 +224,11 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         i += 1;
     }
 
-    let image_path = image_path.ok_or_else(|| "missing input image path".to_string())?;
+    let image_path = match image_path {
+        Some(p) => p,
+        None if batch_manifest.is_some() => PathBuf::new(),
+        None => return Err("missing input image path".to_string()),
+    };
     Ok(Some(CliArgs {
         image_path,
         settings_path,
@@ -229,6 +247,8 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         prune_passes,
         post_polish,
         render_only,
+        metrics,
+        batch_manifest,
     }))
 }
 
@@ -291,5 +311,19 @@ mod tests {
             "NaN".into(),
         ];
         assert!(parse_args(&args_nan).is_err());
+    }
+
+    #[test]
+    fn parses_metrics_and_batch_manifest_without_positional_image() {
+        let args = vec![
+            "exe".into(),
+            "-batch-manifest".into(),
+            "manifest.json".into(),
+            "-metrics".into(),
+        ];
+        let parsed = parse_args(&args).unwrap().unwrap();
+        assert!(parsed.metrics);
+        assert_eq!(parsed.batch_manifest, Some(PathBuf::from("manifest.json")));
+        assert_eq!(parsed.image_path, PathBuf::new());
     }
 }

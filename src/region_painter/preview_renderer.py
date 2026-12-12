@@ -6,6 +6,7 @@ Uses cv2 ellipse/rectangle draw calls with numpy boolean-mask alpha blending.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -296,11 +297,13 @@ def _make_shape_alpha_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np
         rot_deg = float(data[4]) if len(data) >= 5 else 0.0
         theta = np.radians(-90.0 + rot_deg)
         cos_t, sin_t = np.cos(theta), np.sin(theta)
+        rx = max(1e-3, abs(sh))
+        ry = max(1e-3, abs(sw))
         dx = fx - x
         dy = fy - y
         xr = dx * cos_t + dy * sin_t
         yr = -dx * sin_t + dy * cos_t
-        return ((xr * xr) / (sh * sh) + (yr * yr) / (sw * sw) <= 1.0).astype(np.float32)
+        return ((xr * xr) / (rx * rx) + (yr * yr) / (ry * ry) <= 1.0).astype(np.float32)
     elif shape_type in (2, 4, 32, 64, 65, 66, 67, 68, 69):
         x, y, sw, sh = [float(v) for v in data[:4]]
         rot_deg = float(data[4]) if len(data) >= 5 else 0.0
@@ -338,6 +341,66 @@ def _make_shape_alpha_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np
         if shape_type == 69:
             return np.where(in_box, np.clip(0.5 * (1.0 - v), 0.0, 1.0), 0.0).astype(np.float32)
     return None
+
+
+def shape_pixel_bbox(
+    shape_type: int,
+    data: list,
+    width: int,
+    height: int,
+    pad: int = 2,
+) -> tuple[int, int, int, int] | None:
+    """Return clamped inclusive-exclusive pixel bounds ``(x0, y0, x1, y1)`` for a shape."""
+    if width <= 0 or height <= 0:
+        return None
+    if shape_type == 1:
+        if len(data) < 4:
+            return None
+        cx, cy, sw, sh = [float(v) for v in data[:4]]
+        hx = abs(sw) * 0.5
+        hy = abs(sh) * 0.5
+    elif shape_type == 16:
+        if len(data) < 4:
+            return None
+        cx, cy, sw, sh = [float(v) for v in data[:4]]
+        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
+        theta = math.radians(-90.0 + rot_deg)
+        cos_t = math.cos(theta)
+        sin_t = math.sin(theta)
+        rx = max(1e-3, abs(sh))
+        ry = max(1e-3, abs(sw))
+        hx = math.hypot(rx * cos_t, ry * sin_t)
+        hy = math.hypot(rx * sin_t, ry * cos_t)
+    elif shape_type in (2, 4, 32, 64, 65, 66, 67, 68, 69):
+        if len(data) < 4:
+            return None
+        cx, cy, sw, sh = [float(v) for v in data[:4]]
+        rot_deg = float(data[4]) if len(data) >= 5 else 0.0
+        skew = float(data[5]) if (len(data) >= 6 and shape_type != 68) else 0.0
+        hw = max(1.0, abs(sw) * 0.5)
+        hh = max(1.0, abs(sh) * 0.5)
+        theta = math.radians(rot_deg)
+        cos_t = math.cos(theta)
+        sin_t = math.sin(theta)
+        hx = max(
+            abs((sx_s * hw + skew * sy_s * hh) * cos_t - (sy_s * hh) * sin_t)
+            for sx_s in (-1.0, 1.0)
+            for sy_s in (-1.0, 1.0)
+        )
+        hy = max(
+            abs((sx_s * hw + skew * sy_s * hh) * sin_t + (sy_s * hh) * cos_t)
+            for sx_s in (-1.0, 1.0)
+            for sy_s in (-1.0, 1.0)
+        )
+    else:
+        return None
+    x0 = max(0, int(math.floor(cx - hx - pad)))
+    x1 = min(width, int(math.ceil(cx + hx + pad)))
+    y0 = max(0, int(math.floor(cy - hy - pad)))
+    y1 = min(height, int(math.ceil(cy + hy + pad)))
+    if x0 >= x1 or y0 >= y1:
+        return None
+    return x0, y0, x1, y1
 
 
 def _make_shape_mask_f32(shape_type: int, data: list, fx: "np.ndarray", fy: "np.ndarray"):
@@ -483,7 +546,10 @@ def prune_shapes_for_region(
         keep[j] = has_pixels_in_mask
 
     pruned = [s for i, s in enumerate(shapes) if keep[i]]
-    num_drawables = sum(1 for s in pruned if s.get("type", 0) in (2, 4, 16, 32, 64, 65, 66, 67, 68, 69))
+    num_drawables = sum(
+        1 for s in pruned[1:]
+        if s.get("type", 0) in (1, 2, 4, 16, 32, 64, 65, 66, 67, 68, 69)
+    )
     return pruned, num_drawables
 
 

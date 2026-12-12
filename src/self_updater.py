@@ -26,7 +26,7 @@ from app_config import (
     UPDATE_RELEASE_URL,
     UPDATE_VERSION_URL,
 )
-from app_paths import ROOT
+from app_paths import DATA_ROOT, ROOT
 from version import APP_DISPLAY_NAME, __version__
 
 
@@ -428,6 +428,34 @@ def _ps_quote(path_or_text: str | Path) -> str:
     return "'" + str(path_or_text).replace("'", "''") + "'"
 
 
+def _detect_pyinstaller_bootloader_pid(
+    current_exe: Path,
+    pid: int,
+    is_frozen: bool | None = None,
+) -> int:
+    frozen_flag = getattr(sys, "frozen", False) if is_frozen is None else bool(is_frozen)
+    if not frozen_flag:
+        return 0
+    try:
+        ppid = int(os.getppid())
+    except (AttributeError, OSError, ValueError):
+        return 0
+    if ppid <= 0 or ppid == int(pid):
+        return 0
+    try:
+        import psutil
+
+        parent_exe = psutil.Process(ppid).exe()
+        if parent_exe and os.path.normcase(str(Path(parent_exe).resolve())) == os.path.normcase(
+            str(current_exe.resolve())
+        ):
+            return ppid
+    except Exception:
+        if hasattr(sys, "_MEIPASS"):
+            return ppid
+    return 0
+
+
 def build_frozen_updater_ps1(
     pid: int,
     current_exe: Path,
@@ -436,10 +464,12 @@ def build_frozen_updater_ps1(
     remove_old_exe: bool,
     work_dir: Path,
     cleanup_dir: Path,
+    bootloader_pid: int = 0,
 ) -> str:
     remove_old_flag = "$true" if remove_old_exe else "$false"
     return f"""$ErrorActionPreference = 'Stop'
 $ParentPid = {int(pid)}
+$BootloaderPid = {int(bootloader_pid)}
 $CurrentExe = {_ps_quote(current_exe)}
 $StagedExe = {_ps_quote(staged_exe)}
 $TargetExe = {_ps_quote(target_exe)}
@@ -448,9 +478,29 @@ $WorkDir = {_ps_quote(work_dir)}
 $CleanupDir = {_ps_quote(cleanup_dir)}
 $BackupExe = "$TargetExe.bak"
 
+function Remove-WithRetry($Path, [switch]$Recurse) {{
+    for ($i = 0; $i -lt 10; $i++) {{
+        if (-not (Test-Path -LiteralPath $Path)) {{
+            return
+        }}
+        try {{
+            if ($Recurse) {{
+                Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            }} else {{
+                Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
+            }}
+            return
+        }} catch {{
+            Start-Sleep -Milliseconds 250
+        }}
+    }}
+}}
+
 $deadline = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $deadline) {{
-    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{
+    $childAlive = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
+    $bootAlive = ($BootloaderPid -gt 0) -and (Get-Process -Id $BootloaderPid -ErrorAction SilentlyContinue)
+    if ((-not $childAlive) -and (-not $bootAlive)) {{
         break
     }}
     Start-Sleep -Milliseconds 150
@@ -482,11 +532,9 @@ if (-not $swapped) {{
     throw "Failed to replace executable at $TargetExe"
 }}
 
-if (Test-Path -LiteralPath $BackupExe) {{
-    Remove-Item -LiteralPath $BackupExe -Force -ErrorAction SilentlyContinue
-}}
-if ($RemoveOldExe -and ($CurrentExe -ne $TargetExe) -and (Test-Path -LiteralPath $CurrentExe)) {{
-    Remove-Item -LiteralPath $CurrentExe -Force -ErrorAction SilentlyContinue
+Remove-WithRetry $BackupExe
+if ($RemoveOldExe -and ($CurrentExe -ne $TargetExe)) {{
+    Remove-WithRetry $CurrentExe
 }}
 
 Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue
@@ -495,10 +543,8 @@ Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorActio
 
 Start-Process -FilePath $TargetExe -WorkingDirectory $WorkDir
 
-if (Test-Path -LiteralPath $CleanupDir) {{
-    Start-Sleep -Milliseconds 500
-    Remove-Item -LiteralPath $CleanupDir -Recurse -Force -ErrorAction SilentlyContinue
-}}
+Start-Sleep -Milliseconds 500
+Remove-WithRetry $CleanupDir -Recurse
 """
 
 
@@ -640,7 +686,7 @@ def _git_pull_fast_forward(root: Path) -> None:
         raise RuntimeError(pull_proc.stderr.strip() or "git pull --ff-only failed")
 
 
-def cleanup_stale_updates(root: Path = ROOT) -> None:
+def cleanup_stale_updates(root: Path = DATA_ROOT) -> None:
     updates_dir = Path(root) / "runtime" / "updates"
     if not updates_dir.is_dir():
         return
@@ -659,13 +705,15 @@ def install_and_restart(
     *,
     on_status: Callable[[dict[str, Any]], None] | None = None,
     root: Path = ROOT,
+    data_root: Path | None = None,
     current_exe: Path | None = None,
     frozen: bool | None = None,
     spawn_helper: bool = True,
 ) -> Path:
     root = Path(root)
     mode = info.install_mode or detect_install_mode(root=root, frozen=frozen)
-    stage_dir = root / "runtime" / "updates" / f"stage-{int(time.time())}"
+    stage_base = Path(data_root) if data_root is not None else (DATA_ROOT if root == ROOT else root)
+    stage_dir = stage_base / "runtime" / "updates" / f"stage-{int(time.time())}"
     stage_dir.mkdir(parents=True, exist_ok=True)
     pid = os.getpid()
 
@@ -714,6 +762,7 @@ def install_and_restart(
         verify_pe_executable(staged_exe)
         active_exe = Path(current_exe) if current_exe is not None else Path(sys.executable).resolve()
         target_exe, remove_old = resolve_frozen_target_exe(active_exe, info.latest)
+        bootloader_pid = _detect_pyinstaller_bootloader_pid(active_exe, pid, is_frozen=frozen)
         script_path = stage_dir / "apply_update.ps1"
         script_path.write_text(
             build_frozen_updater_ps1(
@@ -724,6 +773,7 @@ def install_and_restart(
                 remove_old_exe=remove_old,
                 work_dir=active_exe.parent,
                 cleanup_dir=stage_dir,
+                bootloader_pid=bootloader_pid,
             ),
             encoding="utf-8",
         )

@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-from app_paths import ROOT, SOURCE_DIR
+from app_paths import DATA_ROOT, SOURCE_DIR, USER_OUTPUT_ROOT
 
 
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
 APP_DIR = SOURCE_DIR
-PROBE_DIR = ROOT / "webui-data" / "probes"
+PROBE_DIR = DATA_ROOT / "webui-data" / "probes"
 SESSION_PATH = PROBE_DIR / "current-fh6-session.json"
-FULL_SHAPE_ROOT = ROOT / "runtime" / "full-shape-io"
+FULL_SHAPE_ROOT = DATA_ROOT / "runtime" / "full-shape-io"
 # Generate-page outputs: image/<ext>/ archives every source image that was
 # sent to the generator; out/<image stem>/<ext>/ collects the JSON files of
 # one image and never holds images.
-GENERATED_IMAGE_DIR = ROOT / "image"
-GENERATED_OUTPUT_DIR = ROOT / "out"
+GENERATED_IMAGE_DIR = USER_OUTPUT_ROOT / "image"
+GENERATED_OUTPUT_DIR = USER_OUTPUT_ROOT / "out"
 
 
 # ---------------------------------------------------------------------------

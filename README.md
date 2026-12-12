@@ -95,11 +95,11 @@ The fork includes six dedicated Turbo presets tuned for `forza-painter-turbo.exe
 
 | Preset | Output Layers | Max Resolution | Random Samples | `batchK` | `shapeMode` | Use Case |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
-| **1. Turbo Draft** | `1000` | `1200 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview |
-| **2. Turbo Balanced** | `1800` | `1600 px` | `96,000` | `0` (auto) | `dynamic` | Recommended default |
-| **3. Turbo Compact** | `1200` | `2048 px` | `160,000` | `2` | `dynamic` | Conserve layers for logos & multi-group liveries |
-| **4. Turbo High** | `2400` | `2048 px` | `140,000` | `4` | `dynamic` | Crisp final export |
-| **5. Turbo Ultra** | `2800` | `2560 px` | `196,608` | `2` | `dynamic` | Fine detail (anime, portraits, fine art) |
+| **1. Turbo Draft** | `800` | `1024 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview (pruning & polish off) |
+| **2. Turbo Compact** | `1200` | `1600 px` | `80,000` | `4` | `dynamic` | Conserve layers for logos & multi-group liveries |
+| **3. Turbo Balanced** | `1800` | `1800 px` | `112,000` | `0` (auto) | `dynamic` | Recommended default |
+| **4. Turbo High** | `2400` | `2048 px` | `160,000` | `4` | `dynamic` | Crisp final export |
+| **5. Turbo Ultra** | `2800` | `2560 px` | `212,000` | `2` | `dynamic` | Fine detail (anime, portraits, fine art) |
 | **6. Turbo Master** | `2950` | `3000 px` | `262,144` | `1` (sequential) | `dynamic` | Maximum quality with 50-layer headroom under FH6's 3000-layer cap |
 
 ### Custom Settings & Engine Controls

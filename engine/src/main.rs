@@ -4,10 +4,12 @@ mod gpu_engine;
 mod image_io;
 mod ini;
 mod json_io;
+mod metrics;
 mod opencl_ffi;
 
 use std::collections::HashSet;
 use std::env;
+use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use batch_select::{
     effective_batch_limit, resolve_post_hc_overlaps, select_disjoint_batch, BatchPolicy,
 };
-use cli::parse_args;
+use cli::{parse_args, CliArgs};
 use gpu_engine::{
     gpu_shape_to_record, prim_index, shape_record_to_gpu, GpuEngine, GpuSession, GpuShape,
     MAX_CANDIDATES_PER_STEP, NUM_PRIMS,
@@ -26,6 +28,9 @@ use gpu_engine::{
 use image_io::{load_target_image_with_dims, save_preview_rgba_png};
 use ini::GeneratorSettings;
 use json_io::{load_resume_shapes, save_geometry_atomic, ShapeRecord};
+use metrics::{compute_quality_metrics, QualityMetrics};
+use opencl_ffi::ClProgram;
+use serde::{Deserialize, Serialize};
 
 fn flush_stdout() {
     let _ = io::stdout().flush();
@@ -349,19 +354,49 @@ fn shape_label(shape_type: i32) -> &'static str {
     }
 }
 
-fn run() -> Result<(), String> {
-    let raw_args: Vec<String> = env::args().collect();
-    let Some(args) = parse_args(&raw_args)? else {
-        return Ok(());
-    };
+#[derive(Debug, Deserialize)]
+struct BatchManifest {
+    jobs: Vec<BatchJob>,
+}
 
-    if args.backend != "opencl" && args.backend != "auto" {
-        return Err(format!(
-            "unsupported backend '{}'; forza-painter-turbo supports 'opencl'",
-            args.backend
-        ));
-    }
+#[derive(Debug, Deserialize)]
+struct BatchJob {
+    id: Option<String>,
+    image: PathBuf,
+    settings: Option<PathBuf>,
+    output: Option<PathBuf>,
+    preview: Option<PathBuf>,
+    resume: Option<PathBuf>,
+    seed: Option<u64>,
+    batch_k: Option<usize>,
+    importance_ratio: Option<f32>,
+    shape_mode: Option<String>,
+    perceptual_weight: Option<f32>,
+    enable_gradients: Option<bool>,
+    enable_skew: Option<bool>,
+    prune_passes: Option<u32>,
+    post_polish: Option<bool>,
+    metrics: Option<bool>,
+}
 
+#[derive(Debug, Serialize)]
+struct JobResult {
+    id: Option<String>,
+    image: String,
+    width: u32,
+    height: u32,
+    layers: u32,
+    elapsed_s: f64,
+    metrics: Option<QualityMetrics>,
+}
+
+fn run_single_job(
+    engine: &GpuEngine,
+    program: &ClProgram<'_>,
+    args: &CliArgs,
+    job_id: Option<String>,
+) -> Result<JobResult, String> {
+    let job_t0 = Instant::now();
     let settings = if let Some(ref sp) = args.settings_path {
         GeneratorSettings::from_ini_file(sp)?
     } else {
@@ -369,9 +404,6 @@ fn run() -> Result<(), String> {
     };
 
     let seed = resolve_seed(args.seed);
-
-    println!("Version: forza-painter-turbo v0.4.0");
-    flush_stdout();
 
     let preloaded_resume = if let Some(ref resume_path) = args.resume_path {
         Some(load_resume_shapes(resume_path)?)
@@ -394,7 +426,6 @@ fn run() -> Result<(), String> {
         allow_upscale,
         forced_dims,
     )?;
-    let engine = GpuEngine::new(loaded_img.width, loaded_img.height)?;
     println!(
         "Loaded image: {} ({}x{}), transparency={}",
         args.image_path.display(),
@@ -475,9 +506,8 @@ fn run() -> Result<(), String> {
         2
     };
 
-    let program = engine.build_program()?;
     let session = engine.init_session(
-        &program,
+        program,
         &loaded_img,
         bg_color,
         settings.error_grid_size,
@@ -499,9 +529,16 @@ fn run() -> Result<(), String> {
             save_preview_rgba_png(prev_path, pw, ph, &rgba)?;
             println!("[0/0] Saved preview snapshot: {}", prev_path.display());
         }
-        println!("FINISHED");
         flush_stdout();
-        return Ok(());
+        return Ok(JobResult {
+            id: job_id,
+            image: args.image_path.display().to_string(),
+            width: loaded_img.width,
+            height: loaded_img.height,
+            layers: shapes.len().saturating_sub(1) as u32,
+            elapsed_s: job_t0.elapsed().as_secs_f64(),
+            metrics: None,
+        });
     }
 
     let out_prefix = args
@@ -865,7 +902,7 @@ fn run() -> Result<(), String> {
                 for (i, gsh) in gpu_drawables.iter().enumerate().skip(resume_prefix_drawables) {
                     shapes[i + 1].color = [gsh.r, gsh.g, gsh.b, gsh.a];
                 }
-                if preview_worker.is_some() {
+                if preview_worker.is_some() || args.metrics {
                     session.reset_canvas_and_rasterize(bg_color, &gpu_drawables)?;
                     last_preview_layer = None;
                 }
@@ -885,6 +922,95 @@ fn run() -> Result<(), String> {
             worker.submit(rgba, pw, ph, cur_layer, stop_at);
         }
         worker.finish();
+    }
+
+    let elapsed_s = job_t0.elapsed().as_secs_f64();
+    let quality_metrics = if args.metrics {
+        let (rw, rh, rendered_rgba) = session.read_preview_rgba(0, false)?;
+        let m = compute_quality_metrics(&loaded_img.rgba, &rendered_rgba, rw, rh);
+        if let Ok(json_str) = serde_json::to_string(&m) {
+            println!("METRICS_JSON:{json_str}");
+        }
+        Some(m)
+    } else {
+        None
+    };
+    flush_stdout();
+
+    Ok(JobResult {
+        id: job_id,
+        image: args.image_path.display().to_string(),
+        width: loaded_img.width,
+        height: loaded_img.height,
+        layers: cur_layer,
+        elapsed_s,
+        metrics: quality_metrics,
+    })
+}
+
+fn run() -> Result<(), String> {
+    let raw_args: Vec<String> = env::args().collect();
+    let Some(args) = parse_args(&raw_args)? else {
+        return Ok(());
+    };
+
+    if args.backend != "opencl" && args.backend != "auto" {
+        return Err(format!(
+            "unsupported backend '{}'; forza-painter-turbo supports 'opencl'",
+            args.backend
+        ));
+    }
+
+    println!("Version: forza-painter-turbo v0.4.0");
+    flush_stdout();
+
+    let engine = GpuEngine::new()?;
+    let program = engine.build_program()?;
+
+    if let Some(ref manifest_path) = args.batch_manifest {
+        let raw = fs::read_to_string(manifest_path).map_err(|e| {
+            format!(
+                "failed to read batch manifest '{}': {e}",
+                manifest_path.display()
+            )
+        })?;
+        let manifest: BatchManifest = serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "failed to parse batch manifest '{}': {e}",
+                manifest_path.display()
+            )
+        })?;
+        let mut results = Vec::with_capacity(manifest.jobs.len());
+        for job in manifest.jobs {
+            let job_id = job.id.clone();
+            let job_args = CliArgs {
+                image_path: job.image,
+                settings_path: job.settings.or_else(|| args.settings_path.clone()),
+                output_prefix: job.output,
+                preview_path: job.preview,
+                resume_path: job.resume,
+                profile: args.profile.clone(),
+                seed: job.seed.or(args.seed),
+                backend: args.backend.clone(),
+                batch_k: job.batch_k.or(args.batch_k),
+                importance_ratio: job.importance_ratio.unwrap_or(args.importance_ratio),
+                shape_mode: job.shape_mode.or_else(|| args.shape_mode.clone()),
+                perceptual_weight: job.perceptual_weight.or(args.perceptual_weight),
+                enable_gradients: job.enable_gradients.or(args.enable_gradients),
+                enable_skew: job.enable_skew.or(args.enable_skew),
+                prune_passes: job.prune_passes.or(args.prune_passes),
+                post_polish: job.post_polish.or(args.post_polish),
+                render_only: args.render_only,
+                metrics: job.metrics.unwrap_or(args.metrics),
+                batch_manifest: None,
+            };
+            results.push(run_single_job(&engine, &program, &job_args, job_id)?);
+        }
+        let batch_json = serde_json::to_string(&results)
+            .map_err(|e| format!("failed to serialize batch results: {e}"))?;
+        println!("BATCH_RESULTS_JSON:{batch_json}");
+    } else {
+        let _ = run_single_job(&engine, &program, &args, None)?;
     }
 
     println!("FINISHED");

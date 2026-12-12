@@ -15,7 +15,7 @@ from typing import Any
 
 from PIL import Image
 
-from app_paths import ROOT
+from app_paths import DATA_ROOT
 from generator_backend import (
     GENERATOR_POLL_SLEEP_SECONDS,
     GENERATOR_PREVIEW_SCAN_SECONDS,
@@ -169,7 +169,7 @@ class RegionPaintMixin:
                 return {"ok": False, "error": msg}
 
             output_dir = (
-                ROOT
+                DATA_ROOT
                 / "runtime"
                 / "region-painter"
                 / f"{self.region_image_path.stem}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -551,7 +551,7 @@ class RegionPaintMixin:
         return res
 
     def region_open_result_folder(self) -> dict[str, Any]:
-        folder = self.region_output_dir or (ROOT / "runtime" / "region-painter")
+        folder = self.region_output_dir or (DATA_ROOT / "runtime" / "region-painter")
         folder.mkdir(parents=True, exist_ok=True)
         os.startfile(folder)
         return {"ok": True, "path": str(folder)}

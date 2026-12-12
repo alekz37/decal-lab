@@ -11,18 +11,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Literal
 
-from app_paths import ROOT
+from app_paths import DATA_ROOT
 
 IMAGE_SOURCE_BASENAME = "original"
 
 WorkspaceKind = Literal["image", "text_vinyl", "pixel_art"]
 
-IMAGE_WORKSPACE_ROOT = ROOT / "runtime" / "workspace"
-TEXT_VINYL_WORKSPACE_ROOT = ROOT / "runtime" / "text-vinyl"
-PIXEL_ART_WORKSPACE_ROOT = ROOT / "runtime" / "pixel-art"
+IMAGE_WORKSPACE_ROOT = DATA_ROOT / "runtime" / "workspace"
+TEXT_VINYL_WORKSPACE_ROOT = DATA_ROOT / "runtime" / "text-vinyl"
+PIXEL_ART_WORKSPACE_ROOT = DATA_ROOT / "runtime" / "pixel-art"
 
-LEGACY_GENERATOR_PREVIEW_DIR = ROOT / "runtime" / "previews"
-LEGACY_FILTER_PREVIEW_DIR = ROOT / "imgs" / "filter-previews"
+LEGACY_GENERATOR_PREVIEW_DIR = DATA_ROOT / "runtime" / "previews"
+LEGACY_FILTER_PREVIEW_DIR = DATA_ROOT / "imgs" / "filter-previews"
 
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 

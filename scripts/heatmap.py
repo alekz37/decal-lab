@@ -28,6 +28,7 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from geometry_json import load_normalized_geometry
+from region_painter.preview_renderer import _make_shape_alpha_f32, shape_pixel_bbox
 from utils import load_cv2
 
 # ---------------------------------------------------------------------------
@@ -52,98 +53,65 @@ def build_accumulator(shapes, image_w, image_h, cv2, np):
         if len(color) == 4 and int(color[3]) <= 0:
             continue
 
-        mask = np.zeros((image_h, image_w), dtype=np.uint8)
         shape_type = int(shape["type"])
         data = shape["data"]
-
-        if shape_type == 1:  # RECTANGLE
-            x, y, w, h = data
-            x0 = int(round(x - w / 2))
-            y0 = int(round(y - h / 2))
-            x1 = int(round(x + w / 2))
-            y1 = int(round(y + h / 2))
-            cv2.rectangle(mask, (x0, y0), (x1, y1), 1, thickness=-1)
-        elif shape_type == 16:  # ROTATED_ELLIPSE
-            x, y, w, h, rot_deg = data
-            cv2.ellipse(
-                mask,
-                (int(x), int(y)),
-                (int(h), int(w)),
-                -90 + rot_deg,
-                0.0,
-                360.0,
-                1,
-                thickness=-1,
-            )
-
-        acc += mask.astype(np.float32)
+        bbox = shape_pixel_bbox(shape_type, data, image_w, image_h, pad=1)
+        if bbox is None:
+            continue
+        x0, y0, x1, y1 = bbox
+        fx = (np.arange(x0, x1, dtype=np.float32) + 0.5)[None, :]
+        fy = (np.arange(y0, y1, dtype=np.float32) + 0.5)[:, None]
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, fx, fy)
+        if alpha_mult is None:
+            continue
+        acc[y0:y1, x0:x1] += (alpha_mult > 0.0).astype(np.float32)
 
     return acc
 
 
 def render_preview(shapes, image_w, image_h, cv2, np):
-    """Render the geometry preview.
+    """Render the geometry preview in BGR uint8.
 
-    Uses the same OpenCV draw-call conventions (centre positions, ellipse
-    axis / angle order) as main.py, but properly alpha-blends
-    semi-transparent shapes instead of discarding the alpha channel.
+    Supports all geometry primitives (including v4 shapes, skew, and gradients)
+    using sub-pixel float32 alpha masks and source-over alpha blending.
     """
-    preview = np.zeros((image_h, image_w, 3), dtype=np.uint8)
+    canvas = np.zeros((image_h, image_w, 3), dtype=np.float32)
 
     # Background fill
     bg = shapes[0]
     bg_color = bg.get("color", [0, 0, 0, 0])
     if len(bg_color) == 4 and int(bg_color[3]) > 0:
         bg_r, bg_g, bg_b, _bg_a = [int(c) for c in bg_color]
-        cv2.rectangle(
-            preview, (0, 0), (image_w, image_h), (bg_b, bg_g, bg_r), thickness=-1
-        )
+        canvas[:, :] = (float(bg_b), float(bg_g), float(bg_r))
     else:
-        preview[:, :] = (38, 38, 38)
+        canvas[:, :] = (38.0, 38.0, 38.0)
 
     # Drawable shapes
     for shape in shapes[1:]:
         color = shape.get("color", [])
-        if len(color) == 4 and int(color[3]) <= 0:
+        if not color:
             continue
-        r, g, b, a = [int(c) for c in color]
+        r, g, b = int(color[0]), int(color[1]), int(color[2])
+        a = int(color[3]) if len(color) >= 4 else 255
+        if a <= 0:
+            continue
         shape_type = int(shape["type"])
         data = shape["data"]
+        bbox = shape_pixel_bbox(shape_type, data, image_w, image_h, pad=1)
+        if bbox is None:
+            continue
+        x0, y0, x1, y1 = bbox
+        fx = (np.arange(x0, x1, dtype=np.float32) + 0.5)[None, :]
+        fy = (np.arange(y0, y1, dtype=np.float32) + 0.5)[:, None]
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, fx, fy)
+        if alpha_mult is None:
+            continue
+        eff_a = (float(a) / 255.0) * alpha_mult
+        src = np.array([float(b), float(g), float(r)], dtype=np.float32)
+        roi = canvas[y0:y1, x0:x1]
+        canvas[y0:y1, x0:x1] = roi * (1.0 - eff_a[..., None]) + src * eff_a[..., None]
 
-        # Draw the shape filled on a temporary single-channel mask.
-        mask = np.zeros((image_h, image_w), dtype=np.uint8)
-        if shape_type == 1:  # RECTANGLE
-            x, y, w, h = data
-            x0 = int(round(x - w / 2))
-            y0 = int(round(y - h / 2))
-            x1 = int(round(x + w / 2))
-            y1 = int(round(y + h / 2))
-            cv2.rectangle(mask, (x0, y0), (x1, y1), 1, thickness=-1)
-        elif shape_type == 16:  # ROTATED_ELLIPSE
-            x, y, w, h, rot_deg = data
-            cv2.ellipse(
-                mask,
-                (int(x), int(y)),
-                (int(h), int(w)),
-                -90 + rot_deg,
-                0.0,
-                360.0,
-                1,
-                thickness=-1,
-            )
-
-        # Blend the shape onto the preview using its alpha channel.
-        where = mask > 0
-        if a >= 255:
-            preview[where] = (b, g, r)
-        else:
-            alpha_norm = a / 255.0
-            preview[where] = (
-                (1 - alpha_norm) * preview[where].astype(np.float32)
-                + alpha_norm * np.array([b, g, r], dtype=np.float32)
-            ).astype(np.uint8)
-
-    return preview
+    return np.clip(np.rint(canvas), 0, 255).astype(np.uint8)
 
 
 def render_heatmap_image(accumulator, cv2, np, colormap_name="COLORMAP_JET"):

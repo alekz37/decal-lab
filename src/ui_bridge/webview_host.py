@@ -7,13 +7,13 @@ import os
 from pathlib import Path
 from typing import Any
 
-from app_paths import ROOT, SOURCE_DIR
+from app_paths import DATA_ROOT, SOURCE_DIR
 from ui_bridge.controller import LiquidGlassController
 from version import app_title
 
 
 WEBUI_DIR = SOURCE_DIR / "webui"
-WEBUI_PROFILE_DIR = ROOT / "runtime" / "webview2-profile"
+WEBUI_PROFILE_DIR = DATA_ROOT / "runtime" / "webview2-profile"
 
 
 def _apply_win32_dark_titlebar(window_title: str) -> None:

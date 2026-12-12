@@ -354,3 +354,20 @@ def test_controller_check_updates_force_and_busy_guard(monkeypatch):
     assert ctrl.update_state["latest"] == "2.9.9"
     assert any(ev == "update_status" and p.get("status") == "checking" for ev, p in emitted)
     assert any(ev == "update_status" and p.get("status") == "available" for ev, p in emitted)
+
+
+def test_frozen_updater_ps1_waits_on_bootloader_pid_and_retries_cleanup(tmp_path):
+    ps1 = su.build_frozen_updater_ps1(
+        pid=1111,
+        bootloader_pid=2222,
+        current_exe=tmp_path / "old.exe",
+        staged_exe=tmp_path / "staged.exe",
+        target_exe=tmp_path / "new.exe",
+        remove_old_exe=True,
+        work_dir=tmp_path,
+        cleanup_dir=tmp_path / "stage",
+    )
+    assert "$BootloaderPid = 2222" in ps1
+    assert "$bootAlive" in ps1
+    assert "Remove-WithRetry $BackupExe" in ps1
+    assert "Remove-WithRetry $CurrentExe" in ps1

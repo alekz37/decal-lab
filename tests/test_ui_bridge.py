@@ -320,3 +320,65 @@ class TestLiquidGlassController:
         assert parsed["shapeMode"] == "ellipses"
         assert parsed["batchK"] == "4"
         assert parsed["perceptualWeight"] == "0.65"
+
+    def test_friendly_generator_line_tracks_v4_shapes_and_polish(self, isolated_prefs):
+        ctrl = LiquidGlassController()
+        for label in (
+            "right triangle",
+            "quarter circle",
+            "concave corner",
+            "quarter arc",
+            "radial gradient",
+            "linear gradient",
+        ):
+            line = f"[42/500] Added {label} #42 (delta 0.001234)"
+            assert ctrl._friendly_generator_line(line) == "Generated layer 42/500"
+        assert "Recycled" in (ctrl._friendly_generator_line("[150/500] Recycled 3 occluded/low-impact layer(s)") or "")
+        assert "Post-pass color polish" in (ctrl._friendly_generator_line("[500/500] Post-pass color polish refined 12 layer(s)") or "")
+
+    def test_stop_generate_with_live_worker_defers_running_false_clear(self, isolated_prefs):
+        import threading
+
+        ctrl = LiquidGlassController()
+        emitted = []
+        ctrl._emit = lambda ev, data: emitted.append((ev, data))
+        gate = threading.Event()
+
+        def _fake_worker():
+            gate.wait(timeout=2.0)
+
+        t = threading.Thread(target=_fake_worker, daemon=True)
+        t.start()
+        try:
+            with ctrl.generation_lock:
+                ctrl.generation_running = True
+                ctrl.generation_thread = t
+            res = ctrl.stop_generate()
+            assert res["ok"] is True
+            assert any(ev == "status" and d.get("state") == "stopping" and d.get("generation_running") is True for ev, d in emitted)
+        finally:
+            gate.set()
+            t.join(timeout=2.0)
+
+    def test_all_html_data_i18n_keys_present_across_all_locales(self):
+        import re
+        from pathlib import Path
+        import i18n
+        from app import LANGUAGES
+
+        html = (Path(__file__).resolve().parents[1] / "src" / "webui" / "index.html").read_text(encoding="utf-8")
+        keys = set(re.findall(r'data-i18n="([^"]+)"', html))
+        assert sorted(k for k in keys if k not in i18n.TEXT["en"]) == []
+        new_keys = (
+            "custom_enable_gradients",
+            "custom_enable_skew",
+            "text_char_library_button",
+            "text_coverage_apply",
+            "text_layer_estimate_idle",
+        )
+        for locale in LANGUAGES.values():
+            merged = controller_mod._merged_translations(locale)
+            missing_merged = sorted(k for k in keys if k not in merged)
+            assert missing_merged == [], f"Locale {locale} missing merged i18n keys: {missing_merged}"
+            missing_new = sorted(k for k in new_keys if k not in i18n.TEXT[locale])
+            assert missing_new == [], f"Locale {locale} missing new i18n keys: {missing_new}"

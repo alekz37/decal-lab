@@ -43,6 +43,7 @@ $common = @(
     "--clean",
     "--onefile",
     "--paths", (Join-Path $Root "src"),
+    "--paths", $Root,
     "--workpath", $BuildRoot,
     "--specpath", $BuildRoot,
     "--distpath", $BuildRoot,
@@ -58,6 +59,8 @@ $common = @(
     "--hidden-import", "fh6_typecode_import",
     "--hidden-import", "fh6_typecode_trim",
     "--hidden-import", "preprocess.luma",
+    "--hidden-import", "scripts.heatmap",
+    "--hidden-import", "region_painter.preview_renderer",
     "--hidden-import", "self_updater",
     "--hidden-import", "webview",
     "--collect-all", "webview"

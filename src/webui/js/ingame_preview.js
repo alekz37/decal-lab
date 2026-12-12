@@ -530,8 +530,9 @@ export class InGamePreviewModal {
         const w = s[7];
         const h = s[8];
         const rotDeg = s[9];
+        const skew = s.length >= 11 ? Number(s[10]) || 0 : 0;
         if (cullBounds) {
-          const bound = 0.5 * Math.hypot(w, h);
+          const bound = 0.5 * Math.hypot(w + Math.abs(skew) * h, h);
           if (x + bound < cullBounds.minX || x - bound > cullBounds.maxX || y + bound < cullBounds.minY || y - bound > cullBounds.maxY) {
             continue;
           }
@@ -539,7 +540,6 @@ export class InGamePreviewModal {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate((rotDeg * Math.PI) / 180);
-        const skew = s.length >= 11 ? Number(s[10]) || 0 : 0;
         if (skew) ctx.transform(1, 0, skew, 1, 0, 0);
         ctx.fillStyle = a >= 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a / 255})`;
         ctx.fillRect(-w / 2, -h / 2, w, h);

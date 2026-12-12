@@ -11,6 +11,7 @@ import importlib
 import ctypes, sys
 import psutil
 import ctypes
+import math
 import struct
 import subprocess
 #from geometrize.geometrize import geometrize_image
@@ -181,40 +182,39 @@ def draw_memory_shape(pid: int, profile, shape: Shape, index: int, cLiveryLayerT
         write_process_memory(pid, current_layer_address + profile.layer_scale_offset, scale_data)
         rot_data = struct.pack('f', 360 - shape.rot_deg)
         write_process_memory(pid, current_layer_address + profile.layer_rotation_offset, rot_data)
-        if abs(getattr(shape, "skew", 0.0)) >= 1e-4:
-            skew_data = struct.pack('f', float(shape.skew))
-            write_process_memory(pid, current_layer_address + profile.layer_skew_offset, skew_data)
+        skew_data = struct.pack('f', float(getattr(shape, "skew", 0.0)))
+        write_process_memory(pid, current_layer_address + profile.layer_skew_offset, skew_data)
         color_data = shape.color.get_struct()
         write_process_memory(pid, current_layer_address + profile.layer_color_offset, color_data)
         if shape.type_id == ROTATED_ELLIPSE:
-            shape_id_data = struct.pack('B', 102)
+            shape_id_data = struct.pack('<H', 102)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == ROTATED_TRIANGLE:
-            shape_id_data = struct.pack('B', 103)
+            shape_id_data = struct.pack('<H', 103)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == RIGHT_TRIANGLE:
-            shape_id_data = struct.pack('B', 104)
+            shape_id_data = struct.pack('<H', 104)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == HALF_CIRCLE:
-            shape_id_data = struct.pack('B', 109)
+            shape_id_data = struct.pack('<H', 109)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == QUARTER_ARC:
-            shape_id_data = struct.pack('B', 129)
+            shape_id_data = struct.pack('<H', 129)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == QUARTER_CIRCLE:
-            shape_id_data = struct.pack('B', 130)
+            shape_id_data = struct.pack('<H', 130)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == CONCAVE_CORNER:
-            shape_id_data = struct.pack('B', 138)
+            shape_id_data = struct.pack('<H', 138)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == LINEAR_GRADIENT:
-            shape_id_data = struct.pack('B', 213)
+            shape_id_data = struct.pack('<H', 213)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id == RADIAL_GRADIENT:
-            shape_id_data = struct.pack('B', 228)
+            shape_id_data = struct.pack('<H', 228)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         elif shape.type_id in (RECTANGLE, ROTATED_RECTANGLE):
-            shape_id_data = struct.pack('B', 101)
+            shape_id_data = struct.pack('<H', 101)
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         mask_flag = struct.pack('B', 1 if shape.is_mask else 0)
         write_process_memory(pid, current_layer_address + profile.layer_mask_offset, mask_flag)
@@ -292,7 +292,17 @@ def load_geometry(
             if shape.type_id == ROTATED_ELLIPSE:
                 preview = cv2.ellipse(preview, (shape.x, shape.y), (int(shape.h), int(shape.w)), -90 + shape.rot_deg, 0., 360, (shape.color.b, shape.color.g, shape.color.r), thickness=-1)
             elif shape.type_id == ROTATED_RECTANGLE:
-                box = cv2.boxPoints(((float(shape.x), float(shape.y)), (float(shape.w), float(shape.h)), float(shape.rot_deg)))
+                skew = float(getattr(shape, "skew", 0.0))
+                if abs(skew) >= 1e-4:
+                    hw, hh = float(shape.w) * 0.5, float(shape.h) * 0.5
+                    rad = math.radians(float(shape.rot_deg))
+                    c, s = math.cos(rad), math.sin(rad)
+                    pts = []
+                    for lx, ly in ((-hw + skew * hh, hh), (hw + skew * hh, hh), (hw - skew * hh, -hh), (-hw - skew * hh, -hh)):
+                        pts.append((float(shape.x) + lx * c - ly * s, float(shape.y) + lx * s + ly * c))
+                    box = np.array(pts, dtype=np.float32)
+                else:
+                    box = cv2.boxPoints(((float(shape.x), float(shape.y)), (float(shape.w), float(shape.h)), float(shape.rot_deg)))
                 preview = cv2.fillPoly(preview, [np.rint(box).astype(np.int32)], (shape.color.b, shape.color.g, shape.color.r))
             elif shape.type_id in (
                 ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,

@@ -792,6 +792,7 @@ def main():
                 (0x18, struct.pack("<ff", 0.0, 0.0)),
                 (0x28, struct.pack("<ff", 0.001, 0.001)),
                 (0x50, struct.pack("<f", 0.0)),
+                (0x70, struct.pack("<f", 0.0)),
                 (0x74, bytes([0, 0, 0, 0])),
                 (0x78, b"\x00"),
             ]

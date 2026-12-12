@@ -530,10 +530,34 @@ class TestEngineScopedPresets:
             {"batchK": "8", "perceptualWeight": "0.50", "forceOpaqueShapes": "true"},
             "custom_test",
         )
+        assert user_ini.parent == tmp_path / "user"
         parsed_user = gb.parse_settings(user_ini)
         assert parsed_user["batchK"] == "8"
         assert parsed_user["perceptualWeight"] == "0.50"
         assert parsed_user["forceOpaqueShapes"] == "true"
+
+    def test_turbo_presets_have_monotonic_progression_and_v4_keys(self):
+        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
+        assert len(turbo_profiles) == 6
+
+        stop_ats = [int(p.values["stopAt"]) for p in turbo_profiles]
+        resolutions = [int(p.values["maxResolution"]) for p in turbo_profiles]
+        samples = [int(p.values["randomSamples"]) for p in turbo_profiles]
+        perceptuals = [float(p.values["perceptualWeight"]) for p in turbo_profiles]
+
+        assert stop_ats == [800, 1200, 1800, 2400, 2800, 2950]
+        assert resolutions == sorted(resolutions)
+        assert samples == sorted(samples)
+        assert perceptuals == sorted(perceptuals)
+
+        for p in turbo_profiles:
+            for key in ("enableGradients", "enableSkew", "prunePasses", "postPolish"):
+                assert key in p.values, f"missing {key} in {p.path.name}"
+
+        assert turbo_profiles[0].values["prunePasses"] == "0"
+        assert turbo_profiles[0].values["postPolish"] == "false"
+        assert "balanced" in turbo_profiles[2].path.stem.lower()
+        assert turbo_profiles[2].values["enableProgressiveSampling"] == "true"
 
     def test_turbo_binary_honors_ini_batch_k_and_cli_override(self, tmp_path):
         img = np.zeros((128, 128, 3), dtype=np.uint8)

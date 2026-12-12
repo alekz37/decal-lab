@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterable
 
 from app_config import GENERATED_OUTPUT_DIR
-from app_paths import RESOURCE_ROOT, ROOT
+from app_paths import DATA_ROOT, RESOURCE_ROOT
 from geometry_json import drawable_shape_count
 from utils import PreprocessError
 
@@ -21,7 +21,7 @@ from utils import PreprocessError
 
 BUNDLED_SETTINGS_DIR = RESOURCE_ROOT / "config" / "settings"
 BUNDLED_TURBO_SETTINGS_DIR = BUNDLED_SETTINGS_DIR / "turbo"
-USER_SETTINGS_DIR = ROOT / "config" / "settings"
+USER_SETTINGS_DIR = DATA_ROOT / "config" / "settings"
 SETTINGS_DIR = BUNDLED_SETTINGS_DIR
 BUNDLED_LEGACY_PRESET_FILENAMES: frozenset[str] = frozenset({
     "0. especially nutritious.ini",
@@ -40,8 +40,8 @@ SUPPORTED_GENERATOR_ENGINES: tuple[str, ...] = (
     GENERATOR_ENGINE_TURBO,
     GENERATOR_ENGINE_LEGACY,
 )
-PREVIEW_DIR = ROOT / "runtime" / "previews"
-CUSTOM_SETTINGS_DIR = ROOT / "runtime" / "custom-settings"
+PREVIEW_DIR = DATA_ROOT / "runtime" / "previews"
+CUSTOM_SETTINGS_DIR = DATA_ROOT / "runtime" / "custom-settings"
 
 GENERATOR_PREVIEW_SCAN_SECONDS = 0.5
 GENERATOR_JSON_SCAN_SECONDS = 2.0
@@ -356,6 +356,8 @@ def write_user_settings_preset(
     path = Path(output_path)
     if path.suffix.lower() != ".ini":
         path = path.with_suffix(".ini")
+    if not path.is_absolute():
+        path = USER_SETTINGS_DIR / path
     lines = [f"description = {description}"]
     for key in SETTING_KEYS:
         if key in values:

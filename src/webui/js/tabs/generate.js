@@ -469,6 +469,7 @@ export class GenerateTab {
           this.app.state.settings = res.settings;
           this.app.state.selected_profile_label = res.selected_profile_label || "";
           this.renderProfiles();
+          if (this.app.regionTab) this.app.regionTab.renderProfiles();
         }
         this.renderEngines();
         this._syncTurboOnlyFields();
@@ -531,6 +532,7 @@ export class GenerateTab {
       this.app.state.settings = res.settings;
       this.app.state.selected_profile_label = res.selected_profile_label;
       this.renderProfiles();
+      if (this.app.regionTab) this.app.regionTab.renderProfiles();
     }
   }
 
@@ -541,6 +543,7 @@ export class GenerateTab {
       this.app.state.settings = res.settings;
       this.app.state.selected_profile_label = res.selected_profile_label;
       this.renderProfiles();
+      if (this.app.regionTab) this.app.regionTab.renderProfiles();
       this.els.saveModal.classList.remove("open");
     }
   }

@@ -683,6 +683,9 @@ def render_geometry_json(path, max_size=None):
     typecode_preview = render_typecode_json(path, max_size)
     if typecode_preview:
         return typecode_preview
+    rgba_preview = render_geometry_json_rgba(path, max_size)
+    if rgba_preview:
+        return rgba_preview
     pillow_preview = render_geometry_json_pillow(path, max_size)
     if pillow_preview:
         return pillow_preview
@@ -715,7 +718,7 @@ def render_geometry_json(path, max_size=None):
             r, g, b, _a = color
             shape_type = int(shape.get("type", 0))
             if shape_type == ROTATED_ELLIPSE:
-                x, y, w, h, rot_deg = shape["data"]
+                x, y, w, h, rot_deg = [float(v) for v in shape["data"][:5]]
                 center = (int(round(float(x) * scale)), int(round(float(y) * scale)))
                 axes = (max(1, int(round(float(h) * scale))), max(1, int(round(float(w) * scale))))
                 preview = cv2.ellipse(preview, center, axes, -90 + float(rot_deg), 0.0, 360.0, (b, g, r), thickness=-1)
@@ -754,6 +757,70 @@ def render_geometry_json(path, max_size=None):
         return None
 
 
+def render_geometry_json_rgba(path, max_size=None):
+    """Render geometry JSON with accurate per-pixel alpha blending and gradients."""
+    loaded = load_pillow()
+    if not loaded:
+        return None
+    Image, _ImageDraw = loaded
+    try:
+        import numpy as np
+        from region_painter.preview_renderer import (
+            _make_shape_alpha_f32,
+            _scale_shape_data,
+            shape_pixel_bbox,
+        )
+    except Exception:
+        return None
+    try:
+        data = load_normalized_geometry(path)
+        shapes = data["shapes"]
+        image_w, image_h = [int(v) for v in shapes[0]["data"][2:]]
+        bg_r, bg_g, bg_b, bg_a = [int(v) for v in shapes[0]["color"]]
+        scale = preview_scale(image_w, image_h, max_size)
+        preview_w = max(1, int(round(image_w * scale)))
+        preview_h = max(1, int(round(image_h * scale)))
+        canvas = np.empty((preview_h, preview_w, 3), dtype=np.float32)
+        if bg_a > 0:
+            canvas[:, :] = (bg_r, bg_g, bg_b)
+        else:
+            tile = max(8, int(round(32 * scale)))
+            tx = np.arange(preview_w, dtype=np.int32) // tile
+            ty = np.arange(preview_h, dtype=np.int32) // tile
+            even = ((tx[None, :] + ty[:, None]) % 2) == 0
+            canvas[:, :] = (38.0, 38.0, 38.0)
+            canvas[even] = (58.0, 58.0, 58.0)
+
+        for shape in shapes[1:]:
+            color = [int(v) for v in shape.get("color", [])]
+            if not color:
+                continue
+            r, g, b = color[0], color[1], color[2]
+            a = color[3] if len(color) >= 4 else 255
+            if a <= 0:
+                continue
+            shape_type = int(shape.get("type", 0))
+            scaled_data = _scale_shape_data(shape_type, shape["data"], scale)
+            bbox = shape_pixel_bbox(shape_type, scaled_data, preview_w, preview_h, pad=2)
+            if bbox is None:
+                continue
+            x0, y0, x1, y1 = bbox
+            fx = (np.arange(x0, x1, dtype=np.float32) + 0.5)[None, :]
+            fy = (np.arange(y0, y1, dtype=np.float32) + 0.5)[:, None]
+            alpha_mult = _make_shape_alpha_f32(shape_type, scaled_data, fx, fy)
+            if alpha_mult is None:
+                continue
+            eff_a = (float(a) / 255.0) * alpha_mult
+            src = np.array([r, g, b], dtype=np.float32)
+            roi = canvas[y0:y1, x0:x1]
+            canvas[y0:y1, x0:x1] = roi * (1.0 - eff_a[..., None]) + src * eff_a[..., None]
+
+        img = Image.fromarray(np.clip(np.rint(canvas), 0, 255).astype(np.uint8), mode="RGB")
+        return pil_to_photo(img)
+    except Exception:
+        return None
+
+
 def render_geometry_json_pillow(path, max_size=None):
     loaded = load_pillow()
     if not loaded:
@@ -780,29 +847,33 @@ def render_geometry_json_pillow(path, max_size=None):
                 for x in range(0, render_w, tile):
                     if ((x // tile) + (y // tile)) % 2 == 0:
                         draw_bg.rectangle((x, y, min(render_w, x + tile), min(render_h, y + tile)), fill=(58, 58, 58))
-        draw = ImageDraw.Draw(preview)
+        draw = ImageDraw.Draw(preview, "RGBA")
         for shape in shapes[1:]:
             color = [int(v) for v in shape.get("color", [])]
-            if len(color) == 4 and color[3] <= 0:
+            if not color:
                 continue
-            r, g, b, _a = color
+            r, g, b = color[0], color[1], color[2]
+            a = color[3] if len(color) >= 4 else 255
+            if a <= 0:
+                continue
+            rgba = (r, g, b, a)
             shape_type = int(shape.get("type", 0))
             if shape_type == RECTANGLE:
-                x, y, w, h = [float(v) for v in shape["data"]]
+                x, y, w, h = [float(v) for v in shape["data"][:4]]
                 x0 = int(round((x - w / 2) * render_scale))
                 y0 = int(round((y - h / 2) * render_scale))
                 x1 = int(round((x + w / 2) * render_scale))
                 y1 = int(round((y + h / 2) * render_scale))
-                draw.rectangle((x0, y0, x1, y1), fill=(r, g, b))
+                draw.rectangle((x0, y0, x1, y1), fill=rgba)
             elif shape_type == ROTATED_RECTANGLE:
                 coords = shape["data"]
                 x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
                 skew = float(coords[5]) if len(coords) >= 6 else 0.0
                 if abs(skew) >= 1e-4:
                     pts = _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, render_scale, skew)
-                    draw.polygon(pts, fill=(r, g, b))
+                    draw.polygon(pts, fill=rgba)
                 else:
-                    draw_preview_rotated_rect_pillow(draw, x, y, w, h, rot_deg, (r, g, b), render_scale)
+                    draw_preview_rotated_rect_pillow(draw, x, y, w, h, rot_deg, rgba, render_scale)
             elif shape_type in (
                 ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,
                 CONCAVE_CORNER, QUARTER_ARC, RADIAL_GRADIENT, LINEAR_GRADIENT,
@@ -811,10 +882,10 @@ def render_geometry_json_pillow(path, max_size=None):
                 x, y, w, h, rot_deg = [float(v) for v in coords[:5]]
                 skew = float(coords[5]) if len(coords) >= 6 else 0.0
                 pts = _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, render_scale, skew)
-                draw.polygon(pts, fill=(r, g, b))
+                draw.polygon(pts, fill=rgba)
             elif shape_type == ROTATED_ELLIPSE:
-                x, y, w, h, rot_deg = [float(v) for v in shape["data"]]
-                draw_preview_ellipse_pillow(preview, x, y, w, h, rot_deg, (r, g, b), render_scale)
+                x, y, w, h, rot_deg = [float(v) for v in shape["data"][:5]]
+                draw_preview_ellipse_pillow(preview, x, y, w, h, rot_deg, rgba, render_scale)
         if PREVIEW_JSON_SUPERSAMPLE > 1:
             preview = preview.resize((preview_w, preview_h), Image.Resampling.LANCZOS)
         return pil_to_photo(preview)
@@ -844,7 +915,11 @@ def draw_preview_ellipse_pillow(image, x, y, w, h, rot_deg, color, scale):
     if x_min > x_max or y_min > y_max:
         return
     pixels = image.load()
-    r, g, b = color
+    r, g, b = int(color[0]), int(color[1]), int(color[2])
+    a = int(color[3]) if len(color) >= 4 else 255
+    if a <= 0:
+        return
+    inv_a = 255 - a
     for yy in range(y_min, y_max + 1):
         dy = (float(yy) + 0.5) - cy
         for xx in range(x_min, x_max + 1):
@@ -852,7 +927,15 @@ def draw_preview_ellipse_pillow(image, x, y, w, h, rot_deg, color, scale):
             xr = dx * cos_t + dy * sin_t
             yr = -dx * sin_t + dy * cos_t
             if xr * xr * inv_rx2 + yr * yr * inv_ry2 <= 1.0:
-                pixels[xx, yy] = (r, g, b)
+                if a >= 255:
+                    pixels[xx, yy] = (r, g, b)
+                else:
+                    dr, dg, db = pixels[xx, yy][:3]
+                    pixels[xx, yy] = (
+                        (dr * inv_a + r * a + 127) // 255,
+                        (dg * inv_a + g * a + 127) // 255,
+                        (db * inv_a + b * a + 127) // 255,
+                    )
 
 
 def _polygon_points_for_shape(shape_type, x, y, w, h, rot_deg, scale, skew=0.0):

@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-from app_paths import ROOT
+from app_paths import DATA_ROOT
 
-PREFERENCES_PATH = ROOT / "runtime" / "settings" / "ui_preferences.json"
+PREFERENCES_PATH = DATA_ROOT / "runtime" / "settings" / "ui_preferences.json"
 
 # Must match the values of the LANGUAGES mapping in app.py. Empty string
 # means "never chosen" and the app falls back to English.

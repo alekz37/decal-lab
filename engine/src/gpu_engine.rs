@@ -275,23 +275,33 @@ fn build_shape_precomp(shapes: &[GpuShape]) -> Vec<[f32; 4]> {
 
 pub struct GpuEngine {
     pub ctx: ClContext,
-    pub width: u32,
-    pub height: u32,
     pub eval_wg_size: usize,
     program_src: String,
 }
 
 impl GpuEngine {
-    pub fn new(width: u32, height: u32) -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let ctx = ClContext::create_best_gpu()?;
         let dev = &ctx.device;
         let is_nvidia = dev.vendor.to_ascii_lowercase().contains("nvidia");
-        let eval_wg_size = if is_nvidia {
-            32usize.min(dev.max_work_group_size)
-        } else {
-            64usize.min(dev.max_work_group_size)
+        if dev.max_work_group_size > 0 && dev.max_work_group_size < 32 {
+            return Err(format!(
+                "OpenCL device \"{}\" max work-group size ({}) is below required 32.",
+                dev.display_name(),
+                dev.max_work_group_size
+            ));
         }
-        .max(16);
+        let max_wg = if dev.max_work_group_size == 0 {
+            64
+        } else {
+            dev.max_work_group_size
+        };
+        let eval_wg_size = if is_nvidia {
+            32
+        } else {
+            64usize.min(max_wg)
+        }
+        .max(32);
         println!(
             "OpenCL: Selected device \"{}\" (Vendor: \"{}\", GPU: {}, Discrete: {}, VRAM: {}MB, Compute Units: {})",
             dev.display_name(),
@@ -316,8 +326,6 @@ impl GpuEngine {
 
         Ok(Self {
             ctx,
-            width,
-            height,
             eval_wg_size,
             program_src,
         })
@@ -336,14 +344,14 @@ impl GpuEngine {
         grid_size: u32,
         initial_perceptual_weight: f32,
     ) -> Result<GpuSession<'a>, String> {
-        let total_pixels = (self.width as usize) * (self.height as usize);
+        let total_pixels = (img.width as usize) * (img.height as usize);
         let d_target_rgba = self.ctx.alloc_ro_copy(&img.rgba)?;
         let d_target_lab = self.ctx.alloc_rw(total_pixels * 16)?;
         let d_target_alpha = self.ctx.alloc_rw(total_pixels)?;
         let trans_dist = compute_outside_distance_field(
             &img.rgba,
-            self.width,
-            self.height,
+            img.width,
+            img.height,
             img.has_transparency,
         );
         let d_trans_dist = self.ctx.alloc_ro_copy(&trans_dist)?;
@@ -393,8 +401,8 @@ impl GpuEngine {
         k_init.dispatch_1d(global, Some(local))?;
 
         let k_grad = prog.kernel("compute_target_gradients")?;
-        let w_i = self.width as i32;
-        let h_i = self.height as i32;
+        let w_i = img.width as i32;
+        let h_i = img.height as i32;
         k_grad.set_buf(0, &d_target_lab)?;
         k_grad.set_buf(1, &d_target_alpha)?;
         k_grad.set_buf(2, &d_struct_tensor)?;
@@ -402,8 +410,8 @@ impl GpuEngine {
         k_grad.set_val(4, &h_i)?;
         let lx = 16usize;
         let ly = 16usize;
-        let gx = (((self.width as usize) + lx - 1) / lx) * lx;
-        let gy = (((self.height as usize) + ly - 1) / ly) * ly;
+        let gx = (((img.width as usize) + lx - 1) / lx) * lx;
+        let gy = (((img.height as usize) + ly - 1) / ly) * ly;
         k_grad.dispatch_2d([gx, gy], Some([lx, ly]))?;
 
         let k_pweight = prog.kernel("compute_pixel_weights")?;
@@ -424,6 +432,8 @@ impl GpuEngine {
 
         let session = GpuSession {
             engine: self,
+            width: img.width,
+            height: img.height,
             grid_size,
             d_target_rgba,
             d_target_lab,
@@ -532,6 +542,8 @@ impl GpuEngine {
 
 pub struct GpuSession<'a> {
     engine: &'a GpuEngine,
+    pub width: u32,
+    pub height: u32,
     pub grid_size: u32,
     #[allow(dead_code)]
     d_target_rgba: ClBuffer<'a>,
@@ -579,7 +591,7 @@ pub struct GpuSession<'a> {
 
 impl GpuSession<'_> {
     fn normalize_pixel_weights(&self) -> Result<(), String> {
-        let total_pixels = (self.engine.width as usize) * (self.engine.height as usize);
+        let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
         let num_groups = 256usize;
         let wg = 256usize;
@@ -611,7 +623,7 @@ impl GpuSession<'_> {
     }
 
     fn refresh_errors(&self) -> Result<(), String> {
-        let total_pixels = (self.engine.width as usize) * (self.engine.height as usize);
+        let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
         let local = 256usize;
         let global = ((total_pixels + local - 1) / local) * local;
@@ -622,7 +634,7 @@ impl GpuSession<'_> {
     }
 
     pub fn update_perceptual_weight_stage(&self, stage_pw: f32) -> Result<(), String> {
-        let total_pixels = (self.engine.width as usize) * (self.engine.height as usize);
+        let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
         let local = 256usize;
         let global = ((total_pixels + local - 1) / local) * local;
@@ -647,8 +659,8 @@ impl GpuSession<'_> {
         if shapes.is_empty() {
             return Ok(());
         }
-        let w = self.engine.width as i32;
-        let h = self.engine.height as i32;
+        let w = self.width as i32;
+        let h = self.height as i32;
         let lx = 16usize;
         let ly = 16usize;
 
@@ -696,7 +708,7 @@ impl GpuSession<'_> {
         bg_color: [u8; 4],
         shapes: &[GpuShape],
     ) -> Result<(), String> {
-        let total_pixels = (self.engine.width as usize) * (self.engine.height as usize);
+        let total_pixels = (self.width as usize) * (self.height as usize);
         let bg_r = bg_color[0] as f32;
         let bg_g = bg_color[1] as f32;
         let bg_b = bg_color[2] as f32;
@@ -732,8 +744,8 @@ impl GpuSession<'_> {
         self.engine.ctx.write_slice(&d_pixels, 0, &zeros)?;
 
         let count = shapes.len() as i32;
-        let w = self.engine.width as i32;
-        let h = self.engine.height as i32;
+        let w = self.width as i32;
+        let h = self.height as i32;
         self.k_vis.set_buf(0, &self.d_target_alpha)?;
         self.k_vis.set_buf(1, &d_shapes)?;
         self.k_vis.set_buf(2, &d_precomp)?;
@@ -768,7 +780,7 @@ impl GpuSession<'_> {
         if shapes.len() <= resume_prefix_drawables {
             return Ok(0);
         }
-        let total_pixels = (self.engine.width as usize) * (self.engine.height as usize);
+        let total_pixels = (self.width as usize) * (self.height as usize);
         let precomp = build_shape_precomp(shapes);
         let d_shapes = self.engine.ctx.alloc_rw(shapes.len() * std::mem::size_of::<GpuShape>())?;
         self.engine.ctx.write_slice(&d_shapes, 0, shapes)?;
@@ -777,8 +789,8 @@ impl GpuSession<'_> {
         let d_trans = self.engine.ctx.alloc_rw(total_pixels * 4)?;
 
         let count = shapes.len() as i32;
-        let w = self.engine.width as i32;
-        let h = self.engine.height as i32;
+        let w = self.width as i32;
+        let h = self.height as i32;
         self.k_top_owner.set_buf(0, &self.d_target_alpha)?;
         self.k_top_owner.set_buf(1, &d_shapes)?;
         self.k_top_owner.set_buf(2, &d_precomp)?;
@@ -790,8 +802,8 @@ impl GpuSession<'_> {
 
         let lx = 16usize;
         let ly = 16usize;
-        let gx = (((self.engine.width as usize) + lx - 1) / lx) * lx;
-        let gy = (((self.engine.height as usize) + ly - 1) / ly) * ly;
+        let gx = (((self.width as usize) + lx - 1) / lx) * lx;
+        let gy = (((self.height as usize) + ly - 1) / ly) * ly;
         self.k_top_owner.dispatch_2d([gx, gy], Some([lx, ly]))?;
 
         let n_polish = shapes.len() - resume_prefix_drawables;
@@ -1046,7 +1058,7 @@ impl GpuSession<'_> {
         let base_muts = (mutated_samples as usize / (4 * k)).clamp(64, MAX_HC_MUTANTS_PER_SEED);
         let round_scales: [f32; 6] = [1.0, 0.55, 0.28, 0.14, 0.07, 0.035];
         let round_mults: [f32; 6] = [1.0, 0.85, 0.70, 0.55, 0.45, 0.40];
-        let max_dim = self.engine.width.max(self.engine.height) as f32;
+        let max_dim = self.width.max(self.height) as f32;
         let max_drift: f32 = if k > 1 {
             20.0
         } else {
@@ -1112,8 +1124,8 @@ impl GpuSession<'_> {
         max_preview_size: u32,
         has_transparency: bool,
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        let w = self.engine.width;
-        let h = self.engine.height;
+        let w = self.width;
+        let h = self.height;
         let max_dim = w.max(h);
         let (pw, ph) = if max_preview_size > 0 && max_dim > max_preview_size {
             let ratio = max_preview_size as f64 / max_dim as f64;

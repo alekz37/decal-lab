@@ -12,6 +12,7 @@ from typing import Callable
 
 from PIL import Image
 
+from geometry_json import DRAWABLE_SHAPE_TYPES
 from generator_backend import GENERATOR_EXE, parse_settings
 from region_painter.ini_manager import modify_ini
 from region_painter.preview_renderer import (
@@ -288,7 +289,10 @@ def finalize_region_pass(prep):
                 pass
 
     if exe_output:
-        exe_drawables = [s for s in exe_output if s.get("type") in (1, 2, 4, 16, 32)]
+        exe_drawables = [
+            s for s in exe_output[1:]
+            if s.get("type") in DRAWABLE_SHAPE_TYPES
+        ]
         new_drawables = exe_drawables[num_pruned:num_pruned + region_layers]
     else:
         exe_drawables = []
@@ -299,7 +303,10 @@ def finalize_region_pass(prep):
     # Merge: original full shapes + extracted new shapes.
     _t = time.time()
     bg = original[0] if original else (exe_output[0] if exe_output else None)
-    original_drawables = [s for s in original if s.get("type") in (1, 2, 4, 16, 32)]
+    original_drawables = [
+        s for s in original[1:]
+        if s.get("type") in DRAWABLE_SHAPE_TYPES
+    ]
     merged_drawables = original_drawables + new_drawables
     merged = ([bg] + merged_drawables) if bg is not None else merged_drawables
     print(f"[finalize_region_pass] merge shapes: {time.time() - _t:.3f}s "
