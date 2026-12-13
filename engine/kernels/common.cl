@@ -269,7 +269,7 @@ inline void shape_bbox_sc(
 
 inline void shape_params_from_wh(
     int stype, int ew, int eh,
-    float *w_param, float *h_param
+    __local float *w_param, __local float *h_param
 ) {
     float fw = max(1.0f, (float)ew);
     float fh = max(1.0f, (float)eh);

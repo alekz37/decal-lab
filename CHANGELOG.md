@@ -5,6 +5,7 @@
 - **Turbo OpenCL Engine (`forza-painter-turbo`) — Region Paint & Alpha Transparency Fixes**
   - Fixed a regression in `main.rs` where the layer early-stop delta filter could trigger prematurely during resumed (`-resume`) Region Paint passes or high-detail transparent sprites, aborting useful layers early.
   - Updated `unpremultiply_if_black_matted` in `image_io.rs` so alpha-rim decontamination runs only when black matting is detected, preserving colored semi-transparent shadows and glows on straight-alpha PNGs.
+  - Fixed OpenCL 1.2 `__local float *` address-space qualifier in `shape_params_from_wh` (`engine/kernels/common.cl`) so `forza-painter-turbo.exe` compiles cleanly on strict OpenCL drivers (e.g., Intel Arc / AMD GPUs).
 - **Crop Studio & Boundary Masks (`crop_tools.py`, `app.py`, `main.py`, `crop_modal.js`)**
   - Fixed type-code JSON cropping for both Text Studio `scaled_trace` (`POSITION_SCALE=1.28`, `SIZE_SCALE=0.01`) and live FH6 `fh6_typecode_json_export_v1` (Y-up coordinates and scale), excluding boundary mask layers when computing logical canvas bounds and regenerating accurate boundary masks.
   - Counted opaque background layers in standard cropped JSON layer budgets (`total_fh6_layers` and `recommended_template`) and added the `+1 bg` hint in the Crop Studio estimate badge.

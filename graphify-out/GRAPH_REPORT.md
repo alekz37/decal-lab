@@ -1,10 +1,10 @@
 # Graph Report - forza-painter-fh6-enhanced  (2026-12-13)
 
 ## Corpus Check
-- 181 files · ~230,902 words
+- 181 files · ~231,770 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 1437 file(s) not represented in the graph (top: (none) 1404, .ini 15, .toml 9)
-- WARNING: 1437 of 3026 files seen (47%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
+- WARNING: 1437 of 3027 files seen (47%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
 - 2676 nodes · 6719 edges · 125 communities (102 shown, 23 thin omitted)
@@ -12,7 +12,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4861108d`
+- Built from commit: `ac67251c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -583,7 +583,7 @@ Nodes (3): build_generator_env(), _filtered_path(), TestGeneratorEnv
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `LiquidGlassController` connect `LiquidGlassController` to `test_draw_export.py`, `SelectionController`, `generator_backend.py`, `RegionPaintMixin`, `ExportMixin`, `tr`, `.get_initial_state`, `run`, `._log_line`, `_attach_drag_drop`, `load_ui_preferences`, `Any`, `self_updater.py`, `TextVinylMixin`, `controller.py`, `_app_helpers`, `geometry_json.py`?**
-  _High betweenness centrality (0.041) - this node is a cross-community bridge._
+  _High betweenness centrality (0.048) - this node is a cross-community bridge._
 - **Are the 11 inferred relationships involving `LiquidGlassController` (e.g. with `Technical Design` and `Tasks: Liquid Glass UI`) actually correct?**
   _`LiquidGlassController` has 11 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `ClProgram<'a>`, `forza-painter-turbo` to the rest of the system?**
@@ -591,7 +591,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `SelectionController` be split into smaller, more focused modules?**
   _Cohesion score 0.12096774193548387 - nodes in this community are weakly interconnected._
 - **Why does `ClProgram` connect `gpu_engine.rs` to `ClContext`, `opencl_ffi.rs`, `GpuShape`, `main.rs`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
+  _High betweenness centrality (0.034) - this node is a cross-community bridge._
 - **Are the 3 inferred relationships involving `tr()` (e.g. with `.test_failed_run_does_not_import_anything()` and `.test_stopped_run_does_not_import_anything()`) actually correct?**
   _`tr()` has 3 INFERRED edges - model-reasoned connections that need verification._
 - **Should `generator_backend.py` be split into smaller, more focused modules?**
