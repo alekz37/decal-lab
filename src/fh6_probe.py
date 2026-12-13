@@ -77,8 +77,7 @@ def iter_regions(pid, min_address=0x10000, max_address=0x7FFFFFFFFFFF, type_filt
         while address < max_address:
             result = kernel32.VirtualQueryEx(handle, address, ctypes.byref(info), ctypes.sizeof(info))
             if not result:
-                address += 0x10000
-                continue
+                break
             base = int(info.BaseAddress)
             size = int(info.RegionSize)
             type_ok = type_filter is None or int(info.Type) == type_filter

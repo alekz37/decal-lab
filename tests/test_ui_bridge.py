@@ -485,3 +485,41 @@ class TestLiquidGlassController:
         assert any(ev == "status" and d.get("state") == "failed" for ev, d in emitted)
         assert ctrl._acquire_game_io() is True
         ctrl._release_game_io()
+
+    def test_start_import_emits_failed_and_preserves_state_when_busy(self, isolated_prefs, monkeypatch, tmp_path):
+        ctrl = LiquidGlassController()
+        sample_json = tmp_path / "design.json"
+        sample_json.write_text('{"shapes":[]}', encoding="utf-8")
+        ctrl.json_files = [sample_json]
+        ctrl.layer_count = "77"
+        ctrl.count_address = "0x111"
+        emitted = []
+        ctrl._emit = lambda ev, data: emitted.append((ev, data))
+        monkeypatch.setattr(ctrl, "_ensure_live_game_pid", lambda game, pid_text: 4321)
+
+        # Busy lock must not mutate layer_count or count_address
+        assert ctrl._acquire_game_io() is True
+        try:
+            busy_res = ctrl.start_import({"layer_count": "999", "count_address": "0x999"})
+            assert busy_res["ok"] is False
+            assert ctrl.layer_count == "77"
+            assert ctrl.count_address == "0x111"
+        finally:
+            ctrl._release_game_io()
+
+        # Worker exception must release lock and emit failed status
+        def _boom(*_a, **_kw):
+            raise RuntimeError("import crashed")
+
+        monkeypatch.setattr(ctrl, "_import_worker", _boom)
+        res = ctrl.start_import({"layer_count": "10"})
+        assert res["ok"] is True
+
+        import time
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not any(ev == "status" and d.get("state") == "failed" for ev, d in emitted):
+            time.sleep(0.01)
+
+        assert any(ev == "status" and d.get("state") == "failed" for ev, d in emitted)
+        assert ctrl._acquire_game_io() is True
+        ctrl._release_game_io()

@@ -1970,8 +1970,6 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         game = str(payload.get("game") or self.selected_game or "fh6")
         pid_text = str(payload.get("pid_text") or self.selected_pid_label)
         layer_count = str(payload.get("layer_count") or "").strip()
-        self.selected_game = game
-        self.layer_count = layer_count
         pid = self._ensure_live_game_pid(game, pid_text)
         if not pid or not layer_count:
             self._log_line("PID and template layer count are required.")
@@ -1980,6 +1978,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             msg = "Another game memory operation is already running."
             self._log_line(msg)
             return {"ok": False, "error": msg}
+        self.selected_game = game
+        self.layer_count = layer_count
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
 
         def _worker():
@@ -2052,11 +2052,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         pid_text = str(payload.get("pid_text") or self.selected_pid_label)
         selected_json = str(payload.get("selected_json") or "")
         paths = [Path(selected_json)] if selected_json and Path(selected_json) in self.json_files else list(self.json_files)
-
-        self.selected_game = game
-        self.layer_count = layer_count
-        self.count_address = str(payload.get("count_address") or "")
-        self.table_address = str(payload.get("table_address") or "")
+        count_address = str(payload.get("count_address") or "")
+        table_address = str(payload.get("table_address") or "")
 
         pid = self._ensure_live_game_pid(game, pid_text)
         if not pid:
@@ -2066,13 +2063,23 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             self._log_line(msg)
             return {"ok": False, "error": msg}
 
+        self.selected_game = game
+        self.layer_count = layer_count
+        self.count_address = count_address
+        self.table_address = table_address
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
 
         def _run_import_guarded():
+            failed_exc: Exception | None = None
             try:
-                self._import_worker(game, pid, layer_count, paths, self.count_address, self.table_address)
+                self._import_worker(game, pid, layer_count, paths, count_address, table_address)
+            except Exception as exc:
+                failed_exc = exc
+                self._log_line(f"Import failed: {exc}")
             finally:
                 self._release_game_io()
+            if failed_exc is not None:
+                self._emit("status", {"state": "failed", "label": tr(self.lang, "failed")})
 
         threading.Thread(
             target=_run_import_guarded,

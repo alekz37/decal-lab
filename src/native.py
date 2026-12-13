@@ -80,6 +80,10 @@ def _get_handle(pid: int) -> wintypes.HANDLE:
             raise ProcessNotFoundError(
                 f"Failed to open process {pid}: {exc}"
             ) from exc
+        if not handle:
+            raise ProcessNotFoundError(
+                f"Failed to open process {pid}: {ctypes.WinError(ctypes.get_last_error())}"
+            )
         cache[pid] = handle
     return handle
 

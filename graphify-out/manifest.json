@@ -54,9 +54,9 @@
     "semantic_hash": ""
   },
   "src/fh6_probe.py": {
-    "mtime": 1796408441.5310993,
-    "seen": 1797178555.0897155,
-    "ast_hash": "83343e779312b4e26e9fd9d4b3bcf216",
+    "mtime": 1797198491.9018164,
+    "seen": 1797198505.1246474,
+    "ast_hash": "918ebac1710de63b3413776feee95c01",
     "semantic_hash": ""
   },
   "src/fh6_shape_catalog.py": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "src/native.py": {
-    "mtime": 1796408441.643021,
-    "seen": 1797178555.0897155,
-    "ast_hash": "3a88f9514854900098008303176649d1",
+    "mtime": 1797198491.9053254,
+    "seen": 1797198505.1266491,
+    "ast_hash": "d8d14db0dbcc69748511f8d5233b128f",
     "semantic_hash": ""
   },
   "src/pixel_art_geometry.py": {
@@ -9174,9 +9174,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/controller.py": {
-    "mtime": 1797198289.7800026,
-    "seen": 1797198304.6223857,
-    "ast_hash": "e2567404da68416b4a8b6484bff8d395",
+    "mtime": 1797198491.904325,
+    "seen": 1797198505.1333525,
+    "ast_hash": "fbaa71c8e55991c5bd9d288c8a7895c6",
     "semantic_hash": ""
   },
   "src/ui_bridge/webview_host.py": {
@@ -9228,9 +9228,9 @@
     "semantic_hash": ""
   },
   "tests/test_ui_bridge.py": {
-    "mtime": 1797198296.6529355,
-    "seen": 1797198304.6324499,
-    "ast_hash": "0ccce904821834f6bd77c5c623d9f369",
+    "mtime": 1797198497.33481,
+    "seen": 1797198505.143555,
+    "ast_hash": "514b97696384f44b3ca3b5744538c565",
     "semantic_hash": ""
   },
   "specs/003-liquid-glass-ui/plan.md": {
@@ -9276,9 +9276,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/region_mixin.py": {
-    "mtime": 1797117102.1706026,
-    "seen": 1797178555.0897155,
-    "ast_hash": "4b88dd97fd64811833611ab1fa6705f7",
+    "mtime": 1797198491.9073243,
+    "seen": 1797198505.1338773,
+    "ast_hash": "d46f35cde395266473383f9824ac6059",
     "semantic_hash": ""
   },
   "src/ui_bridge/text_mixin.py": {

@@ -254,8 +254,8 @@ class RegionPaintMixin:
     def region_stop(self) -> dict[str, Any]:
         with self._region_lock:
             was_running = bool(self.region_running)
+            proc = self.region_proc
         self.region_stop_event.set()
-        proc = self.region_proc
         if proc is not None:
             self._terminate_process(proc)
         self._log_line("Region Paint: stop requested.")
@@ -281,7 +281,8 @@ class RegionPaintMixin:
         )
         if proc is None:
             return False, "Shutdown"
-        self.region_proc = proc
+        with self._region_lock:
+            self.region_proc = proc
         self._register_generator_proc(proc)
         out_queue: queue.Queue[str | None] = queue.Queue()
 
@@ -340,7 +341,9 @@ class RegionPaintMixin:
                 time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
             reader.join(timeout=1)
         finally:
-            self.region_proc = None
+            with self._region_lock:
+                if self.region_proc is proc:
+                    self.region_proc = None
             self._unregister_process(proc)
             self._unregister_generator_proc(proc)
 
