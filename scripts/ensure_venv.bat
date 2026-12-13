@@ -19,7 +19,7 @@ if exist "%VENV_PYTHON%" (
 
 call :find_python
 if errorlevel 1 (
-    echo No usable Python was found. Install 64-bit Python 3.10 to 3.13, then run this again.
+    echo No usable Python was found. Install 64-bit Python 3.10 or newer - recommended: 3.15 - then run this again.
     exit /b 1
 )
 echo Creating project virtual environment: %VENV_DIR%
@@ -46,18 +46,11 @@ if errorlevel 1 goto Failed
 "%VENV_PYTHON%" -m pip install -r requirements.txt
 if errorlevel 1 goto Failed
 
-"%VENV_PYTHON%" -c "import sys; raise SystemExit(0 if sys.version_info < (3, 13) else 1)" >nul 2>nul
+echo.
+echo Installing optional preview dependencies for image/JSON preview...
+"%VENV_PYTHON%" -m pip install -r requirements-preview.txt
 if errorlevel 1 (
-    echo.
-    echo Optional preview dependencies were skipped on Python 3.13 or newer.
-    echo JSON generation and FH6 import can still run. If preview is required, install Python 3.12, delete .venv, then run this again.
-) else (
-    echo.
-    echo Installing optional preview dependencies for image/JSON preview...
-    "%VENV_PYTHON%" -m pip install -r requirements-preview.txt
-    if errorlevel 1 (
-        echo Optional preview dependencies failed. The app can still generate and import JSON.
-    )
+    echo Optional preview dependencies failed. The app can still generate and import JSON.
 )
 
 echo.
@@ -71,7 +64,7 @@ echo Dependency installation failed. Check the Python version and network, then 
 exit /b 1
 
 :find_python
-for %%V in (3.12 3.11 3.10 3.13) do (
+for %%V in (3.15 3.14 3.13 3.12 3.11 3.10) do (
     py -%%V -c "import sys; raise SystemExit(0 if sys.maxsize > 2**32 else 1)" >nul 2>nul
     if not errorlevel 1 (
         set "PYTHON_CMD=py -%%V"

@@ -223,13 +223,15 @@ def test_verify_pe_executable_and_resolve_target_and_sanitize_env(tmp_path):
     assert fixed_remove is False
 
     cleaned = su.sanitized_relaunch_env({
-        "PATH": "C:\\Windows",
-        "_MEIPASS": "C:\\Temp\\_MEI123",
-        "_MEIPASS2": "C:\\Temp\\_MEI456",
-        "_PYI_APPLICATION_HOME_DIR": "C:\\Temp",
+        "PATH": r"C:\Temp\_MEI123;C:\Temp\_MEI123\bin;C:\Windows",
+        "TCL_LIBRARY": r"C:\Temp\_MEI123\tcl",
+        "TK_LIBRARY": r"C:\Python\tk",
+        "_MEIPASS": r"C:\Temp\_MEI123",
+        "_MEIPASS2": r"C:\Temp\_MEI456",
+        "_PYI_APPLICATION_HOME_DIR": r"C:\Temp",
         "_PYI_PARENT_PROCESS_LEVEL": "1",
     })
-    assert cleaned == {"PATH": "C:\\Windows"}
+    assert cleaned == {"PATH": r"C:\Windows", "TK_LIBRARY": r"C:\Python\tk"}
 
 
 def test_safe_extract_zip_blocks_zip_slip_and_installs_frozen_and_portable(tmp_path, monkeypatch):
@@ -366,8 +368,140 @@ def test_frozen_updater_ps1_waits_on_bootloader_pid_and_retries_cleanup(tmp_path
         remove_old_exe=True,
         work_dir=tmp_path,
         cleanup_dir=tmp_path / "stage",
+        log_path=tmp_path / "runtime" / "last_update.log",
     )
     assert "$BootloaderPid = 2222" in ps1
     assert "$bootAlive" in ps1
+    assert "$BackupExe = Join-Path $CleanupDir 'backup.exe'" in ps1
+    assert "$TargetExe.bak" not in ps1
+    assert "$TargetExe.new" not in ps1
+    assert "Copy-Item -LiteralPath $StagedExe -Destination $TargetExe" in ps1
     assert "Remove-WithRetry $BackupExe" in ps1
     assert "Remove-WithRetry $CurrentExe" in ps1
+    assert "Write-UpdateLog" in ps1
+
+
+def test_frozen_updater_ps1_bom_non_ascii_and_execution(tmp_path, monkeypatch):
+    if su.os.name != "nt":
+        pytest.skip("Windows PowerShell test")
+
+    app_dir = tmp_path / "caffè"
+    app_dir.mkdir()
+    cur_exe = app_dir / "forza-painter-fh6-enhanced-v2.0.2.exe"
+    cur_exe.write_bytes(b"MZ" + b"\x00" * 70000)
+
+    new_bytes = b"MZ" + b"\x90" * 70000
+    monkeypatch.setattr(
+        su,
+        "download_update_asset",
+        lambda url, dest, **kw: (Path(dest).write_bytes(new_bytes), Path(dest))[1],
+    )
+    info = su.UpdateInfo(
+        status="available",
+        current="2.0.2",
+        latest="2.0.3",
+        asset_name="forza-painter-fh6-enhanced-v2.0.3.exe",
+        asset_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/download/v2.0.3/app.exe",
+        install_mode="frozen_exe",
+        can_auto_install=True,
+    )
+    monkeypatch.setattr(su.os, "getpid", lambda: 999999)
+    data_root = tmp_path / "data"
+    script_path = su.install_and_restart(
+        info,
+        root=app_dir,
+        data_root=data_root,
+        current_exe=cur_exe,
+        frozen=True,
+        spawn_helper=False,
+    )
+    raw = script_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+
+    # Replace Start-Process with a marker so PowerShell executes the real swap & logging without launching a dummy MZ.
+    ps1_text = script_path.read_text(encoding="utf-8-sig").replace(
+        "Start-Process -FilePath $TargetExe -WorkingDirectory $WorkDir",
+        "Write-Output 'LAUNCHED_OK'",
+    )
+    script_path.write_text(ps1_text, encoding="utf-8-sig")
+
+    proc = subprocess.run(
+        [su._resolve_powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "LAUNCHED_OK" in proc.stdout
+
+    target_exe = app_dir / "forza-painter-fh6-enhanced-v2.0.3.exe"
+    assert target_exe.is_file()
+    assert target_exe.read_bytes() == new_bytes
+    assert not cur_exe.exists()
+    assert list(app_dir.iterdir()) == [target_exe]
+
+    log_file = data_root / "runtime" / "last_update.log"
+    assert log_file.is_file()
+    log_text = log_file.read_text(encoding="utf-8-sig")
+    assert "Swapped executable successfully" in log_text
+
+
+def test_detect_bootloader_pid_ignores_access_denied(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(su.os, "getppid", lambda: 4321)
+    monkeypatch.setattr(su.sys, "_MEIPASS", str(tmp_path / "_MEI"), raising=False)
+
+    class _DeniedProc:
+        def __init__(self, pid):
+            pass
+
+        def exe(self):
+            raise psutil.AccessDenied(4321)
+
+    monkeypatch.setattr(psutil, "Process", _DeniedProc)
+    assert su._detect_pyinstaller_bootloader_pid(tmp_path / "app.exe", 9999, is_frozen=True) == 0
+
+
+def test_spawn_detached_powershell_flags_and_path(tmp_path, monkeypatch):
+    if su.os.name != "nt":
+        pytest.skip("Windows creationflags test")
+
+    captured = {}
+
+    def _fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return None
+
+    monkeypatch.setattr(su.subprocess, "Popen", _fake_popen)
+    script = tmp_path / "apply_update.ps1"
+    script.write_text("Write-Output ok", encoding="utf-8-sig")
+    su._spawn_detached_powershell(script, tmp_path)
+
+    flags = captured["kwargs"]["creationflags"]
+    assert flags & su.subprocess.CREATE_NO_WINDOW
+    assert flags & su.subprocess.CREATE_NEW_PROCESS_GROUP
+    assert not (flags & su.subprocess.DETACHED_PROCESS)
+    assert captured["cmd"][0].lower().endswith("powershell.exe")
+
+
+def test_cleanup_stale_updates_respects_min_age_and_writable_check(tmp_path, monkeypatch):
+    updates_dir = tmp_path / "runtime" / "updates"
+    fresh = updates_dir / "stage-fresh"
+    stale = updates_dir / "stage-stale"
+    fresh.mkdir(parents=True)
+    stale.mkdir(parents=True)
+    old_ts = time.time() - 600
+    su.os.utime(stale, (old_ts, old_ts))
+
+    su.cleanup_stale_updates(root=tmp_path, min_age_seconds=120.0)
+    assert fresh.exists()
+    assert not stale.exists()
+
+    def _deny_write(*_a, **_kw):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(su.Path, "write_bytes", _deny_write)
+    with pytest.raises(PermissionError, match="not writable"):
+        su._check_directory_writable(tmp_path)

@@ -18,6 +18,7 @@
 - **Draw Studio, Packaging & Localization (`draw.js`, `text.js`, `i18n.py`, `make_exe_release.ps1`)**
   - Eliminated overlapping alpha blotches on continuous semi-transparent brush and eraser strokes via stroke-buffer compositing, added symmetry support to flood fill, capped Undo history to a 160 MB pixel budget, and blocked Draw Studio shortcuts when preview/crop modals are open.
   - Fixed missing `text_trace_image` lookup in Text Studio Trace mode, filled missing `generate_backup_*`, `generate_output_folder`, and `full_shape_fresh_template_required` translations across locales, and added missing PyInstaller hidden imports (`PIL.ImageOps`, `crop_tools`, `ui_bridge.draw_mixin`).
+  - Upgraded runtime and one-file EXE packaging to Python 3.15.2, updated `scripts/ensure_venv.bat` for Python 3.15+ with preview dependencies enabled, and ensured zero temporary files or folders are created beside the executable during runtime or self-updating.
 
 ## v2.0.0 / 2026-12-04
 

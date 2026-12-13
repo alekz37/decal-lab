@@ -396,10 +396,28 @@ def resolve_frozen_target_exe(current_exe: Path, latest_version: str) -> tuple[P
 
 def sanitized_relaunch_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     src = os.environ if base_env is None else base_env
+    mei_roots: list[str] = []
+    for mei_key in ("_MEIPASS", "_MEIPASS2"):
+        for k, v in src.items():
+            if k.upper() == mei_key and v:
+                mei_roots.append(os.path.normcase(os.path.normpath(v)))
+
+    def _is_inside_mei(path_str: str) -> bool:
+        if not path_str or not mei_roots:
+            return False
+        norm = os.path.normcase(os.path.normpath(path_str))
+        return any(norm == root or norm.startswith(root + os.sep) for root in mei_roots)
+
     cleaned: dict[str, str] = {}
     for key, value in src.items():
         upper = key.upper()
         if upper in ("_MEIPASS", "_MEIPASS2") or upper.startswith("_PYI_"):
+            continue
+        if upper in ("TCL_LIBRARY", "TK_LIBRARY") and _is_inside_mei(value):
+            continue
+        if upper == "PATH" and mei_roots:
+            parts = [p for p in value.split(os.pathsep) if not _is_inside_mei(p)]
+            cleaned[key] = os.pathsep.join(parts)
             continue
         cleaned[key] = value
     return cleaned
@@ -428,6 +446,36 @@ def _ps_quote(path_or_text: str | Path) -> str:
     return "'" + str(path_or_text).replace("'", "''") + "'"
 
 
+def _resolve_powershell_exe() -> str:
+    sys_ps = (
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "System32"
+        / "WindowsPowerShell"
+        / "v1.0"
+        / "powershell.exe"
+    )
+    if sys_ps.is_file():
+        return str(sys_ps)
+    return shutil.which("powershell.exe") or "powershell.exe"
+
+
+def _check_directory_writable(directory: Path) -> None:
+    directory = Path(directory)
+    probe = directory / f".fp-update-write-test-{os.getpid()}.tmp"
+    try:
+        probe.write_bytes(b"")
+    except OSError as exc:
+        raise PermissionError(
+            f"Update directory is not writable: {directory}. "
+            "Move the executable to a writable folder or run as administrator."
+        ) from exc
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _detect_pyinstaller_bootloader_pid(
     current_exe: Path,
     pid: int,
@@ -450,9 +498,11 @@ def _detect_pyinstaller_bootloader_pid(
             str(current_exe.resolve())
         ):
             return ppid
-    except Exception:
+    except ImportError:
         if hasattr(sys, "_MEIPASS"):
             return ppid
+    except Exception:
+        return 0
     return 0
 
 
@@ -465,8 +515,10 @@ def build_frozen_updater_ps1(
     work_dir: Path,
     cleanup_dir: Path,
     bootloader_pid: int = 0,
+    log_path: Path | None = None,
 ) -> str:
     remove_old_flag = "$true" if remove_old_exe else "$false"
+    log_literal = _ps_quote(log_path) if log_path is not None else "''"
     return f"""$ErrorActionPreference = 'Stop'
 $ParentPid = {int(pid)}
 $BootloaderPid = {int(bootloader_pid)}
@@ -476,7 +528,22 @@ $TargetExe = {_ps_quote(target_exe)}
 $RemoveOldExe = {remove_old_flag}
 $WorkDir = {_ps_quote(work_dir)}
 $CleanupDir = {_ps_quote(cleanup_dir)}
-$BackupExe = "$TargetExe.bak"
+$LogPath = {log_literal}
+$BackupExe = Join-Path $CleanupDir 'backup.exe'
+
+function Write-UpdateLog($Message) {{
+    if (-not $LogPath) {{
+        return
+    }}
+    try {{
+        $logParent = Split-Path -Parent $LogPath
+        if ($logParent -and (-not (Test-Path -LiteralPath $logParent))) {{
+            New-Item -ItemType Directory -Path $logParent -Force | Out-Null
+        }}
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Add-Content -LiteralPath $LogPath -Value "[$stamp] $Message" -Encoding UTF8 -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
 
 function Remove-WithRetry($Path, [switch]$Recurse) {{
     for ($i = 0; $i -lt 10; $i++) {{
@@ -496,55 +563,73 @@ function Remove-WithRetry($Path, [switch]$Recurse) {{
     }}
 }}
 
-$deadline = (Get-Date).AddSeconds(30)
-while ((Get-Date) -lt $deadline) {{
-    $childAlive = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
-    $bootAlive = ($BootloaderPid -gt 0) -and (Get-Process -Id $BootloaderPid -ErrorAction SilentlyContinue)
-    if ((-not $childAlive) -and (-not $bootAlive)) {{
-        break
+try {{
+    Write-UpdateLog "Starting frozen update: pid=$ParentPid bootloader=$BootloaderPid current=$CurrentExe target=$TargetExe"
+
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {{
+        $childAlive = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
+        $bootAlive = ($BootloaderPid -gt 0) -and (Get-Process -Id $BootloaderPid -ErrorAction SilentlyContinue)
+        if ((-not $childAlive) -and (-not $bootAlive)) {{
+            break
+        }}
+        Start-Sleep -Milliseconds 150
     }}
-    Start-Sleep -Milliseconds 150
-}}
-Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 300
 
-$swapped = $false
-$swapDeadline = (Get-Date).AddSeconds(30)
-while ((Get-Date) -lt $swapDeadline) {{
-    try {{
-        if (Test-Path -LiteralPath $BackupExe) {{
-            Remove-Item -LiteralPath $BackupExe -Force -ErrorAction Stop
+    $swapped = $false
+    $attempt = 0
+    $lastSwapError = ''
+    $swapDeadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $swapDeadline) {{
+        $attempt++
+        try {{
+            if (Test-Path -LiteralPath $BackupExe) {{
+                Remove-Item -LiteralPath $BackupExe -Force -ErrorAction Stop
+            }}
+            if (Test-Path -LiteralPath $TargetExe) {{
+                Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force -ErrorAction Stop
+            }}
+            Copy-Item -LiteralPath $StagedExe -Destination $TargetExe -Force -ErrorAction Stop
+            $swapped = $true
+            break
+        }} catch {{
+            $lastSwapError = $_.Exception.Message
+            if ($attempt -eq 1) {{
+                Write-UpdateLog "Swap retry ($attempt): $lastSwapError"
+            }}
+            if ((-not (Test-Path -LiteralPath $TargetExe)) -and (Test-Path -LiteralPath $BackupExe)) {{
+                try {{ Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue }} catch {{}}
+            }}
+            Start-Sleep -Milliseconds 250
         }}
-        if (Test-Path -LiteralPath $TargetExe) {{
-            Move-Item -LiteralPath $TargetExe -Destination $BackupExe -Force -ErrorAction Stop
-        }}
-        Move-Item -LiteralPath $StagedExe -Destination $TargetExe -Force -ErrorAction Stop
-        $swapped = $true
-        break
-    }} catch {{
-        if ((-not (Test-Path -LiteralPath $TargetExe)) -and (Test-Path -LiteralPath $BackupExe)) {{
-            try {{ Move-Item -LiteralPath $BackupExe -Destination $TargetExe -Force -ErrorAction SilentlyContinue }} catch {{}}
-        }}
-        Start-Sleep -Milliseconds 250
     }}
+
+    if (-not $swapped) {{
+        throw "Failed to replace executable at $TargetExe ($lastSwapError)"
+    }}
+
+    Write-UpdateLog "Swapped executable successfully to $TargetExe"
+
+    Remove-WithRetry $BackupExe
+    if ($RemoveOldExe -and ($CurrentExe -ne $TargetExe)) {{
+        Remove-WithRetry $CurrentExe
+    }}
+
+    Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue
+    Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
+    Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
+
+    Write-UpdateLog "Launching $TargetExe"
+    Start-Process -FilePath $TargetExe -WorkingDirectory $WorkDir
+    Write-UpdateLog "Launched $TargetExe"
+
+    Start-Sleep -Milliseconds 500
+    Remove-WithRetry $CleanupDir -Recurse
+}} catch {{
+    Write-UpdateLog "ERROR: $($_.Exception.Message)"
+    throw
 }}
-
-if (-not $swapped) {{
-    throw "Failed to replace executable at $TargetExe"
-}}
-
-Remove-WithRetry $BackupExe
-if ($RemoveOldExe -and ($CurrentExe -ne $TargetExe)) {{
-    Remove-WithRetry $CurrentExe
-}}
-
-Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue
-Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
-Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
-
-Start-Process -FilePath $TargetExe -WorkingDirectory $WorkDir
-
-Start-Sleep -Milliseconds 500
-Remove-WithRetry $CleanupDir -Recurse
 """
 
 
@@ -555,9 +640,11 @@ def build_source_relaunch_ps1(
     work_dir: Path,
     staged_dir: Path | None = None,
     cleanup_dir: Path | None = None,
+    log_path: Path | None = None,
 ) -> str:
     staged_literal = _ps_quote(staged_dir) if staged_dir is not None else "''"
     cleanup_literal = _ps_quote(cleanup_dir) if cleanup_dir is not None else "''"
+    log_literal = _ps_quote(log_path) if log_path is not None else "''"
     preserved_ps = ", ".join(_ps_quote(name) for name in sorted(_PRESERVED_ROOT_ENTRIES))
     return f"""$ErrorActionPreference = 'Stop'
 $ParentPid = {int(pid)}
@@ -566,50 +653,74 @@ $AppPy = {_ps_quote(app_py)}
 $WorkDir = {_ps_quote(work_dir)}
 $StagedDir = {staged_literal}
 $CleanupDir = {cleanup_literal}
+$LogPath = {log_literal}
 $Preserved = @({preserved_ps})
 
-$deadline = (Get-Date).AddSeconds(30)
-while ((Get-Date) -lt $deadline) {{
-    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{
-        break
+function Write-UpdateLog($Message) {{
+    if (-not $LogPath) {{
+        return
     }}
-    Start-Sleep -Milliseconds 150
-}}
-Start-Sleep -Milliseconds 250
-
-if ($StagedDir -and (Test-Path -LiteralPath $StagedDir)) {{
-    Get-ChildItem -LiteralPath $StagedDir -Force | ForEach-Object {{
-        if ($Preserved -contains $_.Name.ToLowerInvariant()) {{
-            return
+    try {{
+        $logParent = Split-Path -Parent $LogPath
+        if ($logParent -and (-not (Test-Path -LiteralPath $logParent))) {{
+            New-Item -ItemType Directory -Path $logParent -Force | Out-Null
         }}
-        $dest = Join-Path $WorkDir $_.Name
-        if ($_.PSIsContainer) {{
-            if ($_.Name -ieq 'config') {{
-                $srcTurbo = Join-Path $_.FullName 'settings\\turbo'
-                if (Test-Path -LiteralPath $srcTurbo) {{
-                    $dstTurbo = Join-Path $WorkDir 'config\\settings\\turbo'
-                    New-Item -ItemType Directory -Path $dstTurbo -Force | Out-Null
-                    Copy-Item -Path (Join-Path $srcTurbo '*') -Destination $dstTurbo -Recurse -Force
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Add-Content -LiteralPath $LogPath -Value "[$stamp] $Message" -Encoding UTF8 -ErrorAction SilentlyContinue
+    }} catch {{}}
+}}
+
+try {{
+    Write-UpdateLog "Starting source relaunch: pid=$ParentPid work=$WorkDir"
+
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {{
+        if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{
+            break
+        }}
+        Start-Sleep -Milliseconds 150
+    }}
+    Start-Sleep -Milliseconds 250
+
+    if ($StagedDir -and (Test-Path -LiteralPath $StagedDir)) {{
+        Get-ChildItem -LiteralPath $StagedDir -Force | ForEach-Object {{
+            if ($Preserved -contains $_.Name.ToLowerInvariant()) {{
+                return
+            }}
+            $dest = Join-Path $WorkDir $_.Name
+            if ($_.PSIsContainer) {{
+                if ($_.Name -ieq 'config') {{
+                    $srcTurbo = Join-Path $_.FullName 'settings\\turbo'
+                    if (Test-Path -LiteralPath $srcTurbo) {{
+                        $dstTurbo = Join-Path $WorkDir 'config\\settings\\turbo'
+                        New-Item -ItemType Directory -Path $dstTurbo -Force | Out-Null
+                        Copy-Item -Path (Join-Path $srcTurbo '*') -Destination $dstTurbo -Recurse -Force
+                    }}
+                }} else {{
+                    Copy-Item -LiteralPath $_.FullName -Destination $WorkDir -Recurse -Force
                 }}
             }} else {{
-                Copy-Item -LiteralPath $_.FullName -Destination $WorkDir -Recurse -Force
+                Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
             }}
-        }} else {{
-            Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
         }}
     }}
-}}
 
-Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue
-Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
-Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
+    Remove-Item Env:_MEIPASS -ErrorAction SilentlyContinue
+    Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
+    Get-ChildItem Env:_PYI_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
 
-$argLine = '"' + $AppPy + '"'
-Start-Process -FilePath $PythonExe -ArgumentList $argLine -WorkingDirectory $WorkDir
+    $argLine = '"' + $AppPy + '"'
+    Write-UpdateLog "Launching $PythonExe $argLine"
+    Start-Process -FilePath $PythonExe -ArgumentList $argLine -WorkingDirectory $WorkDir
+    Write-UpdateLog "Launched source app"
 
-if ($CleanupDir -and (Test-Path -LiteralPath $CleanupDir)) {{
-    Start-Sleep -Milliseconds 500
-    Remove-Item -LiteralPath $CleanupDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($CleanupDir -and (Test-Path -LiteralPath $CleanupDir)) {{
+        Start-Sleep -Milliseconds 500
+        Remove-Item -LiteralPath $CleanupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+}} catch {{
+    Write-UpdateLog "ERROR: $($_.Exception.Message)"
+    throw
 }}
 """
 
@@ -619,11 +730,10 @@ def _spawn_detached_powershell(script_path: Path, work_dir: Path) -> None:
     if os.name == "nt":
         creationflags = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         )
     cmd = [
-        "powershell.exe",
+        _resolve_powershell_exe(),
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
@@ -686,12 +796,15 @@ def _git_pull_fast_forward(root: Path) -> None:
         raise RuntimeError(pull_proc.stderr.strip() or "git pull --ff-only failed")
 
 
-def cleanup_stale_updates(root: Path = DATA_ROOT) -> None:
+def cleanup_stale_updates(root: Path = DATA_ROOT, min_age_seconds: float = 120.0) -> None:
     updates_dir = Path(root) / "runtime" / "updates"
     if not updates_dir.is_dir():
         return
+    cutoff = time.time() - max(0.0, float(min_age_seconds))
     for entry in updates_dir.iterdir():
         try:
+            if min_age_seconds > 0 and entry.stat().st_mtime > cutoff:
+                continue
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
             else:
@@ -715,6 +828,7 @@ def install_and_restart(
     stage_base = Path(data_root) if data_root is not None else (DATA_ROOT if root == ROOT else root)
     stage_dir = stage_base / "runtime" / "updates" / f"stage-{int(time.time())}"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    log_path = stage_base / "runtime" / "last_update.log"
     pid = os.getpid()
 
     def _emit(payload: dict[str, Any]) -> None:
@@ -761,6 +875,7 @@ def install_and_restart(
 
         verify_pe_executable(staged_exe)
         active_exe = Path(current_exe) if current_exe is not None else Path(sys.executable).resolve()
+        _check_directory_writable(active_exe.parent)
         target_exe, remove_old = resolve_frozen_target_exe(active_exe, info.latest)
         bootloader_pid = _detect_pyinstaller_bootloader_pid(active_exe, pid, is_frozen=frozen)
         script_path = stage_dir / "apply_update.ps1"
@@ -774,11 +889,12 @@ def install_and_restart(
                 work_dir=active_exe.parent,
                 cleanup_dir=stage_dir,
                 bootloader_pid=bootloader_pid,
+                log_path=log_path,
             ),
-            encoding="utf-8",
+            encoding="utf-8-sig",
         )
         if spawn_helper:
-            _spawn_detached_powershell(script_path, active_exe.parent)
+            _spawn_detached_powershell(script_path, stage_dir)
         _emit({"status": "restarting", "percent": 100.0})
         return script_path
 
@@ -794,8 +910,9 @@ def install_and_restart(
                 work_dir=root,
                 staged_dir=None,
                 cleanup_dir=stage_dir,
+                log_path=log_path,
             ),
-            encoding="utf-8",
+            encoding="utf-8-sig",
         )
         if spawn_helper:
             _spawn_detached_powershell(script_path, root)
@@ -825,8 +942,9 @@ def install_and_restart(
             work_dir=root,
             staged_dir=extracted_root,
             cleanup_dir=stage_dir,
+            log_path=log_path,
         ),
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     if spawn_helper:
         _spawn_detached_powershell(script_path, root)

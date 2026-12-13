@@ -552,11 +552,15 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 time.sleep(0.45)
                 self.shutdown()
                 if self._window is not None:
+                    fallback_exit = threading.Timer(2.5, os._exit, args=(0,))
+                    fallback_exit.daemon = True
+                    fallback_exit.start()
                     try:
                         self._window.destroy()
                     except Exception:
-                        pass
-                os._exit(0)
+                        os._exit(0)
+                else:
+                    os._exit(0)
             except Exception as exc:
                 err_payload = {
                     **info.to_dict(),
