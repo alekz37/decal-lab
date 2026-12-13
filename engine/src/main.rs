@@ -7,7 +7,7 @@ mod json_io;
 mod metrics;
 mod opencl_ffi;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -23,7 +23,7 @@ use batch_select::{
 use cli::{parse_args, CliArgs};
 use gpu_engine::{
     gpu_shape_to_record, prim_index, shape_record_to_gpu, GpuEngine, GpuSession, GpuShape,
-    MAX_CANDIDATES_PER_STEP, NUM_PRIMS,
+    PendingPreview, MAX_CANDIDATES_PER_STEP, NUM_PRIMS,
 };
 use image_io::{load_subject_mask, load_target_image_with_dims, save_preview_rgba_png};
 use ini::GeneratorSettings;
@@ -133,6 +133,110 @@ impl PreviewWorker {
 impl Drop for PreviewWorker {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+struct CheckpointQueue {
+    queue: VecDeque<(PathBuf, Vec<ShapeRecord>, u32, u32)>,
+    stop: bool,
+    error: Option<String>,
+}
+
+struct CheckpointWorker {
+    state: Arc<(Mutex<CheckpointQueue>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl CheckpointWorker {
+    fn new() -> Self {
+        let state = Arc::new((
+            Mutex::new(CheckpointQueue {
+                queue: VecDeque::new(),
+                stop: false,
+                error: None,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        let handle = thread::spawn(move || loop {
+            let job = {
+                let mut guard = worker_state.0.lock().unwrap();
+                while guard.queue.is_empty() && !guard.stop {
+                    guard = worker_state.1.wait(guard).unwrap();
+                }
+                if let Some(item) = guard.queue.pop_front() {
+                    Some(item)
+                } else if guard.stop {
+                    None
+                } else {
+                    continue;
+                }
+            };
+            let Some((ckpt_path, snapshot, cur_layer, stop_at)) = job else {
+                break;
+            };
+            match save_geometry_atomic(&ckpt_path, &snapshot) {
+                Ok(()) => {
+                    println!(
+                        "[{}/{}] Saved geometry checkpoint: {}",
+                        cur_layer,
+                        stop_at,
+                        ckpt_path.display()
+                    );
+                    flush_stdout();
+                }
+                Err(err) => {
+                    let mut guard = worker_state.0.lock().unwrap();
+                    if guard.error.is_none() {
+                        guard.error = Some(err);
+                    }
+                }
+            }
+        });
+        Self {
+            state,
+            handle: Some(handle),
+        }
+    }
+
+    fn submit(
+        &self,
+        ckpt_path: PathBuf,
+        snapshot: Vec<ShapeRecord>,
+        cur_layer: u32,
+        stop_at: u32,
+    ) -> Result<(), String> {
+        let mut guard = self.state.0.lock().unwrap();
+        if let Some(ref err) = guard.error {
+            return Err(err.clone());
+        }
+        guard
+            .queue
+            .push_back((ckpt_path, snapshot, cur_layer, stop_at));
+        self.state.1.notify_one();
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        {
+            let mut guard = self.state.0.lock().unwrap();
+            guard.stop = true;
+            self.state.1.notify_all();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        let mut guard = self.state.0.lock().unwrap();
+        if let Some(err) = guard.error.take() {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CheckpointWorker {
+    fn drop(&mut self) {
+        let _ = self.finish();
     }
 }
 
@@ -574,6 +678,8 @@ fn run_single_job(
         .preview_path
         .as_ref()
         .map(|prev_path| PreviewWorker::new(prev_path.clone()));
+    let mut checkpoint_worker = CheckpointWorker::new();
+    let mut pending_preview: Option<PendingPreview<'_>> = None;
 
     let mut cur_layer = (shapes.len().saturating_sub(1)) as u32;
     let policy = BatchPolicy::default();
@@ -592,6 +698,14 @@ fn run_single_job(
     session.update_prim_cdf(&cdf_buf)?;
 
     while cur_layer < stop_at {
+        if pending_preview.as_ref().is_some_and(|p| p.is_ready()) {
+            if let Some(prev) = pending_preview.take() {
+                let (pw, ph, rgba, pl, ps) = prev.finish()?;
+                if let Some(ref worker) = preview_worker {
+                    worker.submit(rgba, pw, ph, pl, ps);
+                }
+            }
+        }
         // Contribution-threshold occlusion pruning on fresh (non-resumed) runs.
         if !is_resumed && effective_prune_passes > 0 && stop_at >= 200 {
             let trigger = (cull_stage == 0 && cur_layer >= (stop_at * 60) / 100)
@@ -610,14 +724,47 @@ fn run_single_job(
                     let recent_guard = (gpu_drawables.len() * 88) / 100;
                     // Strictly lossless threshold: 0 visible pixels OR < 1.0 effective pixel across <= 3 px
                     let min_contrib = 256u32;
+                    let mut cull_mask = vec![false; gpu_drawables.len()];
+                    let mut weak_pool: Vec<(usize, u32)> = Vec::new();
+                    for (idx, &(contrib_q, vis_px)) in stats.iter().enumerate() {
+                        let is_invisible = vis_px == 0;
+                        let is_low_impact = idx < recent_guard && contrib_q < min_contrib && vis_px <= 3;
+                        if is_invisible || is_low_impact {
+                            cull_mask[idx] = true;
+                        } else if idx < recent_guard && vis_px <= 160 && contrib_q < 4096 {
+                            weak_pool.push((idx, contrib_q));
+                        }
+                    }
+
+                    if !weak_pool.is_empty() {
+                        weak_pool.sort_by_key(|&(_, cq)| cq);
+                        weak_pool.truncate(64);
+                        let cand_indices: Vec<i32> = weak_pool.iter().map(|&(idx, _)| idx as i32).collect();
+                        let deltas = session.compute_layer_removal_deltas(&gpu_drawables, &cand_indices)?;
+                        let max_weak = ((stop_at / 50) as usize).clamp(4, 20);
+                        let mut accepted_weak: Vec<GpuShape> = Vec::with_capacity(max_weak);
+                        for (&(idx, _), &rem_delta) in weak_pool.iter().zip(deltas.iter()) {
+                            if accepted_weak.len() >= max_weak {
+                                break;
+                            }
+                            if rem_delta.is_finite() && rem_delta <= 0.0 {
+                                let sh = gpu_drawables[idx];
+                                let overlaps = accepted_weak.iter().any(|k| {
+                                    !(sh.bx1 < k.bx0 || k.bx1 < sh.bx0 || sh.by1 < k.by0 || k.by1 < sh.by0)
+                                });
+                                if !overlaps {
+                                    cull_mask[idx] = true;
+                                    accepted_weak.push(sh);
+                                }
+                            }
+                        }
+                    }
 
                     let mut kept_records = Vec::with_capacity(shapes.len());
                     let mut kept_gpu = Vec::with_capacity(gpu_drawables.len());
                     kept_records.push(shapes[0].clone());
-                    for (idx, &(contrib_q, vis_px)) in stats.iter().enumerate() {
-                        let is_invisible = vis_px == 0;
-                        let is_low_impact = idx < recent_guard && contrib_q < min_contrib && vis_px <= 3;
-                        if !is_invisible && !is_low_impact {
+                    for (idx, &culled_flag) in cull_mask.iter().enumerate() {
+                        if !culled_flag {
                             kept_records.push(shapes[idx + 1].clone());
                             kept_gpu.push(gpu_drawables[idx]);
                         }
@@ -883,13 +1030,7 @@ fn run_single_job(
                 saved_checkpoints.insert(cur_layer);
                 let ckpt_path =
                     PathBuf::from(format!("{}.{}.json", out_prefix.display(), cur_layer));
-                save_geometry_atomic(&ckpt_path, &shapes)?;
-                println!(
-                    "[{}/{}] Saved geometry checkpoint: {}",
-                    cur_layer,
-                    stop_at,
-                    ckpt_path.display()
-                );
+                checkpoint_worker.submit(ckpt_path, shapes.clone(), cur_layer, stop_at)?;
             }
             if settings.preview_every > 0
                 && (cur_layer % settings.preview_every == 0 || cur_layer == stop_at)
@@ -904,15 +1045,29 @@ fn run_single_job(
                         .map(|t| t.elapsed() >= Duration::from_millis(300))
                         .unwrap_or(true);
                 if allow_write {
-                    let (pw, ph, rgba) =
-                        session.read_preview_rgba(settings.max_preview_size, has_transparency)?;
-                    worker.submit(rgba, pw, ph, cur_layer, stop_at);
+                    if let Some(prev) = pending_preview.take() {
+                        let (pw, ph, rgba, pl, ps) = prev.finish()?;
+                        worker.submit(rgba, pw, ph, pl, ps);
+                    }
+                    pending_preview = Some(session.enqueue_preview_rgba(
+                        settings.max_preview_size,
+                        has_transparency,
+                        cur_layer,
+                        stop_at,
+                    )?);
                     last_preview_write = Some(Instant::now());
                     last_preview_layer = Some(cur_layer);
                 }
             }
         }
         flush_stdout();
+    }
+
+    if let Some(prev) = pending_preview.take() {
+        let (pw, ph, rgba, pl, ps) = prev.finish()?;
+        if let Some(ref worker) = preview_worker {
+            worker.submit(rgba, pw, ph, pl, ps);
+        }
     }
 
     // Post-pass in-place Oklab color polish (strictly preserving resume prefix)
@@ -925,6 +1080,7 @@ fn run_single_job(
             .collect();
         if gpu_drawables.len() == shapes.len() - 1 {
             let changed = session.post_polish_colors(
+                bg_color,
                 &mut gpu_drawables,
                 resume_prefix_drawables,
                 settings.posterize_levels,
@@ -933,16 +1089,14 @@ fn run_single_job(
                 for (i, gsh) in gpu_drawables.iter().enumerate().skip(resume_prefix_drawables) {
                     shapes[i + 1].color = [gsh.r, gsh.g, gsh.b, gsh.a];
                 }
-                if preview_worker.is_some() || args.metrics {
-                    session.reset_canvas_and_rasterize(bg_color, &gpu_drawables)?;
-                    last_preview_layer = None;
-                }
+                last_preview_layer = None;
                 println!("[{}/{}] Post-pass color polish refined {} layer(s)", cur_layer, stop_at, changed);
                 flush_stdout();
             }
         }
     }
 
+    checkpoint_worker.finish()?;
     let final_json = PathBuf::from(format!("{}.json", out_prefix.display()));
     save_geometry_atomic(&final_json, &shapes)?;
 
@@ -1012,8 +1166,9 @@ fn run() -> Result<(), String> {
             )
         })?;
         let mut results = Vec::with_capacity(manifest.jobs.len());
-        for job in manifest.jobs {
+        for (idx, job) in manifest.jobs.into_iter().enumerate() {
             let job_id = job.id.clone();
+            let job_id_marker = job_id.clone().unwrap_or_else(|| idx.to_string());
             let job_args = CliArgs {
                 image_path: job.image,
                 settings_path: job.settings.or_else(|| args.settings_path.clone()),
@@ -1044,7 +1199,12 @@ fn run() -> Result<(), String> {
                 metrics: job.metrics.unwrap_or(args.metrics),
                 batch_manifest: None,
             };
-            results.push(run_single_job(&engine, &program, &job_args, job_id)?);
+            println!("BATCH_JOB_START:{idx}:{job_id_marker}");
+            flush_stdout();
+            let res = run_single_job(&engine, &program, &job_args, job_id)?;
+            println!("BATCH_JOB_DONE:{idx}:{job_id_marker}");
+            flush_stdout();
+            results.push(res);
         }
         let batch_json = serde_json::to_string(&results)
             .map_err(|e| format!("failed to serialize batch results: {e}"))?;
@@ -1097,5 +1257,46 @@ mod tests {
         assert!(bandit.weights[0][0] > skewed_ell);
         let sum: f32 = bandit.weights[0].iter().sum();
         assert!((sum - 1.0).abs() < 1e-4, "weights sum {sum} != 1.0");
+    }
+
+    #[test]
+    fn checkpoint_worker_saves_fifo_and_surfaces_errors() {
+        let dir = std::env::temp_dir().join(format!("fp_ckpt_worker_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p1 = dir.join("out.10.json");
+        let p2 = dir.join("out.20.json");
+        let s1 = vec![ShapeRecord {
+            shape_type: 1,
+            data: vec![0.0, 0.0, 10.0, 10.0],
+            color: [1, 2, 3, 255],
+            score: 0.0,
+        }];
+        let mut s2 = s1.clone();
+        s2.push(ShapeRecord {
+            shape_type: 16,
+            data: vec![5.0, 5.0, 3.0, 2.0, 0.0],
+            color: [4, 5, 6, 200],
+            score: -1.5,
+        });
+
+        let mut worker = CheckpointWorker::new();
+        worker.submit(p1.clone(), s1.clone(), 10, 20).unwrap();
+        worker.submit(p2.clone(), s2.clone(), 20, 20).unwrap();
+        worker.finish().unwrap();
+
+        assert_eq!(load_resume_shapes(&p1).unwrap(), s1);
+        assert_eq!(load_resume_shapes(&p2).unwrap(), s2);
+
+        // Error propagation: parent path is a regular file so create_dir_all/File::create fails.
+        let blocking_file = dir.join("not_a_dir");
+        fs::write(&blocking_file, b"x").unwrap();
+        let bad_path = blocking_file.join("out.30.json");
+        let mut err_worker = CheckpointWorker::new();
+        err_worker.submit(bad_path, s1, 30, 30).unwrap();
+        assert!(err_worker.finish().is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -576,16 +576,15 @@ __kernel void compute_layer_visibility(
     }
 }
 
-// Compute topmost visible layer index and above-transmittance per pixel for exact post-pass color polish.
-// Stores top_owner[idx] = layer index (or -1 if none / occluded by multiple semi-transparent layers without dominant owner)
-// and top_trans[idx] = transmittance of layers strictly above top_owner[idx].
-__kernel void compute_top_owner_map(
+// Compute top-4 contributing layers per pixel and their exact linear derivatives
+// w_eff = trans_above * eff_a for multi-layer post-pass color polish and error-delta pruning.
+__kernel void compute_top_contributors_map(
     __global const uchar *target_alpha,
     __global const GpuShape *shapes,
     __global const float4 *shape_precomp,
     int num_shapes,
-    __global int *top_owner,
-    __global float *top_trans,
+    __global int4 *top_idx,
+    __global float4 *top_weight,
     int img_w,
     int img_h
 ) {
@@ -594,13 +593,14 @@ __kernel void compute_top_owner_map(
     if (px >= img_w || py >= img_h) return;
     int idx = py * img_w + px;
     if (target_alpha[idx] < 128) {
-        top_owner[idx] = -1;
-        top_trans[idx] = 0.0f;
+        top_idx[idx] = (int4)(-1, -1, -1, -1);
+        top_weight[idx] = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
-    int owner = -1;
-    float o_trans = 0.0f;
+    int idx4[4] = {-1, -1, -1, -1};
+    float w4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int slot = 0;
     float trans = 1.0f;
     for (int s_i = num_shapes - 1; s_i >= 0; --s_i) {
         GpuShape sh = shapes[s_i];
@@ -623,42 +623,52 @@ __kernel void compute_top_owner_map(
 
         if (mask > 0.0f) {
             float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
-            if (owner < 0 && eff_a >= 0.99f && trans >= 0.70f) {
-                // Opaque unoccluded (or mildly veiled) top hit: C_final = (1-trans)*C_above + trans * sh_rgb
-                owner = s_i;
-                o_trans = trans;
-                break;
+            float w_eff = trans * eff_a;
+            if (w_eff >= 0.03f && slot < 4) {
+                idx4[slot] = s_i;
+                w4[slot] = w_eff;
+                slot++;
             }
             trans *= (1.0f - eff_a);
-            if (trans <= 0.10f) {
+            if (trans <= 0.02f || slot >= 4) {
                 break;
             }
         }
     }
-    top_owner[idx] = owner;
-    top_trans[idx] = o_trans;
+    top_idx[idx] = (int4)(idx4[0], idx4[1], idx4[2], idx4[3]);
+    top_weight[idx] = (float4)(w4[0], w4[1], w4[2], w4[3]);
 }
 
-// Re-solve exact Oklab-optimal RGB color for nearly-opaque unoccluded layers in parallel (1 workgroup per layer).
-// Only updates layers where exact new Oklab error < old Oklab error on owned pixels!
+inline float lookup_top_weight(int4 ti, float4 tw, int s_i) {
+    if (ti.x == s_i) return tw.x;
+    if (ti.y == s_i) return tw.y;
+    if (ti.z == s_i) return tw.z;
+    if (ti.w == s_i) return tw.w;
+    return 0.0f;
+}
+
+// Re-solve optimal RGB color for opaque, semi-transparent, and gradient layers
+// using Top-4 per-pixel contributor weights. Only accepts changes that strictly reduce Oklab error.
 __kernel void polish_layer_colors_pass(
+    __global const uchar4 *target_rgba,
     __global const float4 *target_lab,
     __global const float4 *canvas_rgb,
-    __global const int *top_owner,
-    __global const float *top_trans,
+    __global const int4 *top_idx,
+    __global const float4 *top_weight,
     __global GpuShape *shapes,
     int resume_prefix_len,
     int num_shapes,
     int img_w,
     int img_h,
-    int posterize_levels
+    int posterize_levels,
+    float semi_damp
 ) {
     int s_i = get_group_id(0) + resume_prefix_len;
     if (s_i >= num_shapes) return;
     int lid = get_local_id(0);
 
     GpuShape sh = shapes[s_i];
-    if (sh.a < 254 || is_gradient_shape(sh.shape_type) || sh.shape_type == 1) return;
+    if (sh.a == 0 || sh.shape_type == 1) return;
 
     int bx0 = max(0, sh.bx0);
     int by0 = max(0, sh.by0);
@@ -670,50 +680,54 @@ __kernel void polish_layer_colors_pass(
 
     int area = bw * bh;
     int stride = (area > 8192) ? clamp((int)ceil(native_sqrt((float)area / 8192.0f)), 1, 8) : 1;
+    int off_s = stride >> 1;
     int nx = (bw + stride - 1) / stride;
     int ny = (bh + stride - 1) / stride;
     int scount = nx * ny;
 
     float3 old_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
-    float3 ref_lab = rgb255_to_oklab(old_rgb.x, old_rgb.y, old_rgb.z);
 
-    __local float smem[5][EVAL_WG_SIZE];
-    float s_w = 0.0f;
-    float s_tL = 0.0f, s_tA = 0.0f, s_tB = 0.0f;
+    __local float smem[6][EVAL_WG_SIZE];
+    float s_w2 = 0.0f;
+    float s_wdR = 0.0f, s_wdG = 0.0f, s_wdB = 0.0f;
+    float s_weff = 0.0f;
     float s_old_err = 0.0f;
 
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
         int gy = k / nx;
         int gx = k - gy * nx;
-        int px = bx0 + gx * stride;
-        int py = by0 + gy * stride;
+        int px = min(bx1, bx0 + gx * stride + off_s);
+        int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
-        if (top_owner[idx] == s_i) {
+        float w_eff = lookup_top_weight(top_idx[idx], top_weight[idx], s_i);
+        if (w_eff > 0.0f) {
             float4 tl = target_lab[idx];
             if (tl.w > 0.0f) {
-                float tr = top_trans[idx];
-                float w = tl.w * tr * tr;
-                float3 t_adj = (tl.xyz - ref_lab) / max(0.35f, tr);
-                s_w += w;
-                s_tL += w * t_adj.x;
-                s_tA += w * t_adj.y;
-                s_tB += w * t_adj.z;
                 float4 crgb = canvas_rgb[idx];
+                uchar4 trgba = target_rgba[idx];
+                float pw = tl.w * w_eff;
+                float pw2 = pw * w_eff;
+                s_w2 += pw2;
+                s_wdR += pw * ((float)trgba.x - crgb.x);
+                s_wdG += pw * ((float)trgba.y - crgb.y);
+                s_wdB += pw * ((float)trgba.z - crgb.z);
+                s_weff += pw;
                 s_old_err += tl.w * perceptual_energy(rgb255_to_oklab(crgb.x, crgb.y, crgb.z), tl.xyz);
             }
         }
     }
 
-    smem[0][lid] = s_w;
-    smem[1][lid] = s_tL;
-    smem[2][lid] = s_tA;
-    smem[3][lid] = s_tB;
-    smem[4][lid] = s_old_err;
+    smem[0][lid] = s_w2;
+    smem[1][lid] = s_wdR;
+    smem[2][lid] = s_wdG;
+    smem[3][lid] = s_wdB;
+    smem[4][lid] = s_weff;
+    smem[5][lid] = s_old_err;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
-            for (int c = 0; c < 5; ++c) {
+            for (int c = 0; c < 6; ++c) {
                 smem[c][lid] += smem[c][lid + off];
             }
         }
@@ -723,13 +737,19 @@ __kernel void polish_layer_colors_pass(
     __local float3 l_new_rgb;
     __local int l_has_cand;
     if (lid == 0) {
-        float tot_w = smem[0][0];
-        if (tot_w < 2.0f) {
+        float tot_w2 = smem[0][0];
+        if (tot_w2 < 0.25f) {
             l_has_cand = 0;
         } else {
             l_has_cand = 1;
-            float3 s_lab = ref_lab + (float3)(smem[1][0], smem[2][0], smem[3][0]) / tot_w;
-            float3 rgb = round(oklab_to_rgb255(s_lab));
+            float mean_w = tot_w2 / max(1e-5f, smem[4][0]);
+            float damp = (mean_w >= 0.70f) ? 1.0f : semi_damp;
+            float inv_w2 = damp / tot_w2;
+            float3 rgb = (float3)(
+                clamp(round(old_rgb.x + smem[1][0] * inv_w2), 0.0f, 255.0f),
+                clamp(round(old_rgb.y + smem[2][0] * inv_w2), 0.0f, 255.0f),
+                clamp(round(old_rgb.z + smem[3][0] * inv_w2), 0.0f, 255.0f)
+            );
             rgb.x = quantize_channel(rgb.x, posterize_levels);
             rgb.y = quantize_channel(rgb.y, posterize_levels);
             rgb.z = quantize_channel(rgb.z, posterize_levels);
@@ -749,15 +769,15 @@ __kernel void polish_layer_colors_pass(
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
         int gy = k / nx;
         int gx = k - gy * nx;
-        int px = bx0 + gx * stride;
-        int py = by0 + gy * stride;
+        int px = min(bx1, bx0 + gx * stride + off_s);
+        int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
-        if (top_owner[idx] == s_i) {
+        float w_eff = lookup_top_weight(top_idx[idx], top_weight[idx], s_i);
+        if (w_eff > 0.0f) {
             float4 tl = target_lab[idx];
             if (tl.w > 0.0f) {
-                float tr = top_trans[idx];
                 float4 crgb = canvas_rgb[idx];
-                float3 nrgb = crgb.xyz + tr * (new_rgb - old_rgb);
+                float3 nrgb = clamp(crgb.xyz + w_eff * (new_rgb - old_rgb), 0.0f, 255.0f);
                 s_new_err += tl.w * perceptual_energy(rgb255_to_oklab(nrgb.x, nrgb.y, nrgb.z), tl.xyz);
             }
         }
@@ -771,10 +791,138 @@ __kernel void polish_layer_colors_pass(
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    if (lid == 0 && smem[0][0] < smem[4][0] - 1e-3f) {
+    if (lid == 0 && smem[0][0] < smem[5][0] - 1e-3f) {
         sh.r = (uchar)clamp(new_rgb.x, 0.0f, 255.0f);
         sh.g = (uchar)clamp(new_rgb.y, 0.0f, 255.0f);
         sh.b = (uchar)clamp(new_rgb.z, 0.0f, 255.0f);
         shapes[s_i] = sh;
+    }
+}
+
+__kernel void reduce_total_canvas_error(
+    __global const float4 *target_lab,
+    __global const float4 *canvas_lab,
+    int total_pixels,
+    __global float *partial_sums
+) {
+    int lid = get_local_id(0);
+    int gid = get_group_id(0);
+    int stride = get_num_groups(0) * 256;
+
+    __local float l_sum[256];
+    float acc = 0.0f;
+    for (int i = gid * 256 + lid; i < total_pixels; i += stride) {
+        if (target_lab[i].w > 0.0f) {
+            acc += canvas_lab[i].w;
+        }
+    }
+    l_sum[lid] = acc;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    for (int off = 128; off > 0; off >>= 1) {
+        if (lid < off) {
+            l_sum[lid] += l_sum[lid + off];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (lid == 0) {
+        partial_sums[gid] = l_sum[0];
+    }
+}
+
+// Estimate exact leave-one-out Oklab error delta when removing candidate weak layers.
+// Negative or zero delta means removing the layer does not hurt (or improves) canvas accuracy.
+__kernel void compute_layer_removal_deltas(
+    __global const float4 *target_lab,
+    __global const float4 *canvas_rgb,
+    __global const float4 *canvas_lab,
+    __global const int4 *top_idx,
+    __global const float4 *top_weight,
+    __global const GpuShape *shapes,
+    __global const int *cand_indices,
+    int num_cands,
+    __global float *deltas_out,
+    int img_w,
+    int img_h
+) {
+    int c = get_group_id(0);
+    if (c >= num_cands) return;
+    int lid = get_local_id(0);
+
+    int s_i = cand_indices[c];
+    GpuShape sh = shapes[s_i];
+    if (sh.a == 0 || sh.shape_type == 1) {
+        if (lid == 0) deltas_out[c] = 1e30f;
+        return;
+    }
+
+    int bx0 = max(0, sh.bx0);
+    int by0 = max(0, sh.by0);
+    int bx1 = min(img_w - 1, sh.bx1);
+    int by1 = min(img_h - 1, sh.by1);
+    int bw = bx1 - bx0 + 1;
+    int bh = by1 - by0 + 1;
+    if (bw <= 0 || bh <= 0) {
+        if (lid == 0) deltas_out[c] = 1e30f;
+        return;
+    }
+
+    int area = bw * bh;
+    int stride = (area > 16384) ? clamp((int)ceil(native_sqrt((float)area / 16384.0f)), 1, 8) : 1;
+    int off_s = stride >> 1;
+    int nx = (bw + stride - 1) / stride;
+    int ny = (bh + stride - 1) / stride;
+    int scount = nx * ny;
+    float3 sh_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
+
+    __local float smem_d[EVAL_WG_SIZE];
+    __local int smem_f[EVAL_WG_SIZE];
+
+    float s_delta = 0.0f;
+    int s_flags = 0; // bit 0 = seen, bit 1 = ambiguous (w_eff >= 0.995)
+
+    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
+        int gy = k / nx;
+        int gx = k - gy * nx;
+        int px = min(bx1, bx0 + gx * stride + off_s);
+        int py = min(by1, by0 + gy * stride + off_s);
+        int idx = py * img_w + px;
+        float w_eff = lookup_top_weight(top_idx[idx], top_weight[idx], s_i);
+        if (w_eff > 0.0f) {
+            s_flags |= 1;
+            if (w_eff >= 0.995f) {
+                s_flags |= 2;
+            } else {
+                float4 tl = target_lab[idx];
+                if (tl.w > 0.0f) {
+                    float4 crgb = canvas_rgb[idx];
+                    float3 rgb_wo = clamp((crgb.xyz - w_eff * sh_rgb) / (1.0f - w_eff), 0.0f, 255.0f);
+                    float e_wo = tl.w * perceptual_energy(rgb255_to_oklab(rgb_wo.x, rgb_wo.y, rgb_wo.z), tl.xyz);
+                    s_delta += (e_wo - canvas_lab[idx].w);
+                }
+            }
+        }
+    }
+
+    smem_d[lid] = s_delta;
+    smem_f[lid] = s_flags;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+        if (lid < off) {
+            smem_d[lid] += smem_d[lid + off];
+            smem_f[lid] |= smem_f[lid + off];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+
+    if (lid == 0) {
+        int flags = smem_f[0];
+        if ((flags & 2) != 0 || (flags & 1) == 0) {
+            deltas_out[c] = 1e30f;
+        } else {
+            float area_scale = (float)area / max(1.0f, (float)scount);
+            deltas_out[c] = smem_d[0] * area_scale;
+        }
     }
 }

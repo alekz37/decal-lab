@@ -1,7 +1,8 @@
 use crate::batch_select::adaptive_pad;
 use crate::image_io::{compute_outside_distance_field, LoadedImage};
 use crate::json_io::ShapeRecord;
-use crate::opencl_ffi::{ClBuffer, ClContext, ClKernel, ClProgram};
+use crate::opencl_ffi::{ClBuffer, ClContext, ClEvent, ClKernel, ClProgram};
+use std::cell::RefCell;
 
 pub const NUM_PRIMS: usize = 10;
 
@@ -458,6 +459,11 @@ impl GpuEngine {
             width: img.width,
             height: img.height,
             grid_size,
+            st_prim_cdf: RefCell::new(StagingSlot::with_capacity(2 * NUM_PRIMS)),
+            st_rast_shapes: RefCell::new(StagingSlot::with_capacity(64)),
+            st_dirty_boxes: RefCell::new(StagingSlot::with_capacity(64 * 4)),
+            st_hc_seeds: RefCell::new(StagingSlot::with_capacity(128)),
+            st_hc_orig_boxes: RefCell::new(StagingSlot::with_capacity(128 * 4)),
             d_target_rgba,
             d_target_lab,
             d_target_alpha,
@@ -487,8 +493,10 @@ impl GpuEngine {
             k_rast: prog.kernel("rasterize_shapes_region")?,
             k_reset: prog.kernel("reset_canvas_to_bg")?,
             k_vis: prog.kernel("compute_layer_visibility")?,
-            k_top_owner: prog.kernel("compute_top_owner_map")?,
+            k_top_owner: prog.kernel("compute_top_contributors_map")?,
             k_polish: prog.kernel("polish_layer_colors_pass")?,
+            k_total_err: prog.kernel("reduce_total_canvas_error")?,
+            k_rem_delta: prog.kernel("compute_layer_removal_deltas")?,
             k_update_pw,
             k_pw_reduce,
             k_pw_scale,
@@ -565,11 +573,86 @@ impl GpuEngine {
     }
 }
 
+struct StagingSlot<'a, T> {
+    // Declare `event` before `buf` and wait in Drop so host memory stays valid until DMA completes.
+    event: Option<ClEvent<'a>>,
+    buf: Vec<T>,
+}
+
+impl<'a, T: Copy> StagingSlot<'a, T> {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            event: None,
+            buf: Vec::with_capacity(cap),
+        }
+    }
+
+    fn write(
+        &mut self,
+        ctx: &'a ClContext,
+        d_buf: &ClBuffer<'a>,
+        data: &[T],
+    ) -> Result<(), String> {
+        if let Some(ev) = self.event.take() {
+            ev.wait()?;
+        }
+        self.buf.clear();
+        self.buf.extend_from_slice(data);
+        self.event = unsafe { ctx.write_slice_async(d_buf, 0, &self.buf)? };
+        Ok(())
+    }
+}
+
+impl<T> Drop for StagingSlot<'_, T> {
+    fn drop(&mut self) {
+        if let Some(ev) = self.event.take() {
+            let _ = ev.wait();
+        }
+    }
+}
+
+pub struct PendingPreview<'a> {
+    pw: u32,
+    ph: u32,
+    cur_layer: u32,
+    stop_at: u32,
+    // Declare `event` before `buf` and wait in Drop so `buf` outlives the async readback.
+    event: Option<ClEvent<'a>>,
+    buf: Vec<u8>,
+}
+
+impl PendingPreview<'_> {
+    pub fn is_ready(&self) -> bool {
+        self.event.as_ref().map(|e| e.is_complete()).unwrap_or(true)
+    }
+
+    pub fn finish(mut self) -> Result<(u32, u32, Vec<u8>, u32, u32), String> {
+        if let Some(ev) = self.event.take() {
+            ev.wait()?;
+        }
+        let buf = std::mem::take(&mut self.buf);
+        Ok((self.pw, self.ph, buf, self.cur_layer, self.stop_at))
+    }
+}
+
+impl Drop for PendingPreview<'_> {
+    fn drop(&mut self) {
+        if let Some(ev) = self.event.take() {
+            let _ = ev.wait();
+        }
+    }
+}
+
 pub struct GpuSession<'a> {
     engine: &'a GpuEngine,
     pub width: u32,
     pub height: u32,
     pub grid_size: u32,
+    st_prim_cdf: RefCell<StagingSlot<'a, f32>>,
+    st_rast_shapes: RefCell<StagingSlot<'a, GpuShape>>,
+    st_dirty_boxes: RefCell<StagingSlot<'a, i32>>,
+    st_hc_seeds: RefCell<StagingSlot<'a, GpuShape>>,
+    st_hc_orig_boxes: RefCell<StagingSlot<'a, i32>>,
     #[allow(dead_code)]
     d_target_rgba: ClBuffer<'a>,
     #[allow(dead_code)]
@@ -609,6 +692,8 @@ pub struct GpuSession<'a> {
     k_vis: ClKernel<'a>,
     k_top_owner: ClKernel<'a>,
     k_polish: ClKernel<'a>,
+    k_total_err: ClKernel<'a>,
+    k_rem_delta: ClKernel<'a>,
     k_update_pw: ClKernel<'a>,
     k_pw_reduce: ClKernel<'a>,
     k_pw_scale: ClKernel<'a>,
@@ -616,7 +701,7 @@ pub struct GpuSession<'a> {
     k_preview: ClKernel<'a>,
 }
 
-impl GpuSession<'_> {
+impl<'a> GpuSession<'a> {
     fn normalize_pixel_weights(&self) -> Result<(), String> {
         let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
@@ -691,7 +776,9 @@ impl GpuSession<'_> {
     }
 
     pub fn update_prim_cdf(&self, cdf: &[f32; 2 * NUM_PRIMS]) -> Result<(), String> {
-        self.engine.ctx.write_slice(&self.d_prim_cdf, 0, cdf)
+        self.st_prim_cdf
+            .borrow_mut()
+            .write(&self.engine.ctx, &self.d_prim_cdf, cdf)
     }
 
     pub fn rasterize_shapes(&self, shapes: &[GpuShape]) -> Result<(), String> {
@@ -730,7 +817,9 @@ impl GpuSession<'_> {
             let gx = ((bw + lx - 1) / lx) * lx;
             let gy = ((bh + ly - 1) / ly) * ly;
 
-            self.engine.ctx.write_slice(&self.d_rast_shapes, 0, chunk)?;
+            self.st_rast_shapes
+                .borrow_mut()
+                .write(&self.engine.ctx, &self.d_rast_shapes, chunk)?;
             let count = chunk.len() as i32;
             self.k_rast.set_val(4, &count)?;
             self.k_rast.set_val(6, &ux0)?;
@@ -777,10 +866,8 @@ impl GpuSession<'_> {
         let d_shapes = self.engine.ctx.alloc_ro_copy(shapes)?;
         let d_precomp = self.engine.ctx.alloc_ro_copy(&precomp)?;
         let zeros = vec![0u32; shapes.len()];
-        let d_contrib = self.engine.ctx.alloc_rw(shapes.len() * std::mem::size_of::<u32>())?;
-        let d_pixels = self.engine.ctx.alloc_rw(shapes.len() * std::mem::size_of::<u32>())?;
-        self.engine.ctx.write_slice(&d_contrib, 0, &zeros)?;
-        self.engine.ctx.write_slice(&d_pixels, 0, &zeros)?;
+        let d_contrib = self.engine.ctx.alloc_rw_copy(&zeros)?;
+        let d_pixels = self.engine.ctx.alloc_rw_copy(&zeros)?;
 
         let count = shapes.len() as i32;
         let w = self.width as i32;
@@ -810,22 +897,38 @@ impl GpuSession<'_> {
         Ok(contrib.into_iter().zip(pixels).collect())
     }
 
-    pub fn post_polish_colors(
+    pub fn compute_total_canvas_error(&self) -> Result<f64, String> {
+        let total_pixels = (self.width as usize) * (self.height as usize);
+        let total_i32 = total_pixels as i32;
+        let num_groups = 256usize;
+        let wg = 256usize;
+        let d_partial = self.engine.ctx.alloc_rw(num_groups * 4)?;
+        self.k_total_err.set_buf(0, &self.d_target_lab)?;
+        self.k_total_err.set_buf(1, &self.d_canvas_lab)?;
+        self.k_total_err.set_val(2, &total_i32)?;
+        self.k_total_err.set_buf(3, &d_partial)?;
+        self.k_total_err.dispatch_1d(num_groups * wg, Some(wg))?;
+        let mut partial = vec![0.0f32; num_groups];
+        self.engine.ctx.read_slice(&d_partial, 0, &mut partial)?;
+        Ok(partial.iter().map(|&v| v as f64).sum())
+    }
+
+    pub fn compute_layer_removal_deltas(
         &self,
-        shapes: &mut [GpuShape],
-        resume_prefix_drawables: usize,
-        posterize_levels: u32,
-    ) -> Result<usize, String> {
-        if shapes.len() <= resume_prefix_drawables {
-            return Ok(0);
+        shapes: &[GpuShape],
+        cand_indices: &[i32],
+    ) -> Result<Vec<f32>, String> {
+        if cand_indices.is_empty() || shapes.is_empty() {
+            return Ok(vec![1e30f32; cand_indices.len()]);
         }
         let total_pixels = (self.width as usize) * (self.height as usize);
         let precomp = build_shape_precomp(shapes);
-        let d_shapes = self.engine.ctx.alloc_rw(shapes.len() * std::mem::size_of::<GpuShape>())?;
-        self.engine.ctx.write_slice(&d_shapes, 0, shapes)?;
+        let d_shapes = self.engine.ctx.alloc_ro_copy(shapes)?;
         let d_precomp = self.engine.ctx.alloc_ro_copy(&precomp)?;
-        let d_owner = self.engine.ctx.alloc_rw(total_pixels * 4)?;
-        let d_trans = self.engine.ctx.alloc_rw(total_pixels * 4)?;
+        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+        let d_cands = self.engine.ctx.alloc_ro_copy(cand_indices)?;
+        let d_deltas = self.engine.ctx.alloc_rw(cand_indices.len() * 4)?;
 
         let count = shapes.len() as i32;
         let w = self.width as i32;
@@ -834,8 +937,8 @@ impl GpuSession<'_> {
         self.k_top_owner.set_buf(1, &d_shapes)?;
         self.k_top_owner.set_buf(2, &d_precomp)?;
         self.k_top_owner.set_val(3, &count)?;
-        self.k_top_owner.set_buf(4, &d_owner)?;
-        self.k_top_owner.set_buf(5, &d_trans)?;
+        self.k_top_owner.set_buf(4, &d_top_idx)?;
+        self.k_top_owner.set_buf(5, &d_top_weight)?;
         self.k_top_owner.set_val(6, &w)?;
         self.k_top_owner.set_val(7, &h)?;
 
@@ -845,40 +948,123 @@ impl GpuSession<'_> {
         let gy = (((self.height as usize) + ly - 1) / ly) * ly;
         self.k_top_owner.dispatch_2d([gx, gy], Some([lx, ly]))?;
 
-        let n_polish = shapes.len() - resume_prefix_drawables;
+        let n_cands = cand_indices.len() as i32;
+        let wg = self.engine.eval_wg_size;
+        self.k_rem_delta.set_buf(0, &self.d_target_lab)?;
+        self.k_rem_delta.set_buf(1, &self.d_canvas_rgb)?;
+        self.k_rem_delta.set_buf(2, &self.d_canvas_lab)?;
+        self.k_rem_delta.set_buf(3, &d_top_idx)?;
+        self.k_rem_delta.set_buf(4, &d_top_weight)?;
+        self.k_rem_delta.set_buf(5, &d_shapes)?;
+        self.k_rem_delta.set_buf(6, &d_cands)?;
+        self.k_rem_delta.set_val(7, &n_cands)?;
+        self.k_rem_delta.set_buf(8, &d_deltas)?;
+        self.k_rem_delta.set_val(9, &w)?;
+        self.k_rem_delta.set_val(10, &h)?;
+        self.k_rem_delta.dispatch_1d(cand_indices.len() * wg, Some(wg))?;
+
+        let mut deltas = vec![0.0f32; cand_indices.len()];
+        self.engine.ctx.read_slice(&d_deltas, 0, &mut deltas)?;
+        Ok(deltas)
+    }
+
+    pub fn post_polish_colors(
+        &self,
+        bg_color: [u8; 4],
+        shapes: &mut [GpuShape],
+        resume_prefix_drawables: usize,
+        posterize_levels: u32,
+    ) -> Result<usize, String> {
+        if shapes.len() <= resume_prefix_drawables {
+            return Ok(0);
+        }
+        let total_pixels = (self.width as usize) * (self.height as usize);
+        let err_0 = self.compute_total_canvas_error()?;
+        let precomp = build_shape_precomp(shapes);
+        let d_shapes = self.engine.ctx.alloc_rw_copy(shapes)?;
+        let d_precomp = self.engine.ctx.alloc_ro_copy(&precomp)?;
+        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+
+        let count = shapes.len() as i32;
+        let w = self.width as i32;
+        let h = self.height as i32;
+        self.k_top_owner.set_buf(0, &self.d_target_alpha)?;
+        self.k_top_owner.set_buf(1, &d_shapes)?;
+        self.k_top_owner.set_buf(2, &d_precomp)?;
+        self.k_top_owner.set_val(3, &count)?;
+        self.k_top_owner.set_buf(4, &d_top_idx)?;
+        self.k_top_owner.set_buf(5, &d_top_weight)?;
+        self.k_top_owner.set_val(6, &w)?;
+        self.k_top_owner.set_val(7, &h)?;
+
+        let lx = 16usize;
+        let ly = 16usize;
+        let gx = (((self.width as usize) + lx - 1) / lx) * lx;
+        let gy = (((self.height as usize) + ly - 1) / ly) * ly;
+        self.k_top_owner.dispatch_2d([gx, gy], Some([lx, ly]))?;
+
         let wg = self.engine.eval_wg_size;
         let post_i = posterize_levels as i32;
-        self.k_polish.set_buf(0, &self.d_target_lab)?;
-        self.k_polish.set_buf(1, &self.d_canvas_rgb)?;
-        self.k_polish.set_buf(2, &d_owner)?;
-        self.k_polish.set_buf(3, &d_trans)?;
-        self.k_polish.set_buf(4, &d_shapes)?;
-        self.k_polish.set_val(6, &count)?;
-        self.k_polish.set_val(7, &w)?;
-        self.k_polish.set_val(8, &h)?;
-        self.k_polish.set_val(9, &post_i)?;
+        self.k_polish.set_buf(0, &self.d_target_rgba)?;
+        self.k_polish.set_buf(1, &self.d_target_lab)?;
+        self.k_polish.set_buf(2, &self.d_canvas_rgb)?;
+        self.k_polish.set_buf(3, &d_top_idx)?;
+        self.k_polish.set_buf(4, &d_top_weight)?;
+        self.k_polish.set_buf(5, &d_shapes)?;
+        self.k_polish.set_val(7, &count)?;
+        self.k_polish.set_val(8, &w)?;
+        self.k_polish.set_val(9, &h)?;
+        self.k_polish.set_val(10, &post_i)?;
 
-        let mut offset = resume_prefix_drawables;
-        while offset < shapes.len() {
-            let batch = (shapes.len() - offset).min(128);
-            let off_i = offset as i32;
-            self.k_polish.set_val(5, &off_i)?;
-            self.k_polish.dispatch_1d(batch * wg, Some(wg))?;
-            offset += batch;
-            if offset < shapes.len() {
-                self.engine.ctx.flush()?;
+        let mut committed = shapes.to_vec();
+        let mut best_err = err_0;
+        let mut updated = vec![GpuShape::default(); shapes.len()];
+
+        for &semi_damp in &[0.65f32, 0.50f32] {
+            self.k_polish.set_val(11, &semi_damp)?;
+            let mut offset = resume_prefix_drawables;
+            while offset < committed.len() {
+                let batch = (committed.len() - offset).min(128);
+                let off_i = offset as i32;
+                self.k_polish.set_val(6, &off_i)?;
+                self.k_polish.dispatch_1d(batch * wg, Some(wg))?;
+                offset += batch;
+                if offset < committed.len() {
+                    self.engine.ctx.flush()?;
+                }
+            }
+
+            self.engine.ctx.read_slice(&d_shapes, 0, &mut updated)?;
+            let pass_changed = (resume_prefix_drawables..committed.len()).any(|i| {
+                updated[i].r != committed[i].r
+                    || updated[i].g != committed[i].g
+                    || updated[i].b != committed[i].b
+            });
+            if !pass_changed {
+                break;
+            }
+
+            self.reset_canvas_and_rasterize(bg_color, &updated)?;
+            let err_new = self.compute_total_canvas_error()?;
+            if err_new < best_err {
+                best_err = err_new;
+                committed.copy_from_slice(&updated);
+            } else {
+                self.reset_canvas_and_rasterize(bg_color, &committed)?;
+                break;
             }
         }
-        let _ = n_polish;
 
-        let mut updated = vec![GpuShape::default(); shapes.len()];
-        self.engine.ctx.read_slice(&d_shapes, 0, &mut updated)?;
         let mut changed = 0usize;
         for i in resume_prefix_drawables..shapes.len() {
-            if updated[i].r != shapes[i].r || updated[i].g != shapes[i].g || updated[i].b != shapes[i].b {
-                shapes[i].r = updated[i].r;
-                shapes[i].g = updated[i].g;
-                shapes[i].b = updated[i].b;
+            if committed[i].r != shapes[i].r
+                || committed[i].g != shapes[i].g
+                || committed[i].b != shapes[i].b
+            {
+                shapes[i].r = committed[i].r;
+                shapes[i].g = committed[i].g;
+                shapes[i].b = committed[i].b;
                 changed += 1;
             }
         }
@@ -898,7 +1084,9 @@ impl GpuSession<'_> {
                     boxes.push(sh.bx1);
                     boxes.push(sh.by1);
                 }
-                self.engine.ctx.write_slice(&self.d_dirty_boxes, 0, &boxes)?;
+                self.st_dirty_boxes
+                    .borrow_mut()
+                    .write(&self.engine.ctx, &self.d_dirty_boxes, &boxes)?;
                 (1, list.len() as i32)
             }
             _ => (0, 0),
@@ -1003,7 +1191,9 @@ impl GpuSession<'_> {
         let grad_i: i32 = if enable_gradients { 1 } else { 0 };
         let skew_i: i32 = if enable_skew { 1 } else { 0 };
 
-        self.engine.ctx.write_slice(&self.d_hc_seeds, 0, &shapes[..n])?;
+        self.st_hc_seeds
+            .borrow_mut()
+            .write(&self.engine.ctx, &self.d_hc_seeds, &shapes[..n])?;
         self.k_hc.set_val(5, &n_i)?;
         self.k_hc.set_val(6, &muts_i)?;
         self.k_hc.set_val(7, &zero_f)?;
@@ -1053,7 +1243,9 @@ impl GpuSession<'_> {
         let grad_i: i32 = if enable_gradients { 1 } else { 0 };
         let skew_i: i32 = if enable_skew { 1 } else { 0 };
 
-        self.engine.ctx.write_slice(&self.d_hc_seeds, 0, &shapes[..n])?;
+        self.st_hc_seeds
+            .borrow_mut()
+            .write(&self.engine.ctx, &self.d_hc_seeds, &shapes[..n])?;
         self.k_hc.set_val(5, &n_i)?;
         self.k_hc.set_val(6, &muts_i)?;
         self.k_hc.set_val(7, &neg_one_f)?;
@@ -1111,7 +1303,9 @@ impl GpuSession<'_> {
         let grad_i: i32 = if enable_gradients { 1 } else { 0 };
         let skew_i: i32 = if enable_skew { 1 } else { 0 };
 
-        self.engine.ctx.write_slice(&self.d_hc_seeds, 0, &seeds[..k])?;
+        self.st_hc_seeds
+            .borrow_mut()
+            .write(&self.engine.ctx, &self.d_hc_seeds, &seeds[..k])?;
         if k > 1 {
             let mut boxes = Vec::with_capacity(k * 4);
             for s in &seeds[..k] {
@@ -1121,7 +1315,9 @@ impl GpuSession<'_> {
                 boxes.push(s.bx1 + pad);
                 boxes.push(s.by1 + pad);
             }
-            self.engine.ctx.write_slice(&self.d_hc_orig_boxes, 0, &boxes)?;
+            self.st_hc_orig_boxes
+                .borrow_mut()
+                .write(&self.engine.ctx, &self.d_hc_orig_boxes, &boxes)?;
         }
 
         self.k_hc.set_val(5, &k_i)?;
@@ -1158,11 +1354,11 @@ impl GpuSession<'_> {
         Ok(())
     }
 
-    pub fn read_preview_rgba(
+    fn dispatch_preview_kernel(
         &self,
         max_preview_size: u32,
         has_transparency: bool,
-    ) -> Result<(u32, u32, Vec<u8>), String> {
+    ) -> Result<(u32, u32), String> {
         let w = self.width;
         let h = self.height;
         let max_dim = w.max(h);
@@ -1188,10 +1384,44 @@ impl GpuSession<'_> {
         let gx = (((pw as usize) + lx - 1) / lx) * lx;
         let gy = (((ph as usize) + ly - 1) / ly) * ly;
         self.k_preview.dispatch_2d([gx, gy], Some([lx, ly]))?;
+        Ok((pw, ph))
+    }
 
+    pub fn read_preview_rgba(
+        &self,
+        max_preview_size: u32,
+        has_transparency: bool,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let (pw, ph) = self.dispatch_preview_kernel(max_preview_size, has_transparency)?;
         let mut out = vec![0u8; (pw as usize) * (ph as usize) * 4];
         self.engine.ctx.read_slice(&self.d_preview_rgba, 0, &mut out)?;
         Ok((pw, ph, out))
+    }
+
+    pub fn enqueue_preview_rgba(
+        &self,
+        max_preview_size: u32,
+        has_transparency: bool,
+        cur_layer: u32,
+        stop_at: u32,
+    ) -> Result<PendingPreview<'a>, String> {
+        let (pw, ph) = self.dispatch_preview_kernel(max_preview_size, has_transparency)?;
+        let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+        let event = unsafe {
+            self.engine
+                .ctx
+                .read_slice_async(&self.d_preview_rgba, 0, &mut buf)?
+        };
+        let pending = PendingPreview {
+            pw,
+            ph,
+            cur_layer,
+            stop_at,
+            event,
+            buf,
+        };
+        self.engine.ctx.flush()?;
+        Ok(pending)
     }
 }
 

@@ -9030,15 +9030,15 @@
     "semantic_hash": ""
   },
   "engine/src/gpu_engine.rs": {
-    "mtime": 1797177855.856864,
-    "seen": 1797178555.0897155,
-    "ast_hash": "eaa24f20898fd2b092fd5da698d1bdfd",
+    "mtime": 1797200383.2906854,
+    "seen": 1797200490.39813,
+    "ast_hash": "fbbd21f8679f0d46f154ee0dec3f93f7",
     "semantic_hash": ""
   },
   "engine/src/image_io.rs": {
-    "mtime": 1797177855.854864,
-    "seen": 1797178555.0897155,
-    "ast_hash": "25840f9b9aedec670ce475ffaeef2078",
+    "mtime": 1797199212.569849,
+    "seen": 1797199461.8188386,
+    "ast_hash": "4db285bbe460f26eedc18b22bc44230e",
     "semantic_hash": ""
   },
   "engine/src/ini.rs": {
@@ -9054,15 +9054,15 @@
     "semantic_hash": ""
   },
   "engine/src/main.rs": {
-    "mtime": 1797177855.8593726,
-    "seen": 1797178555.0897155,
-    "ast_hash": "a1be86ddc96beb260c6dda9450a34e87",
+    "mtime": 1797200383.3013942,
+    "seen": 1797200490.3991344,
+    "ast_hash": "5346eafde83130ec5f93e25c45616f8f",
     "semantic_hash": ""
   },
   "engine/src/opencl_ffi.rs": {
-    "mtime": 1797089109.0551763,
-    "seen": 1797178555.0897155,
-    "ast_hash": "103ad0acbbe62b28ec7d76d0699c3f5c",
+    "mtime": 1797199098.6339896,
+    "seen": 1797199461.819843,
+    "ast_hash": "c71bb2eea1e3258d2abbbe3fb763c1ca",
     "semantic_hash": ""
   },
   "tests/benchmarks/bench_generators.py": {
@@ -9174,9 +9174,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/controller.py": {
-    "mtime": 1797198491.904325,
-    "seen": 1797198505.1333525,
-    "ast_hash": "fbaa71c8e55991c5bd9d288c8a7895c6",
+    "mtime": 1797199275.8622942,
+    "seen": 1797199461.8317776,
+    "ast_hash": "77cc43ec15c00c6f8d33e4aa2d86920c",
     "semantic_hash": ""
   },
   "src/ui_bridge/webview_host.py": {
@@ -9228,9 +9228,9 @@
     "semantic_hash": ""
   },
   "tests/test_ui_bridge.py": {
-    "mtime": 1797198497.33481,
-    "seen": 1797198505.143555,
-    "ast_hash": "514b97696384f44b3ca3b5744538c565",
+    "mtime": 1797199361.6755962,
+    "seen": 1797199461.8431568,
+    "ast_hash": "ab9c56970c4c965b387a2a59002a514d",
     "semantic_hash": ""
   },
   "specs/003-liquid-glass-ui/plan.md": {
@@ -9573,6 +9573,30 @@
     "mtime": 1797196150.2763908,
     "seen": 1797196174.5859404,
     "ast_hash": "2d1a7e7785a505b7eaad9eb337aa2318",
+    "semantic_hash": ""
+  },
+  "specs/011-turbo-quality-v5/benchmark-v0.5.md": {
+    "mtime": 1797200484.7544787,
+    "seen": 1797200490.435909,
+    "ast_hash": "d562b82d6781f6d0a3c239b9c1ab2b47",
+    "semantic_hash": ""
+  },
+  "specs/011-turbo-quality-v5/plan.md": {
+    "mtime": 1797199970.153708,
+    "seen": 1797200490.435909,
+    "ast_hash": "daea5b920203b6f69a9a0744cfb773c3",
+    "semantic_hash": ""
+  },
+  "specs/011-turbo-quality-v5/spec.md": {
+    "mtime": 1797199970.14791,
+    "seen": 1797200490.435909,
+    "ast_hash": "f4a61e3b05ebcb0470940655b19127e2",
+    "semantic_hash": ""
+  },
+  "specs/011-turbo-quality-v5/tasks.md": {
+    "mtime": 1797200484.7642972,
+    "seen": 1797200490.435909,
+    "ast_hash": "a2f8cc55714c019162ac0134eea51b24",
     "semantic_hash": ""
   }
 }

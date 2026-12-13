@@ -360,11 +360,12 @@ __kernel void hill_climb_step(
     float skew = l_skew;
     float3 ref_lab = l_ref_lab;
 
-    // Pass 1: exact sRGB-blend weighted optimal color solver + true baseline error
+    // Pass 1: Oklab mean for opaque solids, exact sRGB-blend solver for semi-transparent/gradients
     float s_m2 = 0.0f;
-    float s_mdR = 0.0f, s_mdG = 0.0f, s_mdB = 0.0f;
-    float s_m2cR = 0.0f, s_m2cG = 0.0f, s_m2cB = 0.0f;
+    float s_md0 = 0.0f, s_md1 = 0.0f, s_md2 = 0.0f;
+    float s_m2c0 = 0.0f, s_m2c1 = 0.0f, s_m2c2 = 0.0f;
     float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f, s_unpainted = 0.0f, s_px_cnt = 0.0f;
+    bool solid_opaque = (l_alpha == 255 && !is_gradient_shape(stype));
 
     int off_s = stride >> 1;
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
@@ -380,19 +381,27 @@ __kernel void hill_climb_step(
                 float w = tl.w;
                 float4 crgb = canvas_rgb[idx];
                 if (l_fixed_color == 0) {
-                    uchar4 trgba = target_rgba[idx];
-                    float dr = (float)trgba.x - crgb.x;
-                    float dg = (float)trgba.y - crgb.y;
-                    float db = (float)trgba.z - crgb.z;
-                    float wm = w * m;
-                    float wm2 = wm * m;
-                    s_m2 += wm2;
-                    s_mdR += wm * dr;
-                    s_mdG += wm * dg;
-                    s_mdB += wm * db;
-                    s_m2cR += wm2 * crgb.x;
-                    s_m2cG += wm2 * crgb.y;
-                    s_m2cB += wm2 * crgb.z;
+                    if (solid_opaque) {
+                        float3 d_lab = tl.xyz - ref_lab;
+                        s_m2 += w;
+                        s_md0 += w * d_lab.x;
+                        s_md1 += w * d_lab.y;
+                        s_md2 += w * d_lab.z;
+                    } else {
+                        uchar4 trgba = target_rgba[idx];
+                        float dr = (float)trgba.x - crgb.x;
+                        float dg = (float)trgba.y - crgb.y;
+                        float db = (float)trgba.z - crgb.z;
+                        float wm = w * m;
+                        float wm2 = wm * m;
+                        s_m2 += wm2;
+                        s_md0 += wm * dr;
+                        s_md1 += wm * dg;
+                        s_md2 += wm * db;
+                        s_m2c0 += wm2 * crgb.x;
+                        s_m2c1 += wm2 * crgb.y;
+                        s_m2c2 += wm2 * crgb.z;
+                    }
                 }
                 s_e0 += canvas_lab[idx].w;
                 s_cnt += w;
@@ -406,12 +415,12 @@ __kernel void hill_climb_step(
 
     if (l_fixed_color == 0) {
         smem[0][lid] = s_m2;
-        smem[1][lid] = s_mdR;
-        smem[2][lid] = s_mdG;
-        smem[3][lid] = s_mdB;
-        smem[4][lid] = s_m2cR;
-        smem[5][lid] = s_m2cG;
-        smem[6][lid] = s_m2cB;
+        smem[1][lid] = s_md0;
+        smem[2][lid] = s_md1;
+        smem[3][lid] = s_md2;
+        smem[4][lid] = s_m2c0;
+        smem[5][lid] = s_m2c1;
+        smem[6][lid] = s_m2c2;
     }
     smem[7][lid] = s_e0;
     smem[8][lid] = s_cnt;
@@ -444,11 +453,19 @@ __kernel void hill_climb_step(
         } else {
             l_valid = 1;
             if (l_fixed_color == 0) {
-                float af = (float)l_alpha * (1.0f / 255.0f);
-                float denom = max(1e-5f, af * m2);
-                l_opt_r = quantize_channel((smem[1][0] + af * smem[4][0]) / denom, posterize_levels);
-                l_opt_g = quantize_channel((smem[2][0] + af * smem[5][0]) / denom, posterize_levels);
-                l_opt_b = quantize_channel((smem[3][0] + af * smem[6][0]) / denom, posterize_levels);
+                if (solid_opaque) {
+                    float3 s_lab = ref_lab + (float3)(smem[1][0], smem[2][0], smem[3][0]) / max(1e-5f, m2);
+                    float3 rgb = round(oklab_to_rgb255(s_lab));
+                    l_opt_r = quantize_channel(rgb.x, posterize_levels);
+                    l_opt_g = quantize_channel(rgb.y, posterize_levels);
+                    l_opt_b = quantize_channel(rgb.z, posterize_levels);
+                } else {
+                    float af = (float)l_alpha * (1.0f / 255.0f);
+                    float denom = max(1e-5f, af * m2);
+                    l_opt_r = quantize_channel((smem[1][0] + af * smem[4][0]) / denom, posterize_levels);
+                    l_opt_g = quantize_channel((smem[2][0] + af * smem[5][0]) / denom, posterize_levels);
+                    l_opt_b = quantize_channel((smem[3][0] + af * smem[6][0]) / denom, posterize_levels);
+                }
             }
             if (l_alpha == 255 && !is_gradient_shape(stype)) {
                 l_opaque_lab = rgb255_to_oklab(l_opt_r, l_opt_g, l_opt_b);
