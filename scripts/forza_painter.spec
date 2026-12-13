@@ -23,9 +23,6 @@ if not VINYL_ZIP.is_file():
 
 _UNUSED_WEBVIEW_TOKENS = (
     "pywebview-android.jar",
-    "webbrowserinterop.x86.dll",
-    "win-x86",
-    "win-arm64",
     "/gtk",
     "\\gtk",
     "/cocoa",
@@ -47,9 +44,6 @@ _UNUSED_BINARY_OR_DATA_TOKENS = (
     "qt5",
     "qt6",
     "pywebview-android.jar",
-    "webbrowserinterop.x86.dll",
-    "win-x86",
-    "win-arm64",
 )
 
 
