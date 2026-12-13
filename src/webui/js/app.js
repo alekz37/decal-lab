@@ -253,7 +253,15 @@ class LiquidGlassApp {
     for (const btn of els.navTabs) {
       btn.addEventListener("click", () => this.switchTab(btn.dataset.tab));
     }
-    window.addEventListener("resize", () => this._positionNavIndicator());
+    const scheduleIndicator = () => requestAnimationFrame(() => this._positionNavIndicator());
+    window.addEventListener("resize", scheduleIndicator);
+    if (typeof ResizeObserver !== "undefined" && els.navDock) {
+      this._navResizeObserver = new ResizeObserver(scheduleIndicator);
+      this._navResizeObserver.observe(els.navDock);
+    }
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleIndicator);
+    }
 
     els.processPillBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -326,6 +334,17 @@ class LiquidGlassApp {
     });
 
     els.openMarketBtn.addEventListener("click", () => callApi("open_url", this.state.market_url));
+    if (els.updateChangelog) {
+      els.updateChangelog.addEventListener("click", (e) => {
+        const link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+        if (!link) return;
+        const href = link.getAttribute("href") || "";
+        if (/^https?:\/\//i.test(href)) {
+          e.preventDefault();
+          callApi("open_url", href);
+        }
+      });
+    }
   }
 
   _bindPushEvents() {
@@ -415,7 +434,7 @@ class LiquidGlassApp {
     if (status === "checking") {
       this.els.updateModalTitle.textContent = this.tr("update_btn_label");
       this.els.updateMsg.textContent = this.tr("update_checking");
-      this.els.updateChangelog.textContent = "";
+      this.els.updateChangelog.innerHTML = "";
       this.els.updateChangelog.style.display = "none";
       this.els.updateInstallBtn.style.display = "none";
       this.els.updateOpenBtn.style.display = "inline-flex";
@@ -425,7 +444,7 @@ class LiquidGlassApp {
         .replace("{current}", st.current || this.state.version)
         .replace("{latest}", st.latest || "");
       this.els.updateChangelog.style.display = "block";
-      this.els.updateChangelog.textContent = st.changelog || "No changelog section was available.";
+      this.els.updateChangelog.innerHTML = this._renderMarkdown(st.changelog || "No changelog section was available.");
       this.els.updateInstallBtn.style.display = st.can_auto_install ? "inline-flex" : "none";
       this.els.updateInstallBtn.disabled = false;
       this.els.updateOpenBtn.style.display = "inline-flex";
@@ -456,18 +475,129 @@ class LiquidGlassApp {
     } else if (status === "failed") {
       this.els.updateModalTitle.textContent = this.tr("update_check_failed_title");
       this.els.updateMsg.textContent = this.tr("update_check_failed_message").replace("{error}", st.error || "");
-      this.els.updateChangelog.textContent = "";
+      this.els.updateChangelog.innerHTML = "";
       this.els.updateChangelog.style.display = "none";
       this.els.updateInstallBtn.style.display = "none";
       this.els.updateOpenBtn.style.display = "inline-flex";
     } else {
       this.els.updateModalTitle.textContent = this.tr("update_btn_label");
       this.els.updateMsg.textContent = this.tr("update_current").replace("{version}", this.state.version);
-      this.els.updateChangelog.textContent = st.changelog || "";
+      this.els.updateChangelog.innerHTML = st.changelog ? this._renderMarkdown(st.changelog) : "";
       this.els.updateChangelog.style.display = st.changelog ? "block" : "none";
       this.els.updateInstallBtn.style.display = "none";
       this.els.updateOpenBtn.style.display = "inline-flex";
     }
+  }
+
+  _renderMarkdown(md) {
+    if (!md) return "";
+    const esc = (s) =>
+      String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+
+    const inline = (s) => {
+      let out = esc(s);
+      out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+      out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      out = out.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+      out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em>$2</em>");
+      out = out.replace(/(^|[^_])_([^_]+)_(?!_)/g, "$1<em>$2</em>");
+      return out;
+    };
+
+    const lines = String(md).replace(/\r\n?/g, "\n").split("\n");
+    const html = [];
+    let inCode = false;
+    let codeBuf = [];
+    let listType = null;
+
+    const closeList = () => {
+      if (listType) {
+        html.push(`</${listType}>`);
+        listType = null;
+      }
+    };
+
+    for (const line of lines) {
+      if (line.trim().startsWith("```")) {
+        closeList();
+        if (inCode) {
+          html.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+
+      const trimmed = line.trim();
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+
+      const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (heading) {
+        closeList();
+        const lvl = heading[1].length;
+        html.push(`<h${lvl}>${inline(heading[2])}</h${lvl}>`);
+        continue;
+      }
+
+      if (/^([-*_])\1{2,}$/.test(trimmed)) {
+        closeList();
+        html.push("<hr>");
+        continue;
+      }
+
+      const quote = trimmed.match(/^>\s?(.*)$/);
+      if (quote) {
+        closeList();
+        html.push(`<blockquote>${inline(quote[1])}</blockquote>`);
+        continue;
+      }
+
+      const ul = trimmed.match(/^[-*+]\s+(.+)$/);
+      if (ul) {
+        if (listType !== "ul") {
+          closeList();
+          listType = "ul";
+          html.push("<ul>");
+        }
+        html.push(`<li>${inline(ul[1])}</li>`);
+        continue;
+      }
+
+      const ol = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (ol) {
+        if (listType !== "ol") {
+          closeList();
+          listType = "ol";
+          html.push("<ol>");
+        }
+        html.push(`<li>${inline(ol[1])}</li>`);
+        continue;
+      }
+
+      closeList();
+      html.push(`<p>${inline(trimmed)}</p>`);
+    }
+
+    if (inCode) {
+      html.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+    }
+    closeList();
+    return html.join("");
   }
 
   openUpdateModal() {

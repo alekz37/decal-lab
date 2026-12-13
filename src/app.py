@@ -54,6 +54,7 @@ LANGUAGES = {
     "中文 (繁體)": "zh-tw",
     "한국어": "ko",
     "Español": "es",
+    "Italiano": "it",
 }
 
 ETA_MAX_PROGRESS_SAMPLES = 400

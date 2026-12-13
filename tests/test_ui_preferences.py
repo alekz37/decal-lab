@@ -95,3 +95,51 @@ class TestUiGlassMode:
         prefs_file.parent.mkdir(parents=True)
         prefs_file.write_text(json.dumps({"ui_glass_mode": "neon"}), encoding="utf-8")
         assert load_ui_preferences()["ui_glass_mode"] == "full"
+
+
+class TestWindowGeometryPreferences:
+    def test_defaults_are_none_and_not_maximized(self, prefs_file):
+        prefs = load_ui_preferences()
+        assert prefs["window_width"] is None
+        assert prefs["window_height"] is None
+        assert prefs["window_x"] is None
+        assert prefs["window_y"] is None
+        assert prefs["window_maximized"] is False
+
+    def test_roundtrip_and_sanitization(self, prefs_file):
+        save_ui_preferences(
+            {
+                "window_width": 1240,
+                "window_height": 740,
+                "window_x": -100,
+                "window_y": 24,
+                "window_maximized": True,
+            }
+        )
+        loaded = load_ui_preferences()
+        assert loaded["window_width"] == 1240
+        assert loaded["window_height"] == 740
+        assert loaded["window_x"] == -100
+        assert loaded["window_y"] == 24
+        assert loaded["window_maximized"] is True
+
+    def test_invalid_sizes_and_bools_are_rejected(self, prefs_file):
+        prefs_file.parent.mkdir(parents=True)
+        prefs_file.write_text(
+            json.dumps(
+                {
+                    "window_width": -50,
+                    "window_height": True,
+                    "window_x": False,
+                    "window_y": "bad",
+                    "window_maximized": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        loaded = load_ui_preferences()
+        assert loaded["window_width"] is None
+        assert loaded["window_height"] is None
+        assert loaded["window_x"] is None
+        assert loaded["window_y"] is None
+        assert loaded["window_maximized"] is True

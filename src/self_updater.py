@@ -423,17 +423,30 @@ def sanitized_relaunch_env(base_env: dict[str, str] | None = None) -> dict[str, 
     return cleaned
 
 
-def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
+def safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    max_total_bytes: int = 512 * 1024 * 1024,
+) -> Path:
     zip_path = Path(zip_path)
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_resolved = dest_dir.resolve()
 
     with zipfile.ZipFile(zip_path, "r") as zf:
+        total_uncompressed = 0
         for member in zf.infolist():
+            if ":" in member.filename:
+                raise ValueError(f"Unsafe zip path detected: {member.filename}")
             member_path = (dest_dir / member.filename).resolve()
             if member_path != dest_resolved and dest_resolved not in member_path.parents:
                 raise ValueError(f"Unsafe zip path detected: {member.filename}")
+            total_uncompressed += max(0, int(member.file_size))
+            if total_uncompressed > max_total_bytes:
+                raise ValueError(
+                    f"Archive uncompressed size exceeds safety limit ({max_total_bytes} bytes)."
+                )
         zf.extractall(dest_dir)
 
     entries = [p for p in dest_dir.iterdir() if not p.name.startswith("__MACOSX")]

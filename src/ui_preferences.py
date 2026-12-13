@@ -12,7 +12,7 @@ PREFERENCES_PATH = DATA_ROOT / "runtime" / "settings" / "ui_preferences.json"
 
 # Must match the values of the LANGUAGES mapping in app.py. Empty string
 # means "never chosen" and the app falls back to English.
-SUPPORTED_UI_LANGUAGES = ("en", "pt-br", "zh", "zh-tw", "ko", "es")
+SUPPORTED_UI_LANGUAGES = ("en", "pt-br", "zh", "zh-tw", "ko", "es", "it")
 SUPPORTED_UI_GLASS_MODES = ("full", "eco")
 SUPPORTED_UI_THEMES = ("glass", "oled")
 
@@ -31,7 +31,24 @@ def _default_preferences() -> Dict[str, Any]:
         "ui_language": "",
         "ui_glass_mode": "full",
         "ui_theme": "glass",
+        "window_width": None,
+        "window_height": None,
+        "window_x": None,
+        "window_y": None,
+        "window_maximized": False,
     }
+
+
+def _sanitize_opt_int(value: Any, *, positive_only: bool = False) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    if positive_only and parsed <= 0:
+        return None
+    return parsed
 
 
 def load_ui_preferences() -> Dict[str, Any]:
@@ -64,6 +81,11 @@ def load_ui_preferences() -> Dict[str, Any]:
     prefs["subject_focus_enabled"] = bool(prefs.get("subject_focus_enabled", False))
     sf_mode = str(prefs.get("subject_detail_mode") or "auto").strip().lower()
     prefs["subject_detail_mode"] = "manual" if sf_mode == "manual" else "auto"
+    prefs["window_width"] = _sanitize_opt_int(prefs.get("window_width"), positive_only=True)
+    prefs["window_height"] = _sanitize_opt_int(prefs.get("window_height"), positive_only=True)
+    prefs["window_x"] = _sanitize_opt_int(prefs.get("window_x"))
+    prefs["window_y"] = _sanitize_opt_int(prefs.get("window_y"))
+    prefs["window_maximized"] = bool(prefs.get("window_maximized", False))
     return prefs
 
 

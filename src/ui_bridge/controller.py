@@ -280,7 +280,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         formatted = f"[{timestamp}] {message}"
         self._record_detail(f"UI: {message}")
-        self.log_history.append(formatted)
+        with self.detailed_log_lock:
+            self.log_history.append(formatted)
         self._emit("log", {"line": formatted})
 
     def _record_detail(self, message: str) -> None:
@@ -337,14 +338,24 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             "selected_pid": self.selected_pid_label,
             "processes": self.processes,
             "images": [{"path": str(p), "name": p.name} for p in self.images],
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
-            "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
+            **self._initial_outputs_snapshot(),
             "generation_running": self.generation_running,
             "market_url": MARKET_URL,
             "release_url": UPDATE_RELEASE_URL,
             "update_state": self.update_state,
-            "logs": list(self.log_history),
+            "logs": self._initial_logs_snapshot(),
         }
+
+    def _initial_outputs_snapshot(self) -> dict[str, Any]:
+        with self.outputs_lock:
+            return {
+                "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
+            }
+
+    def _initial_logs_snapshot(self) -> list[str]:
+        with self.detailed_log_lock:
+            return list(self.log_history)
 
     def start_background_checks(self) -> dict[str, Any]:
         self_updater.cleanup_stale_updates()
@@ -1142,8 +1153,14 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             self.active_processes.discard(proc)
 
     def _register_generator_proc(self, proc: subprocess.Popen) -> None:
+        already_stopped = False
         with self.generation_lock:
-            self.current_generator_procs.add(proc)
+            if _is_generation_stopped(self):
+                already_stopped = True
+            else:
+                self.current_generator_procs.add(proc)
+        if already_stopped:
+            self._terminate_process(proc)
 
     def _unregister_generator_proc(self, proc: subprocess.Popen) -> None:
         with self.generation_lock:
@@ -1183,8 +1200,14 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self.closed = True
         self.shutdown_event.set()
         self.region_stop_event.set()
-        if self.region_proc is not None:
-            self._terminate_process(self.region_proc)
+        region_lock = getattr(self, "_region_lock", None)
+        if region_lock is not None:
+            with region_lock:
+                region_proc = self.region_proc
+        else:
+            region_proc = self.region_proc
+        if region_proc is not None:
+            self._terminate_process(region_proc)
         self._terminate_active_processes()
 
     # ------------------------------------------------------------------
@@ -1383,54 +1406,61 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 return {"ok": False, "error": "Generation is already running."}
             self.generation_running = True
 
-        if not self.images:
+        try:
+            if not self.images:
+                with self.generation_lock:
+                    self.generation_running = False
+                self._log_line("No images selected.")
+                return {"ok": False, "error": "No images selected."}
+
+            profile_label = str(payload.get("profile_label") or self.selected_profile_label)
+            self.selected_profile_label = profile_label
+            base_setting = self._selected_setting(profile_label)
+            if not base_setting:
+                with self.generation_lock:
+                    self.generation_running = False
+                self._log_line("No quality profile selected.")
+                return {"ok": False, "error": "No quality profile selected."}
+
+            if payload.get("use_custom"):
+                custom_vals = dict(payload.get("custom_values") or {})
+                if not custom_vals.get("saveAt") and custom_vals.get("stopAt"):
+                    custom_vals["saveAt"] = custom_vals["stopAt"]
+                setting = write_custom_settings(base_setting, custom_vals)
+            else:
+                setting = base_setting
+
+            subject_focus = dict(payload.get("subject_focus") or {}) if isinstance(payload.get("subject_focus"), dict) else None
+
+            generator_exe = resolve_generator_exe(self.selected_engine_key)
+            if not generator_exe.exists():
+                with self.generation_lock:
+                    self.generation_running = False
+                self._log_line(f"Missing generator: {generator_exe}")
+                return {"ok": False, "error": f"Missing generator: {generator_exe}"}
+
+            self.generation_cancel_event.clear()
+            self._reset_generation_eta()
+            self._emit("progress", {"percent": 0.0, "text": ""})
+            self._emit("status", {"state": "running", "label": tr(self.lang, "running"), "generation_running": True})
+            jobs = max(1, min(self.parallel_jobs, len(self.images)))
+            worker_kwargs = {"subject_focus": subject_focus} if subject_focus is not None else {}
+            worker = threading.Thread(
+                target=self._generate_worker,
+                args=(setting, jobs),
+                kwargs=worker_kwargs,
+                daemon=True,
+            )
+            with self.generation_lock:
+                self.generation_thread = worker
+            worker.start()
+            return {"ok": True}
+        except Exception as exc:
             with self.generation_lock:
                 self.generation_running = False
-            self._log_line("No images selected.")
-            return {"ok": False, "error": "No images selected."}
-
-        profile_label = str(payload.get("profile_label") or self.selected_profile_label)
-        self.selected_profile_label = profile_label
-        base_setting = self._selected_setting(profile_label)
-        if not base_setting:
-            with self.generation_lock:
-                self.generation_running = False
-            self._log_line("No quality profile selected.")
-            return {"ok": False, "error": "No quality profile selected."}
-
-        if payload.get("use_custom"):
-            custom_vals = dict(payload.get("custom_values") or {})
-            if not custom_vals.get("saveAt") and custom_vals.get("stopAt"):
-                custom_vals["saveAt"] = custom_vals["stopAt"]
-            setting = write_custom_settings(base_setting, custom_vals)
-        else:
-            setting = base_setting
-
-        subject_focus = dict(payload.get("subject_focus") or {}) if isinstance(payload.get("subject_focus"), dict) else None
-
-        generator_exe = resolve_generator_exe(self.selected_engine_key)
-        if not generator_exe.exists():
-            with self.generation_lock:
-                self.generation_running = False
-            self._log_line(f"Missing generator: {generator_exe}")
-            return {"ok": False, "error": f"Missing generator: {generator_exe}"}
-
-        self.generation_cancel_event.clear()
-        self._reset_generation_eta()
-        self._emit("progress", {"percent": 0.0, "text": ""})
-        self._emit("status", {"state": "running", "label": tr(self.lang, "running"), "generation_running": True})
-        jobs = max(1, min(self.parallel_jobs, len(self.images)))
-        worker_kwargs = {"subject_focus": subject_focus} if subject_focus is not None else {}
-        worker = threading.Thread(
-            target=self._generate_worker,
-            args=(setting, jobs),
-            kwargs=worker_kwargs,
-            daemon=True,
-        )
-        with self.generation_lock:
-            self.generation_thread = worker
-        worker.start()
-        return {"ok": True}
+                self.generation_thread = None
+            self._log_line(f"Failed to start generation: {exc}")
+            return {"ok": False, "error": str(exc)}
 
     def stop_generate(self) -> dict[str, Any]:
         with self.generation_lock:
@@ -1438,12 +1468,12 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 self._log_line(tr(self.lang, "no_generation_running"))
                 self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
                 return {"ok": False}
+            self.generation_cancel_event.set()
             procs = list(self.current_generator_procs)
             worker_alive = self.generation_thread is not None and self.generation_thread.is_alive()
             if not worker_alive:
                 self.generation_running = False
         self._log_line(tr(self.lang, "stopping_generation"))
-        self.generation_cancel_event.set()
         for proc in procs:
             self._terminate_process(proc)
         if worker_alive:
@@ -1490,10 +1520,11 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             elif outcome == "failed":
                 final_status = {"state": "failed", "label": tr(self.lang, "failed"), "generation_running": False}
             else:
-                outputs_payload = {
-                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
-                    "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
-                }
+                with self.outputs_lock:
+                    outputs_payload = {
+                        "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                        "outputs": [{"path": str(p), "name": p.name} for p in self.outputs],
+                    }
                 final_status = {"state": "done", "label": tr(self.lang, "done"), "generation_running": False}
         except Exception as exc:
             self._log_line(f"Generator failed: {exc}")
@@ -1952,20 +1983,25 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self._emit("status", {"state": "running", "label": tr(self.lang, "running")})
 
         def _worker():
+            ok = False
+            session = None
             try:
                 ok = self._auto_locate_worker(game, pid, layer_count)
                 session = _app_helpers().load_session_location() if ok else None
-                self._emit(
-                    "auto_locate_done",
-                    {
-                        "ok": ok,
-                        "count_address": f"0x{int(session['count_address']):x}" if session and "count_address" in session else "",
-                        "table_address": f"0x{int(session['table_address']):x}" if session and "table_address" in session else "",
-                    },
-                )
-                self._emit("status", {"state": "done" if ok else "failed", "label": tr(self.lang, "done" if ok else "failed")})
+            except Exception as exc:
+                self._log_line(f"Auto-locate failed: {exc}")
+                ok = False
             finally:
                 self._release_game_io()
+            self._emit(
+                "auto_locate_done",
+                {
+                    "ok": ok,
+                    "count_address": f"0x{int(session['count_address']):x}" if session and "count_address" in session else "",
+                    "table_address": f"0x{int(session['table_address']):x}" if session and "table_address" in session else "",
+                },
+            )
+            self._emit("status", {"state": "done" if ok else "failed", "label": tr(self.lang, "done" if ok else "failed")})
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}

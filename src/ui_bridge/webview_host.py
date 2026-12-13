@@ -9,6 +9,8 @@ from typing import Any
 
 from app_paths import DATA_ROOT, RESOURCE_ROOT, SOURCE_DIR
 from ui_bridge.controller import LiquidGlassController
+from ui_bridge.window_geometry import compute_window_geometry, get_logical_work_areas
+from ui_preferences import load_ui_preferences, save_ui_preferences
 from version import app_title
 
 
@@ -122,18 +124,84 @@ def launch_liquid_glass_ui(initial_images: list[str] | None = None) -> None:
     index_url = (WEBUI_DIR / "index.html").resolve().as_uri()
     bg_color = "#000000" if getattr(controller, "ui_theme", "glass") == "oled" else "#070a11"
 
+    work_areas = get_logical_work_areas(webview)
+    saved_prefs = load_ui_preferences()
+    geom = compute_window_geometry(work_areas, saved_prefs)
+
     window = webview.create_window(
         title=title,
         url=index_url,
         js_api=controller,
-        width=1380,
-        height=860,
-        min_size=(1060, 680),
+        width=geom.width,
+        height=geom.height,
+        x=geom.x,
+        y=geom.y,
+        min_size=(geom.min_width, geom.min_height),
+        resizable=True,
+        maximized=geom.maximized,
         background_color=bg_color,
     )
     controller.attach_window(window)
 
+    def _save_window_geometry() -> None:
+        try:
+            window_state = "Normal"
+            form = None
+            try:
+                from webview.platforms.winforms import BrowserView
+
+                form = BrowserView.instances.get(getattr(window, "uid", None))
+                if form is not None:
+                    window_state = str(getattr(form, "WindowState", "Normal"))
+            except Exception:
+                window_state = "Normal"
+                form = None
+
+            if "Minimized" in window_state:
+                return
+
+            prefs = load_ui_preferences()
+            if "Maximized" in window_state:
+                if form is not None:
+                    try:
+                        rb = form.RestoreBounds
+                        scale = float(getattr(form, "_scale", 1.0) or 1.0)
+                        if scale <= 0:
+                            scale = 1.0
+                        rw = int(round(rb.Width / scale))
+                        rh = int(round(rb.Height / scale))
+                        rx = int(round(rb.X / scale))
+                        ry = int(round(rb.Y / scale))
+                        if rw > 0 and rh > 0:
+                            prefs["window_width"] = rw
+                            prefs["window_height"] = rh
+                            prefs["window_x"] = rx
+                            prefs["window_y"] = ry
+                    except Exception:
+                        pass
+                prefs["window_maximized"] = True
+                save_ui_preferences(prefs)
+                return
+
+            if getattr(window.events, "shown", None) is not None and not window.events.shown.is_set():
+                return
+
+            w = int(window.width)
+            h = int(window.height)
+            x = int(window.x)
+            y = int(window.y)
+            if w > 0 and h > 0:
+                prefs["window_width"] = w
+                prefs["window_height"] = h
+                prefs["window_x"] = x
+                prefs["window_y"] = y
+                prefs["window_maximized"] = False
+                save_ui_preferences(prefs)
+        except Exception:
+            pass
+
     def _on_closing() -> None:
+        _save_window_geometry()
         controller.shutdown()
 
     window.events.closing += _on_closing

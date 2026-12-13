@@ -505,3 +505,17 @@ def test_cleanup_stale_updates_respects_min_age_and_writable_check(tmp_path, mon
     monkeypatch.setattr(su.Path, "write_bytes", _deny_write)
     with pytest.raises(PermissionError, match="not writable"):
         su._check_directory_writable(tmp_path)
+
+
+def test_safe_extract_zip_rejects_colon_and_oversized_archive(tmp_path):
+    colon_zip = tmp_path / "colon.zip"
+    with zipfile.ZipFile(colon_zip, "w") as zf:
+        zf.writestr("C:evil.txt", "bad")
+    with pytest.raises(ValueError, match="Unsafe zip path"):
+        su.safe_extract_zip(colon_zip, tmp_path / "out_colon")
+
+    big_zip = tmp_path / "big.zip"
+    with zipfile.ZipFile(big_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("payload.bin", b"A" * 4096)
+    with pytest.raises(ValueError, match="safety limit"):
+        su.safe_extract_zip(big_zip, tmp_path / "out_big", max_total_bytes=1024)

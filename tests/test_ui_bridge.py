@@ -29,7 +29,7 @@ class TestLiquidGlassController:
         assert isinstance(state["engines"], list) and len(state["engines"]) == 2
         assert "generate_tab" in state["translations"]
         assert "import_tab" in state["translations"]
-        assert len(state["languages"]) == 6
+        assert len(state["languages"]) == 7
 
     def test_preferences_roundtrip(self, isolated_prefs):
         ctrl = LiquidGlassController()
@@ -434,3 +434,54 @@ class TestLiquidGlassController:
         ctrl.region_running = True
         res = ctrl.region_restore_checkpoint(0)
         assert res["ok"] is False
+
+    def test_start_generate_resets_generation_running_on_setup_exception(self, isolated_prefs, monkeypatch, tmp_path):
+        img = tmp_path / "img.png"
+        img.write_bytes(b"png")
+        ctrl = LiquidGlassController()
+        ctrl.images = [img]
+        monkeypatch.setattr(ctrl, "_selected_setting", lambda label: {"path": tmp_path / "p.ini"})
+
+        def _boom(*_a, **_kw):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(controller_mod, "write_custom_settings", _boom)
+        res = ctrl.start_generate({"use_custom": True, "custom_values": {"stopAt": "100"}})
+        assert res["ok"] is False
+        assert "disk full" in res["error"]
+        assert ctrl.generation_running is False
+
+    def test_register_generator_proc_terminates_if_already_stopped(self, isolated_prefs, monkeypatch):
+        ctrl = LiquidGlassController()
+        terminated = []
+        monkeypatch.setattr(ctrl, "_terminate_process", lambda proc: terminated.append(proc))
+        ctrl.generation_cancel_event.set()
+        fake_proc = object()
+        ctrl._register_generator_proc(fake_proc)
+        assert terminated == [fake_proc]
+        assert fake_proc not in ctrl.current_generator_procs
+
+    def test_start_auto_locate_emits_failure_and_releases_lock_on_exception(self, isolated_prefs, monkeypatch):
+        ctrl = LiquidGlassController()
+        emitted = []
+        ctrl._emit = lambda ev, data: emitted.append((ev, data))
+        monkeypatch.setattr(ctrl, "_ensure_live_game_pid", lambda game, pid_text: 4321)
+
+        def _boom(*_a, **_kw):
+            raise RuntimeError("probe crashed")
+
+        monkeypatch.setattr(ctrl, "_auto_locate_worker", _boom)
+        res = ctrl.start_auto_locate({"game": "fh6", "layer_count": "10"})
+        assert res["ok"] is True
+
+        import time
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not any(ev == "auto_locate_done" for ev, _ in emitted):
+            time.sleep(0.01)
+
+        done_events = [d for ev, d in emitted if ev == "auto_locate_done"]
+        assert len(done_events) == 1
+        assert done_events[0]["ok"] is False
+        assert any(ev == "status" and d.get("state") == "failed" for ev, d in emitted)
+        assert ctrl._acquire_game_io() is True
+        ctrl._release_game_io()
