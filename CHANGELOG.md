@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.5 / 2026-12-13
+
+- **Turbo Quality v5 (`forza-painter-turbo`)**
+  - Added direct Oklab optimal color solver for opaque solid shapes in `hill_climb.cl` while keeping exact sRGB-blend solving for semi-transparent and gradient layers, plus `pow()` precision in `linear_to_srgb_c`.
+  - Extended post-pass color polish (`polish_layer_colors_pass`) to all drawable layers (opaque, semi-transparent, and gradients) using a Top-4 per-pixel contributor map, 2 damped passes (`0.65` / `0.50`), and global Oklab canvas monotonicity rollback guards (`reduce_total_canvas_error`).
+  - Added conservative error-delta pruning (`compute_layer_removal_deltas`) with topmost-layer & coverage guards, non-overlapping bounding-box checks, and global error rollback at the 60% and 88% pruning checkpoints.
+  - Compressed Top-4 contributor buffers from `int4 + float4` (32 B/px) to `ushort4 + uchar4` (12 B/px, -62.5% VRAM) for lower memory usage at high resolutions.
+
 ## v2.0.4 / 2026-12-13
 
 - **Subject Focus (`forza-painter-turbo` & WebUI)**

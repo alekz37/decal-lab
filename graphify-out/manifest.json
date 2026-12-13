@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "src/version.py": {
-    "mtime": 1797180517.9404345,
-    "seen": 1797181401.1871243,
-    "ast_hash": "01fcdb648542864a6723d21739070285",
+    "mtime": 1797200928.154086,
+    "seen": 1797200940.1416605,
+    "ast_hash": "a0b47d96bfe028fadcaa6c900c859271",
     "semantic_hash": ""
   },
   "tests/__init__.py": {
@@ -462,9 +462,9 @@
     "semantic_hash": ""
   },
   "CHANGELOG.md": {
-    "mtime": 1797181954.2412474,
-    "seen": 1797182412.102157,
-    "ast_hash": "b614bb87705fd3cddf73dd2198ea9e0e",
+    "mtime": 1797200928.1686294,
+    "seen": 1797200940.1532733,
+    "ast_hash": "07f8b31c5b0a10403d41e84c8715897d",
     "semantic_hash": ""
   },
   "README.md": {
