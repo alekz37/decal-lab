@@ -573,11 +573,17 @@ def generated_preview_files(image_path: str | Path) -> list[Path]:
     if not PREVIEW_DIR.exists():
         return []
     stem = _preview_stem(image_path)
-    return sorted(
-        PREVIEW_DIR.glob(f"{stem}.preview*.png"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
+    entries: list[tuple[float, Path]] = []
+    for p in PREVIEW_DIR.glob(f"{stem}.preview*.png"):
+        if p.name.lower().endswith(".tmp.png"):
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        entries.append((mtime, p))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [p for _, p in entries]
 
 
 # ---------------------------------------------------------------------------

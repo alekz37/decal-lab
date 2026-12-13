@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "src/generator_backend.py": {
-    "mtime": 1797178066.8191242,
-    "seen": 1797178555.0897155,
-    "ast_hash": "887cf1a2eec2f3c099d76528c0494e01",
+    "mtime": 1797201782.7243135,
+    "seen": 1797201835.3574739,
+    "ast_hash": "5a20c7a28b7c884e52ab5a257e3a0db5",
     "semantic_hash": ""
   },
   "src/geometry_json.py": {
@@ -9174,9 +9174,9 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/controller.py": {
-    "mtime": 1797199275.8622942,
-    "seen": 1797199461.8317776,
-    "ast_hash": "77cc43ec15c00c6f8d33e4aa2d86920c",
+    "mtime": 1797201782.7558577,
+    "seen": 1797201835.3644874,
+    "ast_hash": "5356f7b9a71d97958c6714383f991c1b",
     "semantic_hash": ""
   },
   "src/ui_bridge/webview_host.py": {
@@ -9597,6 +9597,12 @@
     "mtime": 1797200839.2449613,
     "seen": 1797200847.8925827,
     "ast_hash": "eb2d954547fce6468d3cd0989edb7030",
+    "semantic_hash": ""
+  },
+  "tests/test_generator_backend.py": {
+    "mtime": 1797201787.4756737,
+    "seen": 1797201835.3699944,
+    "ast_hash": "f6b1dbc7fc7733d79a8aedeb0421dfba",
     "semantic_hash": ""
   }
 }

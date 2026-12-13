@@ -46,6 +46,7 @@ from game_profiles import PROFILES
 from geometry_json import ShapeType, normalize_geometry_payload
 import self_updater
 from generator_backend import (
+    CUSTOM_SETTINGS_DIR,
     GENERATOR_ENGINE_LEGACY,
     GENERATOR_ENGINE_TURBO,
     GENERATOR_EXE,
@@ -103,6 +104,85 @@ _PREVIEW_BOUNDS = (720, 720)
 def _is_generation_stopped(ctrl: Any) -> bool:
     cancel = getattr(ctrl, "generation_cancel_event", None)
     return ctrl.shutdown_event.is_set() or (cancel is not None and cancel.is_set())
+
+
+def _resolve_job_subject_focus(
+    ctrl: Any,
+    source_image: Path,
+    working_image: Path,
+    setting: dict[str, Any],
+    subject_focus: dict[str, Any] | None,
+    *,
+    prefix: str = "",
+) -> tuple[str | None, float | None, float | None]:
+    subject_mask_path: str | None = None
+    subject_detail: float | None = None
+    bg_detail: float | None = None
+    if ctrl.selected_engine_key == GENERATOR_ENGINE_TURBO and subject_focus and subject_focus.get("enabled"):
+        mask_source = source_image if source_image.is_file() else working_image
+        try:
+            mask_info = resolve_effective_subject_mask(mask_source)
+            if mask_info.get("ok"):
+                subject_mask_path = str(mask_info["mask_path"])
+                eff_values = setting.get("values") or parse_settings(setting["path"])
+                resolved = resolve_subject_detail_values(
+                    subject_focus,
+                    eff_values,
+                    mask_coverage=mask_info.get("coverage"),
+                )
+                subject_detail = float(resolved["subject_detail"])
+                bg_detail = float(resolved["bg_detail"])
+                ctrl._log_line(
+                    f"{prefix}Subject Focus: mode={resolved['mode']} "
+                    f"mask={mask_info.get('method', 'auto')} "
+                    f"subject={subject_detail:.2f} bg={bg_detail:.2f}"
+                )
+            else:
+                ctrl._log_line(f"{prefix}Subject Focus skipped: {mask_info.get('error', 'mask error')}")
+        except Exception as exc:
+            ctrl._log_line(f"{prefix}Subject Focus skipped due to error: {exc}")
+    return subject_mask_path, subject_detail, bg_detail
+
+
+def _record_generated_json_output(
+    ctrl: Any,
+    source_image: Path,
+    final_json: Path,
+    final_before: tuple[int, int] | None,
+    *,
+    prefix: str = "",
+    emit_outputs: bool = False,
+) -> bool:
+    try:
+        stat = final_json.stat()
+    except OSError:
+        ctrl._log_line(f"{prefix}Generator finished but no JSON output was found.")
+        return False
+    if final_before is not None and (stat.st_mtime_ns, stat.st_size) == final_before:
+        ctrl._log_line(f"{prefix}Generator finished but no JSON output was updated.")
+        return False
+
+    outputs_payload: dict[str, Any] | None = None
+    with ctrl.outputs_lock:
+        if final_json not in ctrl.outputs:
+            ctrl.outputs.append(final_json)
+        if final_json not in ctrl.json_files:
+            ctrl.json_files.append(final_json)
+        if emit_outputs:
+            outputs_payload = {
+                "json_files": [{"path": str(p), "name": p.name} for p in ctrl.json_files],
+                "outputs": [{"path": str(p), "name": p.name} for p in ctrl.outputs],
+            }
+    if outputs_payload is not None:
+        ctrl._emit("outputs_updated", outputs_payload)
+    ctrl._log_line(f"{prefix}Generated: {final_json}")
+
+    preview_files = generated_preview_files(source_image)
+    if preview_files:
+        ctrl._emit_preview("image", preview_files[0], force_refresh=True)
+    else:
+        ctrl._emit_preview("json", final_json, force_refresh=True)
+    return True
 
 
 def _app_helpers():
@@ -1545,6 +1625,17 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         generator_env: dict[str, str],
         subject_focus: dict[str, Any] | None = None,
     ) -> str:
+        if (
+            self.selected_engine_key == GENERATOR_ENGINE_TURBO
+            and len(images) > 1
+            and turbo_generator_available()
+        ):
+            return self._run_turbo_batch_generations(
+                images,
+                setting,
+                generator_env,
+                subject_focus=subject_focus,
+            )
         for image_path in images:
             if _is_generation_stopped(self):
                 return "stopped"
@@ -1556,6 +1647,266 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             if outcome != "done":
                 return outcome
         return "done"
+
+    def _run_turbo_batch_generations(
+        self,
+        images: list[Path],
+        setting: dict[str, Any],
+        generator_env: dict[str, str],
+        subject_focus: dict[str, Any] | None = None,
+    ) -> str:
+        manifest_jobs: list[dict[str, Any]] = []
+        job_states: list[dict[str, Any]] = []
+
+        for idx, image_path in enumerate(images):
+            if _is_generation_stopped(self):
+                return "stopped"
+            source_image = Path(image_path)
+            working_image = self._prepare_generation_paths(source_image)
+            input_image = preprocess_input_image(working_image, setting)
+            if input_image != working_image:
+                self._log_line(f"Preprocessed image: {input_image}")
+
+            subject_mask_path, subject_detail, bg_detail = _resolve_job_subject_focus(
+                self,
+                source_image,
+                working_image,
+                setting,
+                subject_focus,
+                prefix="",
+            )
+
+            final_json = Path(f"{generator_output_base(source_image)}.json")
+            try:
+                final_stat = final_json.stat()
+                final_before = (final_stat.st_mtime_ns, final_stat.st_size)
+            except OSError:
+                final_before = None
+
+            preview_path = generator_preview_path(source_image)
+            if preview_path.exists():
+                try:
+                    preview_path.unlink()
+                except OSError:
+                    pass
+
+            job_entry: dict[str, Any] = {
+                "id": str(idx),
+                "image": str(input_image),
+                "settings": str(setting["path"]),
+                "output": str(generator_output_base(source_image)),
+                "preview": str(preview_path),
+            }
+            if subject_mask_path is not None:
+                job_entry["subject_mask"] = subject_mask_path
+                if subject_detail is not None:
+                    job_entry["subject_detail"] = round(float(subject_detail), 2)
+                if bg_detail is not None:
+                    job_entry["bg_detail"] = round(float(bg_detail), 2)
+
+            manifest_jobs.append(job_entry)
+            job_states.append(
+                {
+                    "source_image": source_image,
+                    "final_json": final_json,
+                    "final_before": final_before,
+                }
+            )
+
+        CUSTOM_SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+        manifest_path = CUSTOM_SETTINGS_DIR / f"batch_manifest_{os.getpid()}_{int(time.time() * 1000)}.json"
+        manifest_path.write_text(json.dumps({"jobs": manifest_jobs}, indent=2), encoding="utf-8")
+
+        try:
+            exe_path = resolve_generator_exe(self.selected_engine_key)
+            cmd = [str(exe_path), "-batch-manifest", str(manifest_path)]
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            self._record_detail(f"GENERATOR COMMAND: {subprocess.list2cmdline(cmd)}")
+            self._log_line(
+                f"Running GPU batch generator ({len(job_states)} images) with {setting['path'].name}"
+            )
+            if _is_generation_stopped(self):
+                return "stopped"
+
+            DATA_ROOT.mkdir(parents=True, exist_ok=True)
+            proc = self._popen_registered(
+                cmd,
+                cwd=DATA_ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=1,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=flags,
+                env=generator_env,
+            )
+            if proc is None:
+                return "stopped"
+            self._register_generator_proc(proc)
+
+            active_idx: int | None = None
+            completed_indices: set[int] = set()
+            failed_job = False
+            last_preview_mtime = None
+            last_generator_message = None
+            last_progress_emit = 0.0
+            pending_layer_friendly: str | None = None
+            output_queue: queue.Queue[str | None] = queue.Queue()
+
+            def _reader():
+                try:
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        self._record_detail(f"GENERATOR RAW: {raw_line.rstrip()}")
+                        output_queue.put(raw_line)
+                finally:
+                    output_queue.put(None)
+
+            reader = threading.Thread(target=_reader, daemon=True)
+            reader.start()
+
+            def _flush_pending():
+                nonlocal last_generator_message, last_progress_emit, pending_layer_friendly
+                if pending_layer_friendly is not None:
+                    last_generator_message = self._emit_generator_message(
+                        pending_layer_friendly,
+                        last_generator_message,
+                        prefix="",
+                        track_eta=True,
+                    )
+                    last_progress_emit = time.monotonic()
+                    pending_layer_friendly = None
+
+            def _finalize_job(idx: int) -> bool:
+                state = job_states[idx]
+                ok = _record_generated_json_output(
+                    self,
+                    state["source_image"],
+                    state["final_json"],
+                    state["final_before"],
+                    prefix="",
+                    emit_outputs=True,
+                )
+                completed_indices.add(idx)
+                return ok
+
+            def _drain(force: bool = False):
+                nonlocal active_idx, failed_job, last_preview_mtime
+                nonlocal last_generator_message, last_progress_emit, pending_layer_friendly
+                while True:
+                    try:
+                        raw_line = output_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if raw_line is None:
+                        continue
+                    stripped = raw_line.strip()
+                    if stripped.startswith("BATCH_JOB_START:"):
+                        _flush_pending()
+                        parts = stripped.split(":", 2)
+                        try:
+                            idx = int(parts[1])
+                        except (IndexError, ValueError):
+                            idx = -1
+                        if 0 <= idx < len(job_states):
+                            active_idx = idx
+                            last_preview_mtime = None
+                            last_generator_message = None
+                            last_progress_emit = 0.0
+                            self._reset_generation_eta()
+                            src = job_states[idx]["source_image"]
+                            self._log_line(f"Generating ({idx + 1}/{len(job_states)}): {src}")
+                            self._emit_preview("image", src)
+                        continue
+                    if stripped.startswith("BATCH_JOB_DONE:"):
+                        _flush_pending()
+                        parts = stripped.split(":", 2)
+                        try:
+                            idx = int(parts[1])
+                        except (IndexError, ValueError):
+                            idx = -1
+                        if 0 <= idx < len(job_states) and idx not in completed_indices:
+                            if not _finalize_job(idx):
+                                failed_job = True
+                        if active_idx == idx:
+                            active_idx = None
+                        continue
+                    if stripped.startswith("BATCH_RESULTS_JSON:"):
+                        continue
+
+                    friendly = self._friendly_generator_line(raw_line)
+                    if friendly and friendly.startswith("Generated layer "):
+                        pending_layer_friendly = friendly
+                        now_m = time.monotonic()
+                        if now_m - last_progress_emit >= 0.10:
+                            last_generator_message = self._emit_generator_message(
+                                pending_layer_friendly,
+                                last_generator_message,
+                                prefix="",
+                                track_eta=True,
+                            )
+                            last_progress_emit = now_m
+                            pending_layer_friendly = None
+                    else:
+                        if pending_layer_friendly is not None and friendly:
+                            _flush_pending()
+                        last_generator_message = self._emit_generator_message(
+                            friendly,
+                            last_generator_message,
+                            prefix="",
+                            track_eta=True,
+                        )
+                if force:
+                    _flush_pending()
+
+            next_preview_scan = 0.0
+            try:
+                while proc.poll() is None:
+                    if _is_generation_stopped(self):
+                        self._terminate_process(proc)
+                        self._log_line(tr(self.lang, "checkpoint_manual_hint"))
+                        return "stopped"
+                    _drain(force=False)
+                    now = time.monotonic()
+                    if active_idx is not None and now >= next_preview_scan:
+                        next_preview_scan = now + GENERATOR_PREVIEW_SCAN_SECONDS
+                        preview_files = generated_preview_files(job_states[active_idx]["source_image"])
+                        if preview_files:
+                            newest = preview_files[0]
+                            try:
+                                mtime = newest.stat().st_mtime
+                            except OSError:
+                                mtime = None
+                            if mtime is not None and mtime != last_preview_mtime:
+                                last_preview_mtime = mtime
+                                self._emit_preview("image", newest, force_refresh=True)
+                    time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
+                if _is_generation_stopped(self):
+                    return "stopped"
+                reader.join(timeout=1)
+                _drain(force=True)
+            finally:
+                self._unregister_process(proc)
+                self._unregister_generator_proc(proc)
+
+            if proc.returncode != 0:
+                self._record_detail(f"GENERATOR EXIT: {proc.returncode}")
+                self._log_line(tr(self.lang, "checkpoint_manual_hint"))
+                self._log_line(f"Generator exited with code {proc.returncode}.")
+                return "failed"
+
+            self._record_detail("GENERATOR EXIT: 0")
+            for idx in range(len(job_states)):
+                if idx not in completed_indices:
+                    if not _finalize_job(idx):
+                        failed_job = True
+            return "failed" if failed_job else "done"
+        finally:
+            try:
+                manifest_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _run_parallel_generations(
         self,
@@ -1646,32 +1997,14 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         if input_image != working_image:
             self._log_line(f"{prefix}Preprocessed image: {input_image}")
 
-        subject_mask_path: str | None = None
-        subject_detail: float | None = None
-        bg_detail: float | None = None
-        if self.selected_engine_key == GENERATOR_ENGINE_TURBO and subject_focus and subject_focus.get("enabled"):
-            mask_source = source_image if source_image.is_file() else working_image
-            try:
-                mask_info = resolve_effective_subject_mask(mask_source)
-                if mask_info.get("ok"):
-                    subject_mask_path = str(mask_info["mask_path"])
-                    eff_values = setting.get("values") or parse_settings(setting["path"])
-                    resolved = resolve_subject_detail_values(
-                        subject_focus,
-                        eff_values,
-                        mask_coverage=mask_info.get("coverage"),
-                    )
-                    subject_detail = float(resolved["subject_detail"])
-                    bg_detail = float(resolved["bg_detail"])
-                    self._log_line(
-                        f"{prefix}Subject Focus: mode={resolved['mode']} "
-                        f"mask={mask_info.get('method', 'auto')} "
-                        f"subject={subject_detail:.2f} bg={bg_detail:.2f}"
-                    )
-                else:
-                    self._log_line(f"{prefix}Subject Focus skipped: {mask_info.get('error', 'mask error')}")
-            except Exception as exc:
-                self._log_line(f"{prefix}Subject Focus skipped due to error: {exc}")
+        subject_mask_path, subject_detail, bg_detail = _resolve_job_subject_focus(
+            self,
+            source_image,
+            working_image,
+            setting,
+            subject_focus,
+            prefix=prefix,
+        )
 
         final_json = Path(f"{generator_output_base(source_image)}.json")
         try:
@@ -1790,8 +2123,11 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                     preview_files = generated_preview_files(source_image)
                     if preview_files:
                         newest = preview_files[0]
-                        mtime = newest.stat().st_mtime
-                        if mtime != last_preview_mtime:
+                        try:
+                            mtime = newest.stat().st_mtime
+                        except OSError:
+                            mtime = None
+                        if mtime is not None and mtime != last_preview_mtime:
                             last_preview_mtime = mtime
                             self._emit_preview("image", newest, force_refresh=True)
                 time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
@@ -1810,27 +2146,10 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             return "failed"
 
         self._record_detail("GENERATOR EXIT: 0")
-        try:
-            stat = final_json.stat()
-        except OSError:
-            self._log_line(f"{prefix}Generator finished but no JSON output was found.")
+        if not _record_generated_json_output(
+            self, source_image, final_json, final_before, prefix=prefix, emit_outputs=False
+        ):
             return "failed"
-        if final_before is not None and (stat.st_mtime_ns, stat.st_size) == final_before:
-            self._log_line(f"{prefix}Generator finished but no JSON output was updated.")
-            return "failed"
-
-        with self.outputs_lock:
-            if final_json not in self.outputs:
-                self.outputs.append(final_json)
-            if final_json not in self.json_files:
-                self.json_files.append(final_json)
-        self._log_line(f"{prefix}Generated: {final_json}")
-
-        preview_files = generated_preview_files(source_image)
-        if preview_files:
-            self._emit_preview("image", preview_files[0], force_refresh=True)
-        else:
-            self._emit_preview("json", final_json, force_refresh=True)
         return "done"
 
     # ------------------------------------------------------------------
