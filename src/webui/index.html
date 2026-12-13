@@ -131,6 +131,57 @@
                 </div>
               </div>
 
+              <!-- Card 2b: Turbo Subject Focus -->
+              <div id="gen-subject-card" class="glass-surface glass-card" data-turbo-only="true">
+                <div class="card-header" style="gap: 8px; flex-wrap: wrap;">
+                  <label class="ios-switch">
+                    <input id="gen-subject-focus-toggle" type="checkbox" />
+                    <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                    <span class="card-title" data-i18n="subject_focus_title">Subject detail focus</span>
+                  </label>
+                  <span id="gen-subject-mode-badge" class="badge-pill accent" style="display: none;">Auto</span>
+                </div>
+                <div id="gen-subject-body" class="collapsible-body">
+                  <div class="hint-text" data-i18n="subject_focus_hint">Detects the main subject and allocates more detail to it than the background.</div>
+                  <div class="form-row" style="justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+                    <span id="gen-subject-status-pill" class="badge-pill mono" data-i18n="subject_focus_no_image">Select an image to detect subject</span>
+                    <div class="form-row" style="gap: 6px;">
+                      <button id="gen-subject-edit-btn" class="glass-btn glass-btn-sm glass-btn-primary" type="button" disabled data-i18n="subject_focus_edit">Edit selection</button>
+                      <button id="gen-subject-redetect-btn" class="glass-btn glass-btn-sm" type="button" disabled data-i18n="subject_focus_redetect">Re-detect</button>
+                    </div>
+                  </div>
+                  <div class="field custom-checkbox-row">
+                    <label class="custom-check-label" for="gen-subject-overlay-toggle">
+                      <input id="gen-subject-overlay-toggle" type="checkbox" checked />
+                      <span data-i18n="subject_focus_show_overlay">Show subject overlay in preview</span>
+                    </label>
+                  </div>
+                  <div class="field">
+                    <label data-i18n="subject_focus_mode_label">Detail balance</label>
+                    <div id="gen-subject-mode-seg" class="segmented">
+                      <button class="segmented-btn active" type="button" data-mode="auto" data-i18n="subject_focus_mode_auto">Auto (preset)</button>
+                      <button class="segmented-btn" type="button" data-mode="manual" data-i18n="subject_focus_mode_manual">Manual</button>
+                    </div>
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="gen-subject-detail" data-i18n="subject_focus_subject_detail">Subject detail</label>
+                      <div class="range-row">
+                        <input id="gen-subject-detail" type="range" min="1.00" max="3.50" step="0.05" value="2.00" />
+                        <span id="gen-subject-detail-val" class="mono muted-text" style="min-width: 42px; text-align: right;">2.00x</span>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="gen-bg-detail" data-i18n="subject_focus_bg_detail">Background detail</label>
+                      <div class="range-row">
+                        <input id="gen-bg-detail" type="range" min="0.20" max="1.00" step="0.05" value="0.55" />
+                        <span id="gen-bg-detail-val" class="mono muted-text" style="min-width: 42px; text-align: right;">0.55x</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <!-- Card 3: Custom Settings Accordion -->
               <div class="glass-surface glass-card">
                 <div class="card-header" style="gap: 8px; flex-wrap: wrap;">
@@ -1199,6 +1250,67 @@
       <div class="form-row" style="justify-content: flex-end;">
         <button id="crop-cancel-btn" class="glass-btn" type="button" data-i18n="crop_close">Close</button>
         <button id="crop-apply-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="crop_apply">Save Crop</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Subject Mask Editor Modal -->
+  <div id="subject-modal" class="modal-backdrop">
+    <div class="glass-modal crop-modal">
+      <div class="card-header">
+        <div class="form-row" style="min-width: 0;">
+          <span id="subj-modal-title" class="card-title" style="font-size: 15px;" data-i18n="subject_modal_title">Edit Subject Selection</span>
+          <span id="subj-filename" class="badge-pill mono" style="display: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+          <span id="subj-coverage-badge" class="badge-pill accent mono" style="display: none;"></span>
+        </div>
+        <button id="subj-close-btn" class="glass-btn glass-btn-sm" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="crop-toolbar" style="flex-wrap: wrap; gap: 8px;">
+        <div id="subj-tool-seg" class="segmented">
+          <button class="segmented-btn active" type="button" data-tool="brush_add" data-i18n="subject_modal_brush_add">+ Subject</button>
+          <button class="segmented-btn" type="button" data-tool="brush_sub" data-i18n="subject_modal_brush_sub">- Background</button>
+          <button class="segmented-btn" type="button" data-tool="rect_add" data-i18n="subject_modal_rect_add">+ Rect</button>
+          <button class="segmented-btn" type="button" data-tool="rect_sub" data-i18n="subject_modal_rect_sub">- Rect</button>
+          <button class="segmented-btn" type="button" data-tool="ellipse_add" data-i18n="subject_modal_ellipse_add">+ Ellipse</button>
+          <button class="segmented-btn" type="button" data-tool="ellipse_sub" data-i18n="subject_modal_ellipse_sub">- Ellipse</button>
+        </div>
+
+        <div class="form-row" style="gap: 6px; flex-wrap: wrap;">
+          <button id="subj-undo-btn" class="glass-btn glass-btn-sm" type="button" disabled data-i18n="subject_modal_undo">Undo</button>
+          <button id="subj-redo-btn" class="glass-btn glass-btn-sm" type="button" disabled data-i18n="subject_modal_redo">Redo</button>
+          <button id="subj-invert-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="subject_modal_invert">Invert</button>
+          <button id="subj-redetect-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="subject_focus_redetect">Re-detect</button>
+          <button id="subj-reset-btn" class="glass-btn glass-btn-sm" type="button" data-i18n="custom_reset">Reset</button>
+        </div>
+      </div>
+
+      <div class="crop-subbar" style="flex-wrap: wrap; gap: 14px;">
+        <div class="form-row" style="gap: 6px; min-width: 170px;">
+          <label class="hint-text" for="subj-brush-size" data-i18n="subject_modal_brush_size">Brush</label>
+          <input id="subj-brush-size" type="range" min="4" max="120" step="2" value="32" style="width: 100px;" />
+          <span id="subj-brush-val" class="mono muted-text">32 px</span>
+        </div>
+        <div class="form-row" style="gap: 6px; min-width: 160px;">
+          <label class="hint-text" for="subj-feather" data-i18n="subject_modal_feather">Feather</label>
+          <input id="subj-feather" type="range" min="0" max="20" step="1" value="4" style="width: 90px;" />
+          <span id="subj-feather-val" class="mono muted-text">4 px</span>
+        </div>
+        <div class="form-row" style="gap: 6px; min-width: 160px;">
+          <label class="hint-text" for="subj-opacity" data-i18n="subject_modal_opacity">Overlay</label>
+          <input id="subj-opacity" type="range" min="20" max="90" step="5" value="55" style="width: 90px;" />
+          <span id="subj-opacity-val" class="mono muted-text">55%</span>
+        </div>
+      </div>
+
+      <div id="subj-viewport" class="glass-recessed crop-viewport">
+        <canvas id="subj-canvas"></canvas>
+        <div id="subj-loading" class="igp-loading" style="display: none;">Loading…</div>
+      </div>
+
+      <div class="form-row" style="justify-content: flex-end;">
+        <button id="subj-cancel-btn" class="glass-btn" type="button" data-i18n="crop_close">Close</button>
+        <button id="subj-save-btn" class="glass-btn glass-btn-primary" type="button" data-i18n="subject_modal_save">Save selection</button>
       </div>
     </div>
   </div>

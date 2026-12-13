@@ -50,7 +50,7 @@ __kernel void hill_climb_step(
     __local float l_opt_r, l_opt_g, l_opt_b;
     __local float3 l_opaque_lab, l_ref_lab;
     __local int l_valid, l_fixed_color, l_coh;
-    __local float smem[11][EVAL_WG_SIZE];
+    __local float smem[12][EVAL_WG_SIZE];
 
     if (lid == 0) {
         GpuShape base = seeds[seed_idx];
@@ -364,7 +364,7 @@ __kernel void hill_climb_step(
     float s_m2 = 0.0f;
     float s_mdR = 0.0f, s_mdG = 0.0f, s_mdB = 0.0f;
     float s_m2cR = 0.0f, s_m2cG = 0.0f, s_m2cB = 0.0f;
-    float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f, s_unpainted = 0.0f;
+    float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f, s_unpainted = 0.0f, s_px_cnt = 0.0f;
 
     int off_s = stride >> 1;
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
@@ -397,6 +397,7 @@ __kernel void hill_climb_step(
                 s_e0 += canvas_lab[idx].w;
                 s_cnt += w;
                 s_unpainted += w * max(0.0f, 1.0f - crgb.w);
+                s_px_cnt += 1.0f;
             } else {
                 s_trans_cnt += (-tl.w) * (is_gradient_shape(stype) ? fmax(m, 0.45f) : m);
             }
@@ -416,6 +417,7 @@ __kernel void hill_climb_step(
     smem[8][lid] = s_cnt;
     smem[9][lid] = s_trans_cnt;
     smem[10][lid] = s_unpainted;
+    smem[11][lid] = s_px_cnt;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
@@ -429,6 +431,7 @@ __kernel void hill_climb_step(
             smem[8][lid] += smem[8][lid + off];
             smem[9][lid] += smem[9][lid + off];
             smem[10][lid] += smem[10][lid + off];
+            smem[11][lid] += smem[11][lid + off];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -436,7 +439,7 @@ __kernel void hill_climb_step(
     if (lid == 0) {
         float cnt = smem[8][0];
         float m2 = smem[0][0];
-        if (cnt < 1e-3f || (l_fixed_color == 0 && m2 < 1e-4f) || (stride > 1 && cnt < 4.0f)) {
+        if (cnt < 1e-3f || (l_fixed_color == 0 && m2 < 1e-4f) || (stride > 1 && smem[11][0] < 4.0f)) {
             l_valid = 0;
         } else {
             l_valid = 1;

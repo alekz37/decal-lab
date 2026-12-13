@@ -64,6 +64,7 @@ from generator_backend import (
     generator_output_base,
     generator_preview_path,
     load_settings,
+    parse_settings,
     prepare_generation_copies,
     preprocess_input_image,
     resolve_generator_exe,
@@ -73,6 +74,13 @@ from generator_backend import (
 )
 from gpu_devices import device_env_overrides, find_device, list_gpu_devices
 from i18n import TEXT, tr
+from preprocess.subject_auto import compute_auto_subject_detail, resolve_subject_detail_values
+from preprocess.subject_mask import (
+    detect_subject_mask as detect_subject_mask_file,
+    reset_subject_mask as reset_subject_mask_file,
+    resolve_effective_subject_mask,
+    save_edited_subject_mask,
+)
 from ui_preferences import (
     SUPPORTED_UI_GLASS_MODES,
     SUPPORTED_UI_LANGUAGES,
@@ -153,6 +161,9 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self.glass_mode = glass_mode if glass_mode in SUPPORTED_UI_GLASS_MODES else "full"
         ui_theme = str(self._ui_prefs.get("ui_theme") or "glass")
         self.ui_theme = ui_theme if ui_theme in SUPPORTED_UI_THEMES else "glass"
+        self.subject_focus_enabled = bool(self._ui_prefs.get("subject_focus_enabled", False))
+        sf_mode = str(self._ui_prefs.get("subject_detail_mode") or "auto").strip().lower()
+        self.subject_detail_mode = "manual" if sf_mode == "manual" else "auto"
 
         pref_engine = str(self._ui_prefs.get("generator_engine") or GENERATOR_ENGINE_TURBO)
         self.selected_engine_key = (
@@ -314,6 +325,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             "selected_profile_label": self.selected_profile_label,
             "engines": engines,
             "selected_engine": self.selected_engine_key,
+            "subject_focus_enabled": self.subject_focus_enabled,
+            "subject_detail_mode": self.subject_detail_mode,
             "selected_gpu_key": self.selected_gpu_key,
             "gpu_devices": [_serialize_device(d) for d in self.gpu_devices],
             "gpu_scan_done": self.gpu_scan_done,
@@ -1307,6 +1320,61 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self._log_line(f"{prefix}{friendly}")
         return friendly
 
+    # ------------------------------------------------------------------
+    # Turbo Subject Focus
+    # ------------------------------------------------------------------
+    def set_subject_focus_prefs(self, enabled: bool, mode: str = "auto") -> dict[str, Any]:
+        self.subject_focus_enabled = bool(enabled)
+        norm_mode = "manual" if str(mode or "auto").strip().lower() == "manual" else "auto"
+        self.subject_detail_mode = norm_mode
+        prefs = load_ui_preferences()
+        prefs["subject_focus_enabled"] = self.subject_focus_enabled
+        prefs["subject_detail_mode"] = self.subject_detail_mode
+        save_ui_preferences(prefs)
+        return {
+            "subject_focus_enabled": self.subject_focus_enabled,
+            "subject_detail_mode": self.subject_detail_mode,
+        }
+
+    def detect_subject_mask(self, image_path: str, force_redetect: bool = False) -> dict[str, Any]:
+        target = Path(image_path) if image_path else (self.images[0] if self.images else None)
+        if target is None:
+            return {"ok": False, "error": "No image selected."}
+        try:
+            return resolve_effective_subject_mask(target) if not force_redetect else detect_subject_mask_file(
+                target, force_redetect=True
+            )
+        except Exception as exc:
+            self._log_line(f"Subject detection error: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def save_subject_mask_edits(
+        self, image_path: str, mask_png_base64: str, feather_px: int = 4
+    ) -> dict[str, Any]:
+        target = Path(image_path) if image_path else (self.images[0] if self.images else None)
+        if target is None:
+            return {"ok": False, "error": "No image selected."}
+        try:
+            return save_edited_subject_mask(target, mask_png_base64, feather_px=feather_px)
+        except Exception as exc:
+            self._log_line(f"Failed to save subject mask edits: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def reset_subject_mask(self, image_path: str) -> dict[str, Any]:
+        target = Path(image_path) if image_path else (self.images[0] if self.images else None)
+        if target is None:
+            return {"ok": False, "error": "No image selected."}
+        try:
+            return reset_subject_mask_file(target)
+        except Exception as exc:
+            self._log_line(f"Failed to reset subject mask: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def compute_auto_subject_detail_api(
+        self, settings: dict[str, Any] | None = None, mask_coverage: float | None = None
+    ) -> dict[str, Any]:
+        return compute_auto_subject_detail(settings, mask_coverage=mask_coverage)
+
     def start_generate(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = payload or {}
         with self.generation_lock:
@@ -1338,6 +1406,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         else:
             setting = base_setting
 
+        subject_focus = dict(payload.get("subject_focus") or {}) if isinstance(payload.get("subject_focus"), dict) else None
+
         generator_exe = resolve_generator_exe(self.selected_engine_key)
         if not generator_exe.exists():
             with self.generation_lock:
@@ -1350,7 +1420,13 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self._emit("progress", {"percent": 0.0, "text": ""})
         self._emit("status", {"state": "running", "label": tr(self.lang, "running"), "generation_running": True})
         jobs = max(1, min(self.parallel_jobs, len(self.images)))
-        worker = threading.Thread(target=self._generate_worker, args=(setting, jobs), daemon=True)
+        worker_kwargs = {"subject_focus": subject_focus} if subject_focus is not None else {}
+        worker = threading.Thread(
+            target=self._generate_worker,
+            args=(setting, jobs),
+            kwargs=worker_kwargs,
+            daemon=True,
+        )
         with self.generation_lock:
             self.generation_thread = worker
         worker.start()
@@ -1360,6 +1436,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         with self.generation_lock:
             if not self.generation_running:
                 self._log_line(tr(self.lang, "no_generation_running"))
+                self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
                 return {"ok": False}
             procs = list(self.current_generator_procs)
             worker_alive = self.generation_thread is not None and self.generation_thread.is_alive()
@@ -1382,7 +1459,12 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             self._emit("status", {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False})
         return {"ok": True}
 
-    def _generate_worker(self, setting: dict[str, Any], jobs: int) -> None:
+    def _generate_worker(
+        self,
+        setting: dict[str, Any],
+        jobs: int,
+        subject_focus: dict[str, Any] | None = None,
+    ) -> None:
         final_status: dict[str, Any] = {
             "state": "failed",
             "label": tr(self.lang, "failed"),
@@ -1396,9 +1478,13 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             jobs = max(1, min(jobs, len(images)))
             if jobs > 1:
                 self._log_line(tr(self.lang, "parallel_jobs_active").format(jobs=jobs, images=len(images)))
-                outcome = self._run_parallel_generations(images, setting, generator_env, jobs)
+                outcome = self._run_parallel_generations(
+                    images, setting, generator_env, jobs, subject_focus=subject_focus
+                )
             else:
-                outcome = self._run_sequential_generations(images, setting, generator_env)
+                outcome = self._run_sequential_generations(
+                    images, setting, generator_env, subject_focus=subject_focus
+                )
             if outcome == "stopped":
                 final_status = {"state": "stopped", "label": tr(self.lang, "stopped"), "generation_running": False}
             elif outcome == "failed":
@@ -1421,17 +1507,33 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 self._emit("outputs_updated", outputs_payload)
             self._emit("status", final_status)
 
-    def _run_sequential_generations(self, images: list[Path], setting: dict[str, Any], generator_env: dict[str, str]) -> str:
+    def _run_sequential_generations(
+        self,
+        images: list[Path],
+        setting: dict[str, Any],
+        generator_env: dict[str, str],
+        subject_focus: dict[str, Any] | None = None,
+    ) -> str:
         for image_path in images:
             if _is_generation_stopped(self):
                 return "stopped"
             self._reset_generation_eta()
-            outcome = self._run_one_generation(image_path, setting, generator_env)
+            run_kwargs = {"subject_focus": subject_focus} if subject_focus is not None else {}
+            outcome = self._run_one_generation(
+                image_path, setting, generator_env, **run_kwargs
+            )
             if outcome != "done":
                 return outcome
         return "done"
 
-    def _run_parallel_generations(self, images: list[Path], setting: dict[str, Any], generator_env: dict[str, str], jobs: int) -> str:
+    def _run_parallel_generations(
+        self,
+        images: list[Path],
+        setting: dict[str, Any],
+        generator_env: dict[str, str],
+        jobs: int,
+        subject_focus: dict[str, Any] | None = None,
+    ) -> str:
         pending: queue.Queue[Path] = queue.Queue()
         for image_path in images:
             pending.put(image_path)
@@ -1445,12 +1547,14 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 except queue.Empty:
                     return
                 try:
+                    run_kwargs = {"subject_focus": subject_focus} if subject_focus is not None else {}
                     outcome = self._run_one_generation(
                         image_path,
                         setting,
                         generator_env,
                         prefix=f"[{image_path.name}] ",
                         track_eta=False,
+                        **run_kwargs,
                     )
                 except Exception as exc:
                     self._record_detail(f"GENERATION EXCEPTION for {image_path}: {exc!r}")
@@ -1503,12 +1607,40 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         generator_env: dict[str, str],
         prefix: str = "",
         track_eta: bool = True,
+        subject_focus: dict[str, Any] | None = None,
     ) -> str:
         source_image = Path(image_path)
         working_image = self._prepare_generation_paths(source_image)
         input_image = preprocess_input_image(working_image, setting)
         if input_image != working_image:
             self._log_line(f"{prefix}Preprocessed image: {input_image}")
+
+        subject_mask_path: str | None = None
+        subject_detail: float | None = None
+        bg_detail: float | None = None
+        if self.selected_engine_key == GENERATOR_ENGINE_TURBO and subject_focus and subject_focus.get("enabled"):
+            mask_source = source_image if source_image.is_file() else working_image
+            try:
+                mask_info = resolve_effective_subject_mask(mask_source)
+                if mask_info.get("ok"):
+                    subject_mask_path = str(mask_info["mask_path"])
+                    eff_values = setting.get("values") or parse_settings(setting["path"])
+                    resolved = resolve_subject_detail_values(
+                        subject_focus,
+                        eff_values,
+                        mask_coverage=mask_info.get("coverage"),
+                    )
+                    subject_detail = float(resolved["subject_detail"])
+                    bg_detail = float(resolved["bg_detail"])
+                    self._log_line(
+                        f"{prefix}Subject Focus: mode={resolved['mode']} "
+                        f"mask={mask_info.get('method', 'auto')} "
+                        f"subject={subject_detail:.2f} bg={bg_detail:.2f}"
+                    )
+                else:
+                    self._log_line(f"{prefix}Subject Focus skipped: {mask_info.get('error', 'mask error')}")
+            except Exception as exc:
+                self._log_line(f"{prefix}Subject Focus skipped due to error: {exc}")
 
         final_json = Path(f"{generator_output_base(source_image)}.json")
         try:
@@ -1533,6 +1665,9 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             setting,
             output_image_path=source_image,
             engine=self.selected_engine_key,
+            subject_mask_path=subject_mask_path,
+            subject_detail=subject_detail,
+            bg_detail=bg_detail,
         )
         self._record_detail(f"GENERATOR COMMAND: {subprocess.list2cmdline([str(x) for x in cmd])}")
         self._log_line(f"{prefix}Running GPU generator with {setting['path'].name}")

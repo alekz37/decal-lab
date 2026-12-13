@@ -343,8 +343,26 @@ impl GpuEngine {
         bg_color: [u8; 4],
         grid_size: u32,
         initial_perceptual_weight: f32,
+        subject_mask: Option<&[f32]>,
+        fg_weight: f32,
+        bg_weight: f32,
+        initial_stage_alpha: f32,
     ) -> Result<GpuSession<'a>, String> {
         let total_pixels = (img.width as usize) * (img.height as usize);
+        let has_subject_mask = subject_mask.is_some();
+        let d_subject_mask = if let Some(mask) = subject_mask {
+            if mask.len() != total_pixels {
+                return Err(format!(
+                    "subject mask pixel count {} does not match image pixels {}",
+                    mask.len(),
+                    total_pixels
+                ));
+            }
+            self.ctx.alloc_ro_copy(mask)?
+        } else {
+            self.ctx.alloc_ro_copy(&[1.0f32])?
+        };
+        let has_subject_i32 = if has_subject_mask { 1i32 } else { 0i32 };
         let d_target_rgba = self.ctx.alloc_ro_copy(&img.rgba)?;
         let d_target_lab = self.ctx.alloc_rw(total_pixels * 16)?;
         let d_target_alpha = self.ctx.alloc_rw(total_pixels)?;
@@ -423,6 +441,11 @@ impl GpuEngine {
         k_pweight.set_val(5, &w_i)?;
         k_pweight.set_val(6, &h_i)?;
         k_pweight.set_val(7, &initial_perceptual_weight)?;
+        k_pweight.set_buf(8, &d_subject_mask)?;
+        k_pweight.set_val(9, &has_subject_i32)?;
+        k_pweight.set_val(10, &fg_weight)?;
+        k_pweight.set_val(11, &bg_weight)?;
+        k_pweight.set_val(12, &initial_stage_alpha)?;
         k_pweight.dispatch_2d([gx, gy], Some([lx, ly]))?;
 
         let k_pw_reduce = prog.kernel("reduce_pixel_weight_sums")?;
@@ -442,6 +465,8 @@ impl GpuEngine {
             d_canvas_lab,
             d_struct_tensor,
             d_saliency,
+            d_subject_mask,
+            has_subject_mask,
             d_prim_cdf,
             d_error_grid,
             d_error_cdf,
@@ -471,7 +496,7 @@ impl GpuEngine {
             k_preview: prog.kernel("downsample_canvas_preview")?,
         };
 
-        if initial_perceptual_weight > 0.0 {
+        if initial_perceptual_weight > 0.0 || has_subject_mask {
             session.normalize_pixel_weights()?;
         }
         session.refresh_errors()?;
@@ -557,6 +582,8 @@ pub struct GpuSession<'a> {
     #[allow(dead_code)]
     d_struct_tensor: ClBuffer<'a>,
     d_saliency: ClBuffer<'a>,
+    d_subject_mask: ClBuffer<'a>,
+    has_subject_mask: bool,
     d_prim_cdf: ClBuffer<'a>,
     #[allow(dead_code)]
     d_error_grid: ClBuffer<'a>,
@@ -633,9 +660,16 @@ impl GpuSession<'_> {
         self.k_refresh_err.dispatch_1d(global, Some(local))
     }
 
-    pub fn update_perceptual_weight_stage(&self, stage_pw: f32) -> Result<(), String> {
+    pub fn update_perceptual_weight_stage(
+        &self,
+        stage_pw: f32,
+        fg_weight: f32,
+        bg_weight: f32,
+        stage_alpha: f32,
+    ) -> Result<(), String> {
         let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
+        let has_subject_i32 = if self.has_subject_mask { 1i32 } else { 0i32 };
         let local = 256usize;
         let global = ((total_pixels + local - 1) / local) * local;
         self.k_update_pw.set_buf(0, &self.d_target_lab)?;
@@ -643,8 +677,13 @@ impl GpuSession<'_> {
         self.k_update_pw.set_buf(2, &self.d_saliency)?;
         self.k_update_pw.set_val(3, &total_i32)?;
         self.k_update_pw.set_val(4, &stage_pw)?;
+        self.k_update_pw.set_buf(5, &self.d_subject_mask)?;
+        self.k_update_pw.set_val(6, &has_subject_i32)?;
+        self.k_update_pw.set_val(7, &fg_weight)?;
+        self.k_update_pw.set_val(8, &bg_weight)?;
+        self.k_update_pw.set_val(9, &stage_alpha)?;
         self.k_update_pw.dispatch_1d(global, Some(local))?;
-        if stage_pw > 0.0 {
+        if stage_pw > 0.0 || self.has_subject_mask {
             self.normalize_pixel_weights()?;
         }
         self.refresh_errors()?;

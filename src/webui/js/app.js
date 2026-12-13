@@ -1,6 +1,7 @@
 import { callApi, onEvent } from "./bridge.js";
 import { CropModal } from "./crop_modal.js";
 import { InGamePreviewModal } from "./ingame_preview.js";
+import { SubjectModal } from "./subject_modal.js";
 import { GenerateTab } from "./tabs/generate.js";
 import { ImportTab } from "./tabs/import_fh6.js";
 import { RegionTab } from "./tabs/region.js";
@@ -21,6 +22,7 @@ class LiquidGlassApp {
     this.exportTab = null;
     this.ingamePreview = null;
     this.cropModal = null;
+    this.subjectModal = null;
 
     this.els = {
       appTitle: document.getElementById("app-title"),
@@ -80,6 +82,7 @@ class LiquidGlassApp {
     this.state = await callApi("get_initial_state");
     this.ingamePreview = new InGamePreviewModal(this);
     this.cropModal = new CropModal(this);
+    this.subjectModal = new SubjectModal(this);
     this.generateTab = new GenerateTab(this);
     this.importTab = new ImportTab(this);
     this.regionTab = new RegionTab(this);

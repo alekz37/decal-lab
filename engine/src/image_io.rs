@@ -416,6 +416,27 @@ pub fn load_target_image_with_dims(
     })
 }
 
+pub fn load_subject_mask(path: &Path, width: u32, height: u32) -> Result<Vec<f32>, String> {
+    if width == 0 || height == 0 {
+        return Err("invalid target dimensions for subject mask".to_string());
+    }
+    let img = image::open(path)
+        .map_err(|e| format!("failed to open subject mask {}: {e}", path.display()))?;
+    let luma = img.to_luma8();
+    let resized = if luma.dimensions() != (width, height) {
+        DynamicImage::ImageLuma8(luma)
+            .resize_exact(width, height, FilterType::Triangle)
+            .to_luma8()
+    } else {
+        luma
+    };
+    Ok(resized
+        .into_raw()
+        .into_iter()
+        .map(|v| ((v as f32) * (1.0f32 / 255.0f32)).clamp(0.0, 1.0))
+        .collect())
+}
+
 pub fn save_preview_rgba_png(
     path: &Path,
     width: u32,
@@ -867,6 +888,38 @@ mod tests {
             &[30, 140, 255, 180],
             "straight-alpha colored glow was overwritten"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_subject_mask_resizes_and_normalizes_to_unit_range() {
+        let dir = std::env::temp_dir().join("fp_turbo_subject_mask_test");
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("mask.png");
+        let mut mask_img = image::GrayImage::new(4, 2);
+        mask_img.put_pixel(0, 0, image::Luma([0]));
+        mask_img.put_pixel(1, 0, image::Luma([128]));
+        mask_img.put_pixel(2, 0, image::Luma([255]));
+        mask_img.put_pixel(3, 0, image::Luma([255]));
+        mask_img.put_pixel(0, 1, image::Luma([0]));
+        mask_img.put_pixel(1, 1, image::Luma([128]));
+        mask_img.put_pixel(2, 1, image::Luma([255]));
+        mask_img.put_pixel(3, 1, image::Luma([255]));
+        mask_img.save(&p).unwrap();
+
+        let exact = load_subject_mask(&p, 4, 2).unwrap();
+        assert_eq!(exact.len(), 8);
+        assert_eq!(exact[0], 0.0);
+        assert!((exact[1] - (128.0 / 255.0)).abs() < 1e-4);
+        assert_eq!(exact[2], 1.0);
+
+        let resized = load_subject_mask(&p, 8, 4).unwrap();
+        assert_eq!(resized.len(), 32);
+        assert!(resized.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        assert!(resized[0] < 0.05);
+        assert!(resized[7] > 0.95);
+
+        assert!(load_subject_mask(&p, 0, 4).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

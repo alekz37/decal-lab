@@ -75,6 +75,10 @@ SETTING_KEYS: tuple[str, ...] = (
     "enableSkew",
     "prunePasses",
     "postPolish",
+    "subjectFocusEnabled",
+    "subjectDetailMode",
+    "subjectDetail",
+    "bgDetail",
     "saveAt",
     "saveEvery",
     "stopAt",
@@ -599,11 +603,14 @@ def build_generator_command(
     *,
     output_image_path: str | Path | None = None,
     engine: str | None = None,
+    subject_mask_path: str | Path | None = None,
+    subject_detail: float | None = None,
+    bg_detail: float | None = None,
 ) -> list[str]:
     image_path = Path(image_path)
     output_image_path = Path(output_image_path) if output_image_path is not None else image_path
     exe_path = resolve_generator_exe(engine) if engine is not None else GENERATOR_EXE
-    return [
+    cmd = [
         str(exe_path),
         str(image_path),
         "-settings",
@@ -613,6 +620,13 @@ def build_generator_command(
         "-preview",
         str(generator_preview_path(output_image_path)),
     ]
+    if exe_path == TURBO_GENERATOR_EXE and subject_mask_path is not None:
+        cmd.extend(["-subject-mask", str(Path(subject_mask_path))])
+        if subject_detail is not None:
+            cmd.extend(["-subject-detail", f"{float(subject_detail):.2f}"])
+        if bg_detail is not None:
+            cmd.extend(["-bg-detail", f"{float(bg_detail):.2f}"])
+    return cmd
 
 
 # ---------------------------------------------------------------------------

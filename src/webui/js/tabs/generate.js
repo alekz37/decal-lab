@@ -1,11 +1,63 @@
 import { callApi, onEvent } from "../bridge.js";
 
+function clampNum(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function parseFinite(raw, fallback) {
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function computeAutoSubjectDetail(settings, maskCoverage = null) {
+  const cfg = settings || {};
+  const stopAt = clampNum(parseFinite(cfg.stopAt, 1800), 64, 3000);
+  const perceptualWeight = clampNum(parseFinite(cfg.perceptualWeight, 0.45), 0, 2);
+  const maxResolution = Math.round(parseFinite(cfg.maxResolution, 1800));
+  const batchK = Math.round(parseFinite(cfg.batchK, 0));
+
+  const layerT = clampNum((stopAt - 800) / (2950 - 800), 0, 1);
+  let bg = 0.44 + 0.34 * layerT;
+
+  const pwFactor = clampNum(perceptualWeight / 0.40, 0, 1);
+  let fg = (1.90 - 0.25 * layerT) * (1 - pwFactor) + (2.15 - 0.50 * layerT) * pwFactor;
+
+  if (maxResolution >= 2400) fg += 0.05;
+  if (batchK === 1) fg += 0.05;
+
+  if (maskCoverage !== null && maskCoverage !== undefined) {
+    const covRaw = Number(maskCoverage);
+    if (Number.isFinite(covRaw) && covRaw > 0 && covRaw < 1) {
+      const cov = clampNum(covRaw, 0.01, 0.99);
+      if (cov < 0.15) {
+        const scale = (0.15 - cov) / 0.15;
+        fg += 0.30 * scale;
+        bg += 0.08 * scale;
+      } else if (cov > 0.70) {
+        const scale = (cov - 0.70) / 0.30;
+        fg -= 0.25 * scale;
+      }
+    }
+  }
+
+  const fgOut = Math.round(clampNum(fg, 1.00, 3.50) * 100) / 100;
+  const bgOut = Math.round(clampNum(bg, 0.20, 1.00) * 100) / 100;
+  return { subject_detail: fgOut, bg_detail: bgOut };
+}
+
 export class GenerateTab {
   constructor(app) {
     this.app = app;
     this.selectedImagePath = null;
     this._baseProfileValues = null;
     this._saveAtManuallyEdited = false;
+    this.subjectFocusEnabled = false;
+    this.subjectDetailMode = "auto";
+    this.subjectDetail = 2.00;
+    this.bgDetail = 0.55;
+    this.subjectMaskInfo = null;
+    this._basePreviewDataUrl = null;
+    this._maskReqSeq = 0;
     this.els = {
       addImagesBtn: document.getElementById("gen-add-images-btn"),
       dropzone: document.getElementById("gen-dropzone"),
@@ -39,7 +91,19 @@ export class GenerateTab {
       enableGradients: document.getElementById("custom-enable-gradients"),
       enableSkew: document.getElementById("custom-enable-skew"),
       forceOpaque: document.getElementById("custom-force-opaque"),
-      turboOnlyFields: Array.from(document.querySelectorAll("#gen-custom-body [data-turbo-only='true']")),
+      turboOnlyFields: Array.from(document.querySelectorAll("#tab-generate [data-turbo-only='true']")),
+      subjectFocusToggle: document.getElementById("gen-subject-focus-toggle"),
+      subjectBody: document.getElementById("gen-subject-body"),
+      subjectModeBadge: document.getElementById("gen-subject-mode-badge"),
+      subjectStatusPill: document.getElementById("gen-subject-status-pill"),
+      subjectEditBtn: document.getElementById("gen-subject-edit-btn"),
+      subjectRedetectBtn: document.getElementById("gen-subject-redetect-btn"),
+      subjectOverlayToggle: document.getElementById("gen-subject-overlay-toggle"),
+      subjectModeSeg: document.getElementById("gen-subject-mode-seg"),
+      subjectDetailRange: document.getElementById("gen-subject-detail"),
+      subjectDetailVal: document.getElementById("gen-subject-detail-val"),
+      bgDetailRange: document.getElementById("gen-bg-detail"),
+      bgDetailVal: document.getElementById("gen-bg-detail-val"),
       startBtn: document.getElementById("gen-start-btn"),
       stopBtn: document.getElementById("gen-stop-btn"),
       openOutputBtn: document.getElementById("gen-open-output-btn"),
@@ -85,6 +149,7 @@ export class GenerateTab {
       this._syncSaveAtFromStopAt();
       this._validateLayersInput();
       this._updateCustomDiffUI();
+      this._syncAutoSubjectDetail();
     });
     els.saveAt.addEventListener("input", () => {
       this._saveAtManuallyEdited = true;
@@ -96,12 +161,54 @@ export class GenerateTab {
           els.perceptualVal.textContent = Number(els.perceptualWeight.value || 0).toFixed(2);
         }
         this._updateCustomDiffUI();
+        this._syncAutoSubjectDetail();
       });
     }
     for (const ctrl of [els.maxRes, els.randomSamples, els.mutatedSamples, els.preprocess, els.shapeMode, els.batchK, els.enableGradients, els.enableSkew, els.forceOpaque]) {
       if (!ctrl) continue;
       const evt = ctrl.tagName === "INPUT" && ctrl.type !== "checkbox" ? "input" : "change";
-      ctrl.addEventListener(evt, () => this._updateCustomDiffUI());
+      ctrl.addEventListener(evt, () => {
+        this._updateCustomDiffUI();
+        this._syncAutoSubjectDetail();
+      });
+    }
+
+    if (els.subjectFocusToggle) {
+      els.subjectFocusToggle.addEventListener("change", () => {
+        this.subjectFocusEnabled = els.subjectFocusToggle.checked;
+        this._syncSubjectFocusUI();
+        callApi("set_subject_focus_prefs", this.subjectFocusEnabled, this.subjectDetailMode);
+        if (this.subjectFocusEnabled) {
+          this._syncAutoSubjectDetail();
+          if (this.selectedImagePath) {
+            this._ensureSubjectMask(false);
+          }
+        } else {
+          this._refreshSubjectPreview();
+        }
+      });
+    }
+    if (els.subjectOverlayToggle) {
+      els.subjectOverlayToggle.addEventListener("change", () => this._refreshSubjectPreview());
+    }
+    if (els.subjectModeSeg) {
+      els.subjectModeSeg.querySelectorAll(".segmented-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.setSubjectDetailMode(btn.dataset.mode || "auto");
+        });
+      });
+    }
+    if (els.subjectDetailRange) {
+      els.subjectDetailRange.addEventListener("input", () => this._onManualSubjectSliderInput());
+    }
+    if (els.bgDetailRange) {
+      els.bgDetailRange.addEventListener("input", () => this._onManualSubjectSliderInput());
+    }
+    if (els.subjectEditBtn) {
+      els.subjectEditBtn.addEventListener("click", () => this._openSubjectEditor());
+    }
+    if (els.subjectRedetectBtn) {
+      els.subjectRedetectBtn.addEventListener("click", () => this._ensureSubjectMask(true));
     }
 
     els.savePresetBtn.addEventListener("click", () => {
@@ -172,6 +279,9 @@ export class GenerateTab {
   }
 
   render() {
+    this.subjectFocusEnabled = Boolean(this.app.state && this.app.state.subject_focus_enabled);
+    this.subjectDetailMode =
+      this.app.state && this.app.state.subject_detail_mode === "manual" ? "manual" : "auto";
     this.renderImages();
     this.renderProfiles();
     this.renderEngines();
@@ -179,6 +289,7 @@ export class GenerateTab {
     this.renderParallelOptions();
     this._syncTurboOnlyFields();
     this.syncCustomState();
+    this._syncSubjectFocusUI();
     this.setRunningState(Boolean(this.app.state.generation_running));
     if (this.app.state.images.length && !this.selectedImagePath) {
       this.selectImage(this.app.state.images[0].path);
@@ -227,7 +338,10 @@ export class GenerateTab {
         this.app.state.images = res.images || [];
         if (this.selectedImagePath === item.path) {
           this.selectedImagePath = null;
+          this.subjectMaskInfo = null;
+          this._basePreviewDataUrl = null;
           this.clearPreview();
+          this._syncSubjectFocusUI();
         }
         this.renderImages();
       });
@@ -240,15 +354,25 @@ export class GenerateTab {
 
   async selectImage(path) {
     this.selectedImagePath = path;
+    this.subjectMaskInfo = null;
+    this._basePreviewDataUrl = null;
     this.renderImages();
+    this._syncSubjectFocusUI();
     const res = await callApi("get_preview", "image", path, false);
-    if (res && res.ok) {
-      this.showPreview(res.data_url, path);
+    if (res && res.ok && this.selectedImagePath === path) {
+      this._basePreviewDataUrl = res.data_url;
+      this._refreshSubjectPreview();
+    }
+    if (this.subjectFocusEnabled && this.app.state.selected_engine === "turbo") {
+      await this._ensureSubjectMask(false);
     }
   }
 
-  showPreview(dataUrl, path) {
+  showPreview(dataUrl, path, { isSubjectOverlay = false } = {}) {
     const { previewImg, previewEmpty, previewName } = this.els;
+    if (!isSubjectOverlay) {
+      this._basePreviewDataUrl = dataUrl;
+    }
     previewImg.src = dataUrl;
     previewImg.classList.add("visible");
     previewEmpty.style.display = "none";
@@ -261,6 +385,7 @@ export class GenerateTab {
 
   clearPreview() {
     const { previewImg, previewEmpty, previewName } = this.els;
+    this._basePreviewDataUrl = null;
     previewImg.classList.remove("visible");
     previewImg.removeAttribute("src");
     previewEmpty.style.display = "block";
@@ -338,6 +463,7 @@ export class GenerateTab {
     this._validateLayersInput();
     this._updatePresetSummary(norm);
     this._updateCustomDiffUI();
+    this._syncAutoSubjectDetail();
   }
 
   _updatePresetSummary(norm) {
@@ -446,6 +572,10 @@ export class GenerateTab {
       this._updatePresetSummary(this._baseProfileValues);
       this._updateCustomDiffUI();
     }
+    this._syncSubjectFocusUI();
+    if (isTurbo && this.subjectFocusEnabled && this.selectedImagePath && !this.subjectMaskInfo) {
+      this._ensureSubjectMask(false);
+    }
   }
 
   resetCustomToProfile() {
@@ -535,7 +665,143 @@ export class GenerateTab {
       this.syncProfileDescription();
     } else {
       this._updateCustomDiffUI();
+      this._syncAutoSubjectDetail();
     }
+  }
+
+  _currentEffectiveSettings() {
+    if (this.els.customToggle && this.els.customToggle.checked) {
+      return this._customValues();
+    }
+    return this._baseProfileValues || this._customValues();
+  }
+
+  setSubjectDetailMode(mode, { persist = true } = {}) {
+    this.subjectDetailMode = mode === "manual" ? "manual" : "auto";
+    if (persist) {
+      callApi("set_subject_focus_prefs", this.subjectFocusEnabled, this.subjectDetailMode);
+    }
+    if (this.subjectDetailMode === "auto") {
+      this._syncAutoSubjectDetail();
+    }
+    this._syncSubjectFocusUI();
+  }
+
+  _onManualSubjectSliderInput() {
+    if (this.els.subjectDetailRange) {
+      this.subjectDetail = Number(this.els.subjectDetailRange.value || 2.0);
+    }
+    if (this.els.bgDetailRange) {
+      this.bgDetail = Number(this.els.bgDetailRange.value || 0.55);
+    }
+    if (this.subjectDetailMode !== "manual") {
+      this.subjectDetailMode = "manual";
+      callApi("set_subject_focus_prefs", this.subjectFocusEnabled, "manual");
+    }
+    this._syncSubjectFocusUI();
+  }
+
+  _syncAutoSubjectDetail() {
+    if (this.subjectDetailMode !== "auto") return;
+    const cov = this.subjectMaskInfo && typeof this.subjectMaskInfo.coverage === "number"
+      ? this.subjectMaskInfo.coverage
+      : null;
+    const auto = computeAutoSubjectDetail(this._currentEffectiveSettings(), cov);
+    this.subjectDetail = auto.subject_detail;
+    this.bgDetail = auto.bg_detail;
+    this._syncSubjectFocusUI();
+  }
+
+  _syncSubjectFocusUI() {
+    const { els } = this;
+    const isTurbo = this.app.state.selected_engine === "turbo";
+    const active = isTurbo && this.subjectFocusEnabled;
+
+    if (els.subjectFocusToggle) els.subjectFocusToggle.checked = this.subjectFocusEnabled;
+    if (els.subjectBody) els.subjectBody.classList.toggle("open", active);
+    if (els.subjectModeBadge) {
+      els.subjectModeBadge.style.display = active ? "inline-flex" : "none";
+      els.subjectModeBadge.textContent =
+        this.subjectDetailMode === "manual"
+          ? this.app.tr("subject_focus_mode_manual")
+          : this.app.tr("subject_focus_mode_auto");
+    }
+    if (els.subjectModeSeg) {
+      els.subjectModeSeg.querySelectorAll(".segmented-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === this.subjectDetailMode);
+      });
+    }
+    if (els.subjectDetailRange) els.subjectDetailRange.value = this.subjectDetail.toFixed(2);
+    if (els.subjectDetailVal) els.subjectDetailVal.textContent = `${this.subjectDetail.toFixed(2)}x`;
+    if (els.bgDetailRange) els.bgDetailRange.value = this.bgDetail.toFixed(2);
+    if (els.bgDetailVal) els.bgDetailVal.textContent = `${this.bgDetail.toFixed(2)}x`;
+
+    const hasImg = Boolean(this.selectedImagePath);
+    if (els.subjectEditBtn) els.subjectEditBtn.disabled = !active || !hasImg;
+    if (els.subjectRedetectBtn) els.subjectRedetectBtn.disabled = !active || !hasImg;
+    if (els.subjectStatusPill) {
+      if (!hasImg) {
+        els.subjectStatusPill.textContent = this.app.tr("subject_focus_no_image");
+      } else if (this.subjectMaskInfo && this.subjectMaskInfo.ok) {
+        const pct = Math.round((this.subjectMaskInfo.coverage || 0) * 100);
+        const tag = this.subjectMaskInfo.edited
+          ? this.app.tr("subject_focus_edited")
+          : (this.subjectMaskInfo.method === "onnx" ? "ONNX" : "CV");
+        els.subjectStatusPill.textContent = `${tag} · ${pct}%`;
+      } else {
+        els.subjectStatusPill.textContent = this.app.tr("subject_focus_detecting");
+      }
+    }
+  }
+
+  _refreshSubjectPreview() {
+    if (!this.selectedImagePath || this.app.state.generation_running) return;
+    const isTurbo = this.app.state.selected_engine === "turbo";
+    const showOverlay =
+      isTurbo &&
+      this.subjectFocusEnabled &&
+      this.els.subjectOverlayToggle &&
+      this.els.subjectOverlayToggle.checked &&
+      this.subjectMaskInfo &&
+      this.subjectMaskInfo.ok &&
+      this.subjectMaskInfo.overlay_data_url;
+    if (showOverlay) {
+      this.showPreview(this.subjectMaskInfo.overlay_data_url, this.selectedImagePath, { isSubjectOverlay: true });
+    } else if (this._basePreviewDataUrl) {
+      this.showPreview(this._basePreviewDataUrl, this.selectedImagePath, { isSubjectOverlay: true });
+    }
+  }
+
+  async _ensureSubjectMask(forceRedetect = false) {
+    if (!this.selectedImagePath) return;
+    const targetPath = this.selectedImagePath;
+    const seq = ++this._maskReqSeq;
+    if (this.els.subjectStatusPill) {
+      this.els.subjectStatusPill.textContent = this.app.tr("subject_focus_detecting");
+    }
+    const res = await callApi("detect_subject_mask", targetPath, Boolean(forceRedetect));
+    if (seq !== this._maskReqSeq || this.selectedImagePath !== targetPath) return;
+    if (res && res.ok) {
+      this.subjectMaskInfo = res;
+      this._syncAutoSubjectDetail();
+      this._syncSubjectFocusUI();
+      this._refreshSubjectPreview();
+    } else if (this.els.subjectStatusPill) {
+      this.els.subjectStatusPill.textContent = (res && res.error) || "Detection failed";
+    }
+  }
+
+  _openSubjectEditor() {
+    if (!this.selectedImagePath || !this.app.subjectModal) return;
+    const targetPath = this.selectedImagePath;
+    this.app.subjectModal.open(targetPath, this.subjectMaskInfo, (savedRes) => {
+      if (this.selectedImagePath === targetPath && savedRes && savedRes.ok) {
+        this.subjectMaskInfo = savedRes;
+        this._syncAutoSubjectDetail();
+        this._syncSubjectFocusUI();
+        this._refreshSubjectPreview();
+      }
+    });
   }
 
   async importPreset() {
@@ -583,10 +849,17 @@ export class GenerateTab {
   }
 
   async startGenerate() {
+    const isTurbo = this.app.state.selected_engine === "turbo";
     const res = await callApi("start_generate", {
       profile_label: this.els.profileSelect.value,
       use_custom: this.els.customToggle.checked,
       custom_values: this._customValues(),
+      subject_focus: {
+        enabled: isTurbo && this.subjectFocusEnabled,
+        mode: this.subjectDetailMode,
+        subject_detail: this.subjectDetail,
+        bg_detail: this.bgDetail,
+      },
     });
     if (res && res.ok) {
       this.setRunningState(true);

@@ -23,6 +23,12 @@ pub struct CliArgs {
     pub enable_skew: Option<bool>,
     pub prune_passes: Option<u32>,
     pub post_polish: Option<bool>,
+    /// Optional grayscale subject mask PNG (0..255 -> 0.0..=1.0)
+    pub subject_mask: Option<PathBuf>,
+    /// Subject detail weight (0.50..=4.00); None = use INI subjectDetail
+    pub subject_detail: Option<f32>,
+    /// Background detail weight (0.20..=1.50); None = use INI bgDetail
+    pub bg_detail: Option<f32>,
     /// Gate 1 diagnostic mode: render -resume JSON directly to -preview and exit
     pub render_only: bool,
     /// Compute RMSE/PSNR/DeltaE quality metrics directly in Rust and emit METRICS_JSON
@@ -49,6 +55,9 @@ pub fn print_usage() {
     println!("  -enable-skew bool        Enable native FH6 shape skew (default INI)");
     println!("  -prune-passes int        Contribution pruning passes 0..=6 (default INI)");
     println!("  -post-polish bool        Post-pass color polish (default INI)");
+    println!("  -subject-mask path       Optional grayscale subject mask PNG (0..255)");
+    println!("  -subject-detail float    Subject detail weight 0.50..=4.00 (default INI or 1.0)");
+    println!("  -bg-detail float         Background detail weight 0.20..=1.50 (default INI or 1.0)");
     println!("  -render-only             Render -resume shapes to -preview and exit");
     println!("  -metrics                 Compute and emit METRICS_JSON on completion");
     println!("  -batch-manifest path     Run multiple jobs from JSON manifest using one OpenCL init");
@@ -76,6 +85,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
     let mut enable_skew: Option<bool> = None;
     let mut prune_passes: Option<u32> = None;
     let mut post_polish: Option<bool> = None;
+    let mut subject_mask: Option<PathBuf> = None;
+    let mut subject_detail: Option<f32> = None;
+    let mut bg_detail: Option<f32> = None;
     let mut render_only = false;
     let mut metrics = false;
     let mut batch_manifest: Option<PathBuf> = None;
@@ -212,6 +224,31 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     let raw = take_val(&mut i)?;
                     post_polish = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
                 }
+                "subject-mask" => {
+                    subject_mask = Some(PathBuf::from(take_val(&mut i)?));
+                }
+                "subject-detail" => {
+                    let raw = take_val(&mut i)?;
+                    let parsed = raw
+                        .trim()
+                        .parse::<f32>()
+                        .map_err(|_| format!("invalid -subject-detail value: {raw}"))?;
+                    if !parsed.is_finite() {
+                        return Err(format!("invalid -subject-detail value: {raw}"));
+                    }
+                    subject_detail = Some(parsed.clamp(0.5, 4.0));
+                }
+                "bg-detail" => {
+                    let raw = take_val(&mut i)?;
+                    let parsed = raw
+                        .trim()
+                        .parse::<f32>()
+                        .map_err(|_| format!("invalid -bg-detail value: {raw}"))?;
+                    if !parsed.is_finite() {
+                        return Err(format!("invalid -bg-detail value: {raw}"));
+                    }
+                    bg_detail = Some(parsed.clamp(0.20, 1.50));
+                }
                 other => {
                     return Err(format!("unknown flag: -{other}"));
                 }
@@ -246,6 +283,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         enable_skew,
         prune_passes,
         post_polish,
+        subject_mask,
+        subject_detail,
+        bg_detail,
         render_only,
         metrics,
         batch_manifest,
@@ -325,5 +365,51 @@ mod tests {
         assert!(parsed.metrics);
         assert_eq!(parsed.batch_manifest, Some(PathBuf::from("manifest.json")));
         assert_eq!(parsed.image_path, PathBuf::new());
+    }
+
+    #[test]
+    fn parses_and_clamps_subject_focus_flags() {
+        let args = vec![
+            "exe".into(),
+            "img.png".into(),
+            "-subject-mask".into(),
+            "mask.png".into(),
+            "-subject-detail".into(),
+            "10.0".into(),
+            "-bg-detail".into(),
+            "0.01".into(),
+        ];
+        let parsed = parse_args(&args).unwrap().unwrap();
+        assert_eq!(parsed.subject_mask, Some(PathBuf::from("mask.png")));
+        assert_eq!(parsed.subject_detail, Some(4.0));
+        assert_eq!(parsed.bg_detail, Some(0.20));
+
+        let low_fg = vec![
+            "exe".into(),
+            "img.png".into(),
+            "-subject-detail".into(),
+            "0.1".into(),
+            "-bg-detail".into(),
+            "9.0".into(),
+        ];
+        let parsed_low = parse_args(&low_fg).unwrap().unwrap();
+        assert_eq!(parsed_low.subject_detail, Some(0.5));
+        assert_eq!(parsed_low.bg_detail, Some(1.50));
+
+        let nan_fg = vec![
+            "exe".into(),
+            "img.png".into(),
+            "-subject-detail".into(),
+            "NaN".into(),
+        ];
+        assert!(parse_args(&nan_fg).is_err());
+
+        let nan_bg = vec![
+            "exe".into(),
+            "img.png".into(),
+            "-bg-detail".into(),
+            "inf".into(),
+        ];
+        assert!(parse_args(&nan_bg).is_err());
     }
 }

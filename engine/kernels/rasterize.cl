@@ -174,7 +174,12 @@ __kernel void compute_pixel_weights(
     __global float *saliency_out,
     int img_w,
     int img_h,
-    float perceptual_weight
+    float perceptual_weight,
+    __global const float *subject_mask,
+    int has_subject_mask,
+    float fg_weight,
+    float bg_weight,
+    float stage_alpha
 ) {
     int px = get_global_id(0);
     int py = get_global_id(1);
@@ -219,9 +224,23 @@ __kernel void compute_pixel_weights(
         saliency = fmin(saliency, 0.35f);
     }
     saliency_out[idx] = saliency;
-    target_lab[idx].w = (perceptual_weight <= 0.0f)
+    float w = (perceptual_weight <= 0.0f)
         ? 1.0f
         : (1.0f + perceptual_weight * 2.5f * saliency);
+    if (has_subject_mask != 0) {
+        float m = clamp(subject_mask[idx], 0.0f, 1.0f);
+        float sa = clamp(stage_alpha, 0.0f, 1.0f);
+        float fg_eff = 1.0f + sa * (fg_weight - 1.0f);
+        float bg_eff = 1.0f + sa * (bg_weight - 1.0f);
+        float w_subj = bg_eff + (fg_eff - bg_eff) * m;
+        float bg_edge = fmin(1.0f, bg_eff);
+        float edge_scale = bg_edge + (1.0f - bg_edge) * m;
+        float edge_term = (perceptual_weight <= 0.0f)
+            ? 1.0f
+            : (1.0f + perceptual_weight * 2.5f * saliency * edge_scale);
+        w = fmax(0.05f, w_subj * edge_term);
+    }
+    target_lab[idx].w = w;
 }
 
 __kernel void update_perceptual_weights(
@@ -229,14 +248,34 @@ __kernel void update_perceptual_weights(
     __global const uchar *target_alpha,
     __global const float *saliency_buf,
     int total_pixels,
-    float perceptual_weight
+    float perceptual_weight,
+    __global const float *subject_mask,
+    int has_subject_mask,
+    float fg_weight,
+    float bg_weight,
+    float stage_alpha
 ) {
     int idx = get_global_id(0);
     if (idx >= total_pixels) return;
     if (target_alpha[idx] < 128) return;
-    target_lab[idx].w = (perceptual_weight <= 0.0f)
+    float saliency = saliency_buf[idx];
+    float w = (perceptual_weight <= 0.0f)
         ? 1.0f
-        : (1.0f + perceptual_weight * 2.5f * saliency_buf[idx]);
+        : (1.0f + perceptual_weight * 2.5f * saliency);
+    if (has_subject_mask != 0) {
+        float m = clamp(subject_mask[idx], 0.0f, 1.0f);
+        float sa = clamp(stage_alpha, 0.0f, 1.0f);
+        float fg_eff = 1.0f + sa * (fg_weight - 1.0f);
+        float bg_eff = 1.0f + sa * (bg_weight - 1.0f);
+        float w_subj = bg_eff + (fg_eff - bg_eff) * m;
+        float bg_edge = fmin(1.0f, bg_eff);
+        float edge_scale = bg_edge + (1.0f - bg_edge) * m;
+        float edge_term = (perceptual_weight <= 0.0f)
+            ? 1.0f
+            : (1.0f + perceptual_weight * 2.5f * saliency * edge_scale);
+        w = fmax(0.05f, w_subj * edge_term);
+    }
+    target_lab[idx].w = w;
 }
 
 __kernel void reduce_pixel_weight_sums(

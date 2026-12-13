@@ -26,6 +26,8 @@ def _default_preferences() -> Dict[str, Any]:
         "generator_gpu_device": "",
         "generator_engine": "turbo",
         "generator_parallel_jobs": 1,
+        "subject_focus_enabled": False,
+        "subject_detail_mode": "auto",
         "ui_language": "",
         "ui_glass_mode": "full",
         "ui_theme": "glass",
@@ -59,6 +61,9 @@ def load_ui_preferences() -> Dict[str, Any]:
     prefs["ui_glass_mode"] = glass_mode if glass_mode in SUPPORTED_UI_GLASS_MODES else "full"
     theme = str(prefs.get("ui_theme") or "glass").strip().lower()
     prefs["ui_theme"] = theme if theme in SUPPORTED_UI_THEMES else "glass"
+    prefs["subject_focus_enabled"] = bool(prefs.get("subject_focus_enabled", False))
+    sf_mode = str(prefs.get("subject_detail_mode") or "auto").strip().lower()
+    prefs["subject_detail_mode"] = "manual" if sf_mode == "manual" else "auto"
     return prefs
 
 

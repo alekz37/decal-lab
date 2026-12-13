@@ -25,7 +25,7 @@ use gpu_engine::{
     gpu_shape_to_record, prim_index, shape_record_to_gpu, GpuEngine, GpuSession, GpuShape,
     MAX_CANDIDATES_PER_STEP, NUM_PRIMS,
 };
-use image_io::{load_target_image_with_dims, save_preview_rgba_png};
+use image_io::{load_subject_mask, load_target_image_with_dims, save_preview_rgba_png};
 use ini::GeneratorSettings;
 use json_io::{load_resume_shapes, save_geometry_atomic, ShapeRecord};
 use metrics::{compute_quality_metrics, QualityMetrics};
@@ -376,6 +376,9 @@ struct BatchJob {
     enable_skew: Option<bool>,
     prune_passes: Option<u32>,
     post_polish: Option<bool>,
+    subject_mask: Option<PathBuf>,
+    subject_detail: Option<f32>,
+    bg_detail: Option<f32>,
     metrics: Option<bool>,
 }
 
@@ -461,9 +464,23 @@ fn run_single_job(
     let effective_skew = args.enable_skew.unwrap_or(settings.enable_skew);
     let effective_prune_passes = args.prune_passes.unwrap_or(settings.prune_passes);
     let effective_post_polish = args.post_polish.unwrap_or(settings.post_polish);
+    let subject_mask_data = if let Some(ref mask_path) = args.subject_mask {
+        Some(load_subject_mask(mask_path, loaded_img.width, loaded_img.height)?)
+    } else {
+        None
+    };
+    let has_subject_focus = subject_mask_data.is_some();
+    let effective_subject_detail = args
+        .subject_detail
+        .unwrap_or(settings.subject_detail)
+        .clamp(0.5, 4.0);
+    let effective_bg_detail = args
+        .bg_detail
+        .unwrap_or(settings.bg_detail)
+        .clamp(0.20, 1.50);
 
     println!(
-        "Settings: stopAt={} randomSamples={} mutatedSamples={} batchK={} shapeMode={} perceptualWeight={:.2} gradients={} skew={}",
+        "Settings: stopAt={} randomSamples={} mutatedSamples={} batchK={} shapeMode={} perceptualWeight={:.2} gradients={} skew={} subjectFocus={} subjectDetail={:.2} bgDetail={:.2}",
         settings.stop_at,
         settings.random_samples,
         settings.mutated_samples,
@@ -471,7 +488,10 @@ fn run_single_job(
         effective_shape_mode,
         effective_perceptual_weight,
         effective_gradients,
-        effective_skew
+        effective_skew,
+        if has_subject_focus { "on" } else { "off" },
+        effective_subject_detail,
+        effective_bg_detail
     );
     println!("Scoring mode: Oklab/DeltaE with GPU-computed optimal color (negative = better)");
     flush_stdout();
@@ -495,16 +515,15 @@ fn run_single_job(
     let resume_prefix_drawables = shapes.len().saturating_sub(1);
 
     let stop_at = settings.stop_at;
-    let initial_pw_stage = if !is_resumed && effective_perceptual_weight > 0.0 && stop_at >= 100 {
+    let has_progressive_weights =
+        !is_resumed && (effective_perceptual_weight > 0.0 || has_subject_focus) && stop_at >= 100;
+    let initial_pw_stage = if has_progressive_weights {
         effective_perceptual_weight * 0.35
     } else {
         effective_perceptual_weight
     };
-    let mut pw_stage_level: u8 = if !is_resumed && effective_perceptual_weight > 0.0 && stop_at >= 100 {
-        0
-    } else {
-        2
-    };
+    let initial_stage_alpha = if has_progressive_weights { 0.30 } else { 1.0 };
+    let mut pw_stage_level: u8 = if has_progressive_weights { 0 } else { 2 };
 
     let session = engine.init_session(
         program,
@@ -512,6 +531,10 @@ fn run_single_job(
         bg_color,
         settings.error_grid_size,
         initial_pw_stage,
+        subject_mask_data.as_deref(),
+        effective_subject_detail,
+        effective_bg_detail,
+        initial_stage_alpha,
     )?;
 
     if shapes.len() > 1 {
@@ -617,8 +640,8 @@ fn run_single_job(
             }
         }
 
-        // Progressive perceptual weighting: gentle early structure, full crisp edges mid-to-late.
-        if pw_stage_level < 2 && effective_perceptual_weight > 0.0 && stop_at >= 100 {
+        // Progressive perceptual & subject weighting: gentle early structure, full crisp edges & subject focus mid-to-late.
+        if pw_stage_level < 2 && (effective_perceptual_weight > 0.0 || has_subject_focus) && stop_at >= 100 {
             let next_level = if cur_layer >= (stop_at * 40) / 100 {
                 2
             } else if cur_layer >= (stop_at * 18) / 100 {
@@ -628,12 +651,17 @@ fn run_single_job(
             };
             if next_level > pw_stage_level {
                 pw_stage_level = next_level;
-                let stage_pw = if pw_stage_level == 1 {
-                    effective_perceptual_weight * 0.70
+                let (stage_pw, stage_alpha) = if pw_stage_level == 1 {
+                    (effective_perceptual_weight * 0.70, 0.70)
                 } else {
-                    effective_perceptual_weight
+                    (effective_perceptual_weight, 1.00)
                 };
-                session.update_perceptual_weight_stage(stage_pw)?;
+                session.update_perceptual_weight_stage(
+                    stage_pw,
+                    effective_subject_detail,
+                    effective_bg_detail,
+                    stage_alpha,
+                )?;
                 if args.importance_ratio > 0.0 {
                     session.update_error_grid_and_cdf(None)?;
                 }
@@ -1003,6 +1031,15 @@ fn run() -> Result<(), String> {
                 enable_skew: job.enable_skew.or(args.enable_skew),
                 prune_passes: job.prune_passes.or(args.prune_passes),
                 post_polish: job.post_polish.or(args.post_polish),
+                subject_mask: job.subject_mask.or_else(|| args.subject_mask.clone()),
+                subject_detail: job
+                    .subject_detail
+                    .map(|v| v.clamp(0.5, 4.0))
+                    .or(args.subject_detail),
+                bg_detail: job
+                    .bg_detail
+                    .map(|v| v.clamp(0.20, 1.50))
+                    .or(args.bg_detail),
                 render_only: args.render_only,
                 metrics: job.metrics.unwrap_or(args.metrics),
                 batch_manifest: None,

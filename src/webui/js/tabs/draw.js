@@ -811,7 +811,8 @@ export class DrawTab {
     if (this.app.activeTab !== "draw") return;
     if (
       (this.app.cropModal && this.app.cropModal.isOpen) ||
-      (this.app.ingamePreview && this.app.ingamePreview.isOpen)
+      (this.app.ingamePreview && this.app.ingamePreview.isOpen) ||
+      (this.app.subjectModal && this.app.subjectModal.isOpen)
     ) {
       return;
     }

@@ -59,6 +59,8 @@ $common = @(
     "--hidden-import", "fh6_typecode_import",
     "--hidden-import", "fh6_typecode_trim",
     "--hidden-import", "preprocess.luma",
+    "--hidden-import", "preprocess.subject_mask",
+    "--hidden-import", "preprocess.subject_auto",
     "--hidden-import", "PIL.ImageOps",
     "--hidden-import", "crop_tools",
     "--hidden-import", "ui_bridge.draw_mixin",

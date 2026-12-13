@@ -26,6 +26,10 @@ pub struct GeneratorSettings {
     pub enable_skew: bool,
     pub prune_passes: u32,
     pub post_polish: bool,
+    pub subject_focus_enabled: bool,
+    pub subject_detail_mode: String,
+    pub subject_detail: f32,
+    pub bg_detail: f32,
     pub save_at: BTreeSet<u32>,
     pub save_every: u32,
     pub stop_at: u32,
@@ -60,6 +64,10 @@ impl Default for GeneratorSettings {
             enable_skew: true,
             prune_passes: 3,
             post_polish: true,
+            subject_focus_enabled: false,
+            subject_detail_mode: "auto".to_string(),
+            subject_detail: 1.0,
+            bg_detail: 1.0,
             save_at,
             save_every: 50,
             stop_at: 1800,
@@ -201,6 +209,29 @@ impl GeneratorSettings {
                 "postPolish" => {
                     cfg.post_polish = parse_bool(val);
                 }
+                "subjectFocusEnabled" => {
+                    cfg.subject_focus_enabled = parse_bool(val);
+                }
+                "subjectDetailMode" => {
+                    let norm = val.trim().to_ascii_lowercase();
+                    if matches!(norm.as_str(), "auto" | "manual") {
+                        cfg.subject_detail_mode = norm;
+                    }
+                }
+                "subjectDetail" => {
+                    if let Ok(w) = val.parse::<f32>() {
+                        if w.is_finite() {
+                            cfg.subject_detail = w.clamp(0.5, 4.0);
+                        }
+                    }
+                }
+                "bgDetail" => {
+                    if let Ok(w) = val.parse::<f32>() {
+                        if w.is_finite() {
+                            cfg.bg_detail = w.clamp(0.20, 1.50);
+                        }
+                    }
+                }
                 "saveAt" => {
                     let mut set = BTreeSet::new();
                     for part in val.split(',') {
@@ -297,5 +328,27 @@ stopAt = 1500
         assert!(cfg.save_at.contains(&1000));
         assert_eq!(cfg.effective_random_samples(0), 40000);
         assert_eq!(cfg.effective_random_samples(400), 160000);
+    }
+
+    #[test]
+    fn parses_subject_focus_ini_keys_and_clamps() {
+        let ini = "
+subjectFocusEnabled = true
+subjectDetailMode = MANUAL
+subjectDetail = 2.40
+bgDetail = 0.35
+";
+        let cfg = GeneratorSettings::from_ini_str(ini);
+        assert!(cfg.subject_focus_enabled);
+        assert_eq!(cfg.subject_detail_mode, "manual");
+        assert!((cfg.subject_detail - 2.40).abs() < 1e-6);
+        assert!((cfg.bg_detail - 0.35).abs() < 1e-6);
+
+        let clamped = GeneratorSettings::from_ini_str(
+            "subjectDetail = 99.0\nbgDetail = 0.01\nsubjectDetailMode = unknown\n",
+        );
+        assert_eq!(clamped.subject_detail, 4.0);
+        assert_eq!(clamped.bg_detail, 0.20);
+        assert_eq!(clamped.subject_detail_mode, "auto");
     }
 }
