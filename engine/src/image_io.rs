@@ -5,6 +5,17 @@ use std::fs;
 use std::path::Path;
 
 pub const ALPHA_OPAQUE_THRESHOLD: u8 = 128;
+const PARALLEL_PIXEL_THRESHOLD: usize = 262_144;
+
+fn parallel_worker_count(total_pixels: usize) -> usize {
+    if total_pixels < PARALLEL_PIXEL_THRESHOLD {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(16)
+}
 
 pub struct LoadedImage {
     pub width: u32,
@@ -28,18 +39,109 @@ fn bleed_rgb_from_alpha_threshold(
     }
     let total = w * h;
     let mut known = vec![false; total];
-    let mut frontier = Vec::new();
+    let mut any_known = false;
     for (i, px) in rgba[..total * 4].chunks_exact(4).enumerate() {
         if px[3] >= alpha_threshold {
             known[i] = true;
-            frontier.push(i);
+            any_known = true;
         }
     }
-    if frontier.is_empty() {
+    if !any_known {
         return;
     }
     let unlimited = passes == 0 || passes == usize::MAX;
-    let mut depth = 0usize;
+    let workers = parallel_worker_count(total);
+    let mut frontier = Vec::new();
+    let rgba_ro: &[u8] = &rgba[..total * 4];
+    let updates: Vec<(usize, u8, u8, u8)> = if workers <= 1 {
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if known[idx] {
+                    continue;
+                }
+                let mut sr: u32 = 0;
+                let mut sg: u32 = 0;
+                let mut sb: u32 = 0;
+                let mut cnt: u32 = 0;
+                for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        let ni = ny * w + nx;
+                        if known[ni] {
+                            sr += rgba_ro[ni * 4] as u32;
+                            sg += rgba_ro[ni * 4 + 1] as u32;
+                            sb += rgba_ro[ni * 4 + 2] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    out.push((idx, (sr / cnt) as u8, (sg / cnt) as u8, (sb / cnt) as u8));
+                }
+            }
+        }
+        out
+    } else {
+        let rows_per_band = h.div_ceil(workers).max(1);
+        let known_ref = &known;
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for band_idx in 0..workers {
+                let y0 = band_idx * rows_per_band;
+                if y0 >= h {
+                    break;
+                }
+                let y1 = (y0 + rows_per_band).min(h);
+                handles.push(s.spawn(move || {
+                    let mut out = Vec::new();
+                    for y in y0..y1 {
+                        for x in 0..w {
+                            let idx = y * w + x;
+                            if known_ref[idx] {
+                                continue;
+                            }
+                            let mut sr: u32 = 0;
+                            let mut sg: u32 = 0;
+                            let mut sb: u32 = 0;
+                            let mut cnt: u32 = 0;
+                            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                                    let ni = ny * w + nx;
+                                    if known_ref[ni] {
+                                        sr += rgba_ro[ni * 4] as u32;
+                                        sg += rgba_ro[ni * 4 + 1] as u32;
+                                        sb += rgba_ro[ni * 4 + 2] as u32;
+                                        cnt += 1;
+                                    }
+                                }
+                            }
+                            if cnt > 0 {
+                                out.push((idx, (sr / cnt) as u8, (sg / cnt) as u8, (sb / cnt) as u8));
+                            }
+                        }
+                    }
+                    out
+                }));
+            }
+            let mut merged = Vec::new();
+            for handle in handles {
+                merged.extend(handle.join().unwrap());
+            }
+            merged
+        })
+    };
+    for (idx, r, g, b) in updates {
+        rgba[idx * 4] = r;
+        rgba[idx * 4 + 1] = g;
+        rgba[idx * 4 + 2] = b;
+        known[idx] = true;
+        frontier.push(idx);
+    }
+    let mut depth = 1usize;
+    if frontier.is_empty() || (!unlimited && depth >= passes) {
+        return;
+    }
     let mut sums = vec![[0u32; 3]; total];
     let mut counts = vec![0u8; total];
     while !frontier.is_empty() && (unlimited || depth < passes) {
@@ -95,58 +197,143 @@ pub fn clamp_opaque_rim_overshoot(rgba: &mut [u8], width: u32, height: u32) {
     let total = w * h;
     let orig = rgba[..total * 4].to_vec();
     let mut is_rim = vec![false; total];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if orig[idx * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
-                continue;
-            }
-            'nbr: for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    if orig[(ny * w + nx) * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
-                        is_rim[idx] = true;
-                        break 'nbr;
+    let workers = parallel_worker_count(total);
+    let rows_per_band = h.div_ceil(workers).max(1);
+
+    if workers <= 1 {
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if orig[idx * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                    continue;
+                }
+                'nbr: for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        if orig[(ny * w + nx) * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                            is_rim[idx] = true;
+                            break 'nbr;
+                        }
                     }
                 }
             }
         }
+    } else {
+        let orig_ref = &orig;
+        std::thread::scope(|s| {
+            for (band_idx, rim_band) in is_rim.chunks_mut(rows_per_band * w).enumerate() {
+                let y_start = band_idx * rows_per_band;
+                let band_h = rim_band.len() / w;
+                s.spawn(move || {
+                    for ly in 0..band_h {
+                        let y = y_start + ly;
+                        for x in 0..w {
+                            let idx = y * w + x;
+                            if orig_ref[idx * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                                continue;
+                            }
+                            'nbr: for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                                    if orig_ref[(ny * w + nx) * 4 + 3] < ALPHA_OPAQUE_THRESHOLD {
+                                        rim_band[ly * w + x] = true;
+                                        break 'nbr;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if !is_rim[idx] {
-                continue;
-            }
-            let mut sr: u32 = 0;
-            let mut sg: u32 = 0;
-            let mut sb: u32 = 0;
-            let mut cnt: u32 = 0;
-            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                    let ni = ny * w + nx;
-                    if !is_rim[ni] && orig[ni * 4 + 3] >= 250 {
-                        sr += orig[ni * 4] as u32;
-                        sg += orig[ni * 4 + 1] as u32;
-                        sb += orig[ni * 4 + 2] as u32;
-                        cnt += 1;
+    if workers <= 1 {
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if !is_rim[idx] {
+                    continue;
+                }
+                let mut sr: u32 = 0;
+                let mut sg: u32 = 0;
+                let mut sb: u32 = 0;
+                let mut cnt: u32 = 0;
+                for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        let ni = ny * w + nx;
+                        if !is_rim[ni] && orig[ni * 4 + 3] >= 250 {
+                            sr += orig[ni * 4] as u32;
+                            sg += orig[ni * 4 + 1] as u32;
+                            sb += orig[ni * 4 + 2] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt >= 1 {
+                    let ar = (sr / cnt) as i32;
+                    let ag = (sg / cnt) as i32;
+                    let ab = (sb / cnt) as i32;
+                    let dr = (orig[idx * 4] as i32 - ar).abs();
+                    let dg = (orig[idx * 4 + 1] as i32 - ag).abs();
+                    let db = (orig[idx * 4 + 2] as i32 - ab).abs();
+                    if dr.max(dg).max(db) <= 32 {
+                        rgba[idx * 4] = ar as u8;
+                        rgba[idx * 4 + 1] = ag as u8;
+                        rgba[idx * 4 + 2] = ab as u8;
                     }
                 }
             }
-            if cnt >= 1 {
-                let ar = (sr / cnt) as i32;
-                let ag = (sg / cnt) as i32;
-                let ab = (sb / cnt) as i32;
-                let dr = (orig[idx * 4] as i32 - ar).abs();
-                let dg = (orig[idx * 4 + 1] as i32 - ag).abs();
-                let db = (orig[idx * 4 + 2] as i32 - ab).abs();
-                if dr.max(dg).max(db) <= 32 {
-                    rgba[idx * 4] = ar as u8;
-                    rgba[idx * 4 + 1] = ag as u8;
-                    rgba[idx * 4 + 2] = ab as u8;
-                }
-            }
         }
+    } else {
+        let orig_ref = &orig;
+        let is_rim_ref = &is_rim;
+        std::thread::scope(|s| {
+            for (band_idx, rgba_band) in
+                rgba[..total * 4].chunks_mut(rows_per_band * w * 4).enumerate()
+            {
+                let y_start = band_idx * rows_per_band;
+                let band_h = rgba_band.len() / (w * 4);
+                s.spawn(move || {
+                    for ly in 0..band_h {
+                        let y = y_start + ly;
+                        for x in 0..w {
+                            let idx = y * w + x;
+                            if !is_rim_ref[idx] {
+                                continue;
+                            }
+                            let mut sr: u32 = 0;
+                            let mut sg: u32 = 0;
+                            let mut sb: u32 = 0;
+                            let mut cnt: u32 = 0;
+                            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                                    let ni = ny * w + nx;
+                                    if !is_rim_ref[ni] && orig_ref[ni * 4 + 3] >= 250 {
+                                        sr += orig_ref[ni * 4] as u32;
+                                        sg += orig_ref[ni * 4 + 1] as u32;
+                                        sb += orig_ref[ni * 4 + 2] as u32;
+                                        cnt += 1;
+                                    }
+                                }
+                            }
+                            if cnt >= 1 {
+                                let ar = (sr / cnt) as i32;
+                                let ag = (sg / cnt) as i32;
+                                let ab = (sb / cnt) as i32;
+                                let dr = (orig_ref[idx * 4] as i32 - ar).abs();
+                                let dg = (orig_ref[idx * 4 + 1] as i32 - ag).abs();
+                                let db = (orig_ref[idx * 4 + 2] as i32 - ab).abs();
+                                if dr.max(dg).max(db) <= 32 {
+                                    let off = (ly * w + x) * 4;
+                                    rgba_band[off] = ar as u8;
+                                    rgba_band[off + 1] = ag as u8;
+                                    rgba_band[off + 2] = ab as u8;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -157,40 +344,116 @@ fn heal_isolated_alpha_pinholes(rgba: &mut [u8], width: u32, height: u32) {
         return;
     }
     let orig_a: Vec<u8> = rgba[..w * h * 4].chunks_exact(4).map(|px| px[3]).collect();
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
-            let idx = y * w + x;
-            let a = orig_a[idx];
-            if (96..ALPHA_OPAQUE_THRESHOLD).contains(&a) {
-                let opaque_neighbors = (orig_a[idx - 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
-                    + (orig_a[idx + 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
-                    + (orig_a[idx - w] >= ALPHA_OPAQUE_THRESHOLD) as u8
-                    + (orig_a[idx + w] >= ALPHA_OPAQUE_THRESHOLD) as u8;
-                if opaque_neighbors >= 3 {
-                    rgba[idx * 4 + 3] = ALPHA_OPAQUE_THRESHOLD;
+    let workers = parallel_worker_count(w * h);
+    if workers <= 1 {
+        for y in 1..(h - 1) {
+            for x in 1..(w - 1) {
+                let idx = y * w + x;
+                let a = orig_a[idx];
+                if (96..ALPHA_OPAQUE_THRESHOLD).contains(&a) {
+                    let opaque_neighbors = (orig_a[idx - 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                        + (orig_a[idx + 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                        + (orig_a[idx - w] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                        + (orig_a[idx + w] >= ALPHA_OPAQUE_THRESHOLD) as u8;
+                    if opaque_neighbors >= 3 {
+                        rgba[idx * 4 + 3] = ALPHA_OPAQUE_THRESHOLD;
+                    }
                 }
             }
         }
+    } else {
+        let interior_rows = h - 2;
+        let rows_per_band = interior_rows.div_ceil(workers).max(1);
+        let orig_a_ref = &orig_a;
+        std::thread::scope(|s| {
+            for (band_idx, band) in rgba[w * 4..(h - 1) * w * 4]
+                .chunks_mut(rows_per_band * w * 4)
+                .enumerate()
+            {
+                let y_start = 1 + band_idx * rows_per_band;
+                let band_h = band.len() / (w * 4);
+                s.spawn(move || {
+                    for ly in 0..band_h {
+                        let y = y_start + ly;
+                        for x in 1..(w - 1) {
+                            let idx = y * w + x;
+                            let a = orig_a_ref[idx];
+                            if (96..ALPHA_OPAQUE_THRESHOLD).contains(&a) {
+                                let opaque_neighbors =
+                                    (orig_a_ref[idx - 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                                        + (orig_a_ref[idx + 1] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                                        + (orig_a_ref[idx - w] >= ALPHA_OPAQUE_THRESHOLD) as u8
+                                        + (orig_a_ref[idx + w] >= ALPHA_OPAQUE_THRESHOLD) as u8;
+                                if opaque_neighbors >= 3 {
+                                    band[(ly * w + x) * 4 + 3] = ALPHA_OPAQUE_THRESHOLD;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 
 pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) -> bool {
+    let total_px = rgba.len() / 4;
+    let workers = parallel_worker_count(total_px);
     let mut semi_cnt: u64 = 0;
     let mut le_alpha_cnt: u64 = 0;
     let mut solid_cnt: u64 = 0;
     let mut solid_max_sum: u64 = 0;
 
-    for px in rgba.chunks_exact(4) {
-        let a = px[3];
-        let max_c = px[0].max(px[1]).max(px[2]);
-        if (1..=220).contains(&a) {
-            semi_cnt += 1;
-            if max_c <= a.saturating_add(16) {
-                le_alpha_cnt += 1;
+    if workers <= 1 {
+        for px in rgba.chunks_exact(4) {
+            let a = px[3];
+            let max_c = px[0].max(px[1]).max(px[2]);
+            if (1..=220).contains(&a) {
+                semi_cnt += 1;
+                if max_c <= a.saturating_add(16) {
+                    le_alpha_cnt += 1;
+                }
+            } else if a >= 250 {
+                solid_cnt += 1;
+                solid_max_sum += max_c as u64;
             }
-        } else if a >= 250 {
-            solid_cnt += 1;
-            solid_max_sum += max_c as u64;
+        }
+    } else {
+        let px_per_chunk = total_px.div_ceil(workers).max(1);
+        let counts = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in rgba[..total_px * 4].chunks(px_per_chunk * 4) {
+                handles.push(s.spawn(move || {
+                    let mut sc: u64 = 0;
+                    let mut lc: u64 = 0;
+                    let mut oc: u64 = 0;
+                    let mut om: u64 = 0;
+                    for px in chunk.chunks_exact(4) {
+                        let a = px[3];
+                        let max_c = px[0].max(px[1]).max(px[2]);
+                        if (1..=220).contains(&a) {
+                            sc += 1;
+                            if max_c <= a.saturating_add(16) {
+                                lc += 1;
+                            }
+                        } else if a >= 250 {
+                            oc += 1;
+                            om += max_c as u64;
+                        }
+                    }
+                    (sc, lc, oc, om)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (sc, lc, oc, om) in counts {
+            semi_cnt += sc;
+            le_alpha_cnt += lc;
+            solid_cnt += oc;
+            solid_max_sum += om;
         }
     }
 
@@ -199,14 +462,33 @@ pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) -> bool {
         && (solid_max_sum / solid_cnt) >= 80
         && le_alpha_cnt * 100 >= semi_cnt * 95
     {
-        for px in rgba.chunks_exact_mut(4) {
-            let a = px[3];
-            if (1..250).contains(&a) {
-                let scale = 255.0f32 / (a as f32);
-                px[0] = ((px[0] as f32) * scale).round().clamp(0.0, 255.0) as u8;
-                px[1] = ((px[1] as f32) * scale).round().clamp(0.0, 255.0) as u8;
-                px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+        if workers <= 1 {
+            for px in rgba.chunks_exact_mut(4) {
+                let a = px[3];
+                if (1..250).contains(&a) {
+                    let scale = 255.0f32 / (a as f32);
+                    px[0] = ((px[0] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                    px[1] = ((px[1] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                    px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                }
             }
+        } else {
+            let px_per_chunk = total_px.div_ceil(workers).max(1);
+            std::thread::scope(|s| {
+                for chunk in rgba[..total_px * 4].chunks_mut(px_per_chunk * 4) {
+                    s.spawn(move || {
+                        for px in chunk.chunks_exact_mut(4) {
+                            let a = px[3];
+                            if (1..250).contains(&a) {
+                                let scale = 255.0f32 / (a as f32);
+                                px[0] = ((px[0] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                                px[1] = ((px[1] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                                px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+                            }
+                        }
+                    });
+                }
+            });
         }
         return true;
     }
@@ -384,15 +666,56 @@ pub fn load_target_image_with_dims(
     let mut sum_b: u64 = 0;
     let mut count: u64 = 0;
 
-    for px in rgba.chunks_exact(4) {
-        if px[3] < 255 {
-            has_transparency = true;
+    let total_px = rgba.len() / 4;
+    let workers = parallel_worker_count(total_px);
+    if workers <= 1 {
+        for px in rgba.chunks_exact(4) {
+            if px[3] < 255 {
+                has_transparency = true;
+            }
+            if px[3] > 0 {
+                sum_r += px[0] as u64;
+                sum_g += px[1] as u64;
+                sum_b += px[2] as u64;
+                count += 1;
+            }
         }
-        if px[3] > 0 {
-            sum_r += px[0] as u64;
-            sum_g += px[1] as u64;
-            sum_b += px[2] as u64;
-            count += 1;
+    } else {
+        let px_per_chunk = total_px.div_ceil(workers).max(1);
+        let parts = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in rgba[..total_px * 4].chunks(px_per_chunk * 4) {
+                handles.push(s.spawn(move || {
+                    let mut ht = false;
+                    let mut sr: u64 = 0;
+                    let mut sg: u64 = 0;
+                    let mut sb: u64 = 0;
+                    let mut cnt: u64 = 0;
+                    for px in chunk.chunks_exact(4) {
+                        if px[3] < 255 {
+                            ht = true;
+                        }
+                        if px[3] > 0 {
+                            sr += px[0] as u64;
+                            sg += px[1] as u64;
+                            sb += px[2] as u64;
+                            cnt += 1;
+                        }
+                    }
+                    (ht, sr, sg, sb, cnt)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for (ht, sr, sg, sb, cnt) in parts {
+            has_transparency |= ht;
+            sum_r += sr;
+            sum_g += sg;
+            sum_b += sb;
+            count += cnt;
         }
     }
 
@@ -921,5 +1244,123 @@ mod tests {
 
         assert!(load_subject_mask(&p, 0, 4).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn seq_bleed_reference(
+        rgba: &mut [u8],
+        width: u32,
+        height: u32,
+        passes: usize,
+        alpha_threshold: u8,
+    ) {
+        let w = width as usize;
+        let h = height as usize;
+        let total = w * h;
+        let mut known = vec![false; total];
+        let mut frontier = Vec::new();
+        for (i, px) in rgba[..total * 4].chunks_exact(4).enumerate() {
+            if px[3] >= alpha_threshold {
+                known[i] = true;
+                frontier.push(i);
+            }
+        }
+        if frontier.is_empty() {
+            return;
+        }
+        let unlimited = passes == 0 || passes == usize::MAX;
+        let mut depth = 0usize;
+        let mut sums = vec![[0u32; 3]; total];
+        let mut counts = vec![0u8; total];
+        while !frontier.is_empty() && (unlimited || depth < passes) {
+            let mut candidates = Vec::new();
+            for &idx in &frontier {
+                let x = idx % w;
+                let y = idx / w;
+                for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                        let ni = ny * w + nx;
+                        if !known[ni] {
+                            if counts[ni] == 0 {
+                                candidates.push(ni);
+                            }
+                            sums[ni][0] += rgba[idx * 4] as u32;
+                            sums[ni][1] += rgba[idx * 4 + 1] as u32;
+                            sums[ni][2] += rgba[idx * 4 + 2] as u32;
+                            counts[ni] += 1;
+                        }
+                    }
+                }
+            }
+            for &idx in &candidates {
+                let count = counts[idx] as u32;
+                if count > 0 {
+                    rgba[idx * 4] = (sums[idx][0] / count) as u8;
+                    rgba[idx * 4 + 1] = (sums[idx][1] / count) as u8;
+                    rgba[idx * 4 + 2] = (sums[idx][2] / count) as u8;
+                    known[idx] = true;
+                }
+                sums[idx] = [0; 3];
+                counts[idx] = 0;
+            }
+            frontier = candidates;
+            depth += 1;
+        }
+    }
+
+    #[test]
+    fn parallel_image_preprocessing_matches_sequential_bit_for_bit() {
+        let w = 600u32;
+        let h = 600u32;
+        assert!(
+            (w as usize) * (h as usize) >= PARALLEL_PIXEL_THRESHOLD,
+            "test must exceed parallel threshold"
+        );
+        let mut base = vec![0u8; (w as usize) * (h as usize) * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let dx = x as i32 - 300;
+                let dy = y as i32 - 300;
+                let r2 = dx * dx + dy * dy;
+                if r2 <= 180 * 180 {
+                    let r = ((x * 3 + y) % 256) as u8;
+                    let g = ((x + y * 5) % 256) as u8;
+                    let b = ((x * 7 + y * 2) % 256) as u8;
+                    base[idx] = r;
+                    base[idx + 1] = g;
+                    base[idx + 2] = b;
+                    base[idx + 3] = 255;
+                } else if r2 <= 195 * 195 {
+                    let a = 110u8;
+                    base[idx] = ((200u16 * a as u16) / 255) as u8;
+                    base[idx + 1] = ((120u16 * a as u16) / 255) as u8;
+                    base[idx + 2] = ((80u16 * a as u16) / 255) as u8;
+                    base[idx + 3] = a;
+                }
+            }
+        }
+        // Add isolated pinhole inside opaque region
+        let pin = ((250 * w + 250) * 4) as usize;
+        base[pin + 3] = 110;
+
+        let mut par_unpremul = base.clone();
+        assert!(unpremultiply_if_black_matted(&mut par_unpremul));
+
+        let mut seq_bleed = par_unpremul.clone();
+        let mut par_bleed = par_unpremul.clone();
+        seq_bleed_reference(&mut seq_bleed, w, h, 8, ALPHA_OPAQUE_THRESHOLD);
+        bleed_transparent_rgb(&mut par_bleed, w, h, 8);
+        assert_eq!(par_bleed, seq_bleed, "parallel bleed diverged from reference");
+
+        let mut par_pin = par_bleed.clone();
+        heal_isolated_alpha_pinholes(&mut par_pin, w, h);
+        assert_eq!(par_pin[pin + 3], ALPHA_OPAQUE_THRESHOLD);
+
+        let mut par_rim = par_pin.clone();
+        clamp_opaque_rim_overshoot(&mut par_rim, w, h);
+        // Verify deterministic repeat
+        let mut par_rim2 = par_pin.clone();
+        clamp_opaque_rim_overshoot(&mut par_rim2, w, h);
+        assert_eq!(par_rim, par_rim2);
     }
 }

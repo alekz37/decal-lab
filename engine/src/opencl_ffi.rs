@@ -47,6 +47,8 @@ pub const CL_PROGRAM_BUILD_LOG: cl_uint = 0x1183;
 pub const CL_PROGRAM_BINARY_SIZES: cl_uint = 0x1185;
 pub const CL_PROGRAM_BINARIES: cl_uint = 0x1186;
 pub const CL_CONTEXT_PLATFORM: isize = 0x1084;
+pub const CL_EVENT_COMMAND_EXECUTION_STATUS: cl_uint = 0x11D3;
+pub const CL_COMPLETE: cl_int = 0;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -78,6 +80,9 @@ type FnSetKernelArg = unsafe extern "system" fn(cl_kernel, cl_uint, usize, *cons
 type FnEnqueueNDRangeKernel = unsafe extern "system" fn(cl_command_queue, cl_kernel, cl_uint, *const usize, *const usize, *const usize, cl_uint, *const cl_event, *mut cl_event) -> cl_int;
 type FnFlush = unsafe extern "system" fn(cl_command_queue) -> cl_int;
 type FnFinish = unsafe extern "system" fn(cl_command_queue) -> cl_int;
+type FnWaitForEvents = unsafe extern "system" fn(cl_uint, *const cl_event) -> cl_int;
+type FnGetEventInfo = unsafe extern "system" fn(cl_event, cl_uint, usize, *mut c_void, *mut usize) -> cl_int;
+type FnReleaseEvent = unsafe extern "system" fn(cl_event) -> cl_int;
 
 pub struct OpenClApi {
     clGetPlatformIDs: FnGetPlatformIDs,
@@ -104,6 +109,9 @@ pub struct OpenClApi {
     clEnqueueNDRangeKernel: FnEnqueueNDRangeKernel,
     clFlush: FnFlush,
     clFinish: FnFinish,
+    clWaitForEvents: FnWaitForEvents,
+    clGetEventInfo: FnGetEventInfo,
+    clReleaseEvent: FnReleaseEvent,
 }
 
 unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
@@ -158,6 +166,9 @@ impl OpenClApi {
                 clEnqueueNDRangeKernel: load_sym(module, "clEnqueueNDRangeKernel")?,
                 clFlush: load_sym(module, "clFlush")?,
                 clFinish: load_sym(module, "clFinish")?,
+                clWaitForEvents: load_sym(module, "clWaitForEvents")?,
+                clGetEventInfo: load_sym(module, "clGetEventInfo")?,
+                clReleaseEvent: load_sym(module, "clReleaseEvent")?,
             })
         }
     }
@@ -539,6 +550,30 @@ impl ClContext {
         })
     }
 
+    pub fn alloc_rw_copy<T>(&self, data: &[T]) -> Result<ClBuffer<'_>, String> {
+        let bytes = std::mem::size_of_val(data).max(4);
+        let mut err: cl_int = 0;
+        let flags = if data.is_empty() {
+            CL_MEM_READ_WRITE
+        } else {
+            CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR
+        };
+        let host_ptr = if data.is_empty() {
+            ptr::null_mut()
+        } else {
+            data.as_ptr() as *mut c_void
+        };
+        let mem = unsafe { (self.api.clCreateBuffer)(self.context, flags, bytes, host_ptr, &mut err) };
+        if err != CL_SUCCESS || mem.is_null() {
+            return Err(format!("clCreateBuffer (rw_copy {bytes}B) failed: {err}"));
+        }
+        Ok(ClBuffer {
+            ctx: self,
+            mem,
+            bytes,
+        })
+    }
+
     pub fn alloc_ro_copy<T>(&self, data: &[T]) -> Result<ClBuffer<'_>, String> {
         let bytes = std::mem::size_of_val(data).max(4);
         let mut err: cl_int = 0;
@@ -587,6 +622,46 @@ impl ClContext {
         Ok(())
     }
 
+    /// Enqueue a non-blocking buffer write (`CL_FALSE`).
+    ///
+    /// # Safety
+    /// The caller must keep `data` alive and unmodified at its current address
+    /// until the returned [`ClEvent`] has completed (`wait()`).
+    pub unsafe fn write_slice_async<T>(
+        &self,
+        buf: &ClBuffer<'_>,
+        offset_bytes: usize,
+        data: &[T],
+    ) -> Result<Option<ClEvent<'_>>, String> {
+        let bytes = std::mem::size_of_val(data);
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let mut ev: cl_event = ptr::null_mut();
+        let err = (self.api.clEnqueueWriteBuffer)(
+            self.queue,
+            buf.mem,
+            CL_FALSE,
+            offset_bytes,
+            bytes,
+            data.as_ptr() as *const c_void,
+            0,
+            ptr::null(),
+            &mut ev,
+        );
+        if err != CL_SUCCESS {
+            if !ev.is_null() {
+                (self.api.clReleaseEvent)(ev);
+            }
+            return Err(format!("clEnqueueWriteBuffer(async) failed: {err}"));
+        }
+        if ev.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(ClEvent { ctx: self, event: ev }))
+        }
+    }
+
     pub fn read_slice<T>(&self, buf: &ClBuffer<'_>, offset_bytes: usize, data: &mut [T]) -> Result<(), String> {
         let bytes = std::mem::size_of_val(data);
         if bytes == 0 {
@@ -609,6 +684,46 @@ impl ClContext {
             return Err(format!("clEnqueueReadBuffer failed: {err}"));
         }
         Ok(())
+    }
+
+    /// Enqueue a non-blocking buffer read (`CL_FALSE`).
+    ///
+    /// # Safety
+    /// The caller must keep `data` alive and untouched until the returned
+    /// [`ClEvent`] has completed (`wait()`).
+    pub unsafe fn read_slice_async<T>(
+        &self,
+        buf: &ClBuffer<'_>,
+        offset_bytes: usize,
+        data: &mut [T],
+    ) -> Result<Option<ClEvent<'_>>, String> {
+        let bytes = std::mem::size_of_val(data);
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let mut ev: cl_event = ptr::null_mut();
+        let err = (self.api.clEnqueueReadBuffer)(
+            self.queue,
+            buf.mem,
+            CL_FALSE,
+            offset_bytes,
+            bytes,
+            data.as_mut_ptr() as *mut c_void,
+            0,
+            ptr::null(),
+            &mut ev,
+        );
+        if err != CL_SUCCESS {
+            if !ev.is_null() {
+                (self.api.clReleaseEvent)(ev);
+            }
+            return Err(format!("clEnqueueReadBuffer(async) failed: {err}"));
+        }
+        if ev.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(ClEvent { ctx: self, event: ev }))
+        }
     }
 
     pub fn flush(&self) -> Result<(), String> {
@@ -636,6 +751,55 @@ impl Drop for ClContext {
             }
             if !self.context.is_null() {
                 (self.api.clReleaseContext)(self.context);
+            }
+        }
+    }
+}
+
+pub struct ClEvent<'a> {
+    ctx: &'a ClContext,
+    event: cl_event,
+}
+
+impl ClEvent<'_> {
+    pub fn wait(&self) -> Result<(), String> {
+        if self.event.is_null() {
+            return Ok(());
+        }
+        let err = unsafe { (self.ctx.api.clWaitForEvents)(1, &self.event) };
+        if err != CL_SUCCESS {
+            return Err(format!("clWaitForEvents failed: {err}"));
+        }
+        Ok(())
+    }
+
+    pub fn is_complete(&self) -> bool {
+        if self.event.is_null() {
+            return true;
+        }
+        let mut status: cl_int = 1;
+        let err = unsafe {
+            (self.ctx.api.clGetEventInfo)(
+                self.event,
+                CL_EVENT_COMMAND_EXECUTION_STATUS,
+                std::mem::size_of::<cl_int>(),
+                &mut status as *mut cl_int as *mut c_void,
+                ptr::null_mut(),
+            )
+        };
+        if err != CL_SUCCESS {
+            // Surface failure on wait() rather than polling forever.
+            return true;
+        }
+        status <= CL_COMPLETE
+    }
+}
+
+impl Drop for ClEvent<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.event.is_null() {
+                (self.ctx.api.clReleaseEvent)(self.event);
             }
         }
     }

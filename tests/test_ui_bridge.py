@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import sys
 import threading
 import time
@@ -523,3 +525,158 @@ class TestLiquidGlassController:
         assert any(ev == "status" and d.get("state") == "failed" for ev, d in emitted)
         assert ctrl._acquire_game_io() is True
         ctrl._release_game_io()
+
+    def test_sequential_turbo_multi_image_uses_batch_manifest(self, isolated_prefs, monkeypatch, tmp_path):
+        img_a = tmp_path / "alpha.png"
+        img_b = tmp_path / "beta.png"
+        Image.new("RGB", (32, 32), (255, 0, 0)).save(img_a)
+        Image.new("RGB", (32, 32), (0, 255, 0)).save(img_b)
+        ini_path = tmp_path / "turbo.ini"
+        ini_path.write_text("stopAt = 10\n", encoding="utf-8")
+
+        gen_img_dir = tmp_path / "gen_img"
+        gen_out_dir = tmp_path / "gen_out"
+        custom_dir = tmp_path / "custom"
+        prev_dir = tmp_path / "previews"
+        data_root = tmp_path / "data_root"
+        turbo_exe = tmp_path / "forza-painter-turbo.exe"
+        turbo_exe.write_bytes(b"MZ")
+
+        import generator_backend as gb_mod
+        monkeypatch.setattr(gb_mod, "PREVIEW_DIR", prev_dir)
+        monkeypatch.setattr(gb_mod, "GENERATED_OUTPUT_DIR", gen_out_dir)
+        monkeypatch.setattr(controller_mod, "GENERATED_IMAGE_DIR", gen_img_dir)
+        monkeypatch.setattr(controller_mod, "GENERATED_OUTPUT_DIR", gen_out_dir)
+        monkeypatch.setattr(controller_mod, "CUSTOM_SETTINGS_DIR", custom_dir)
+        monkeypatch.setattr(controller_mod, "DATA_ROOT", data_root)
+        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
+        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng: turbo_exe)
+
+        captured = {}
+
+        class FakeBatchProc:
+            def __init__(self, cmd):
+                manifest_file = tmp_path / "missing"
+                for i, tok in enumerate(cmd):
+                    if tok == "-batch-manifest":
+                        manifest_file = type(tmp_path)(cmd[i + 1])
+                captured["cmd"] = list(cmd)
+                captured["manifest_path"] = manifest_file
+                captured["manifest"] = json.loads(manifest_file.read_text(encoding="utf-8"))
+                for job in captured["manifest"]["jobs"]:
+                    out_json = type(tmp_path)(f"{job['output']}.json")
+                    out_json.parent.mkdir(parents=True, exist_ok=True)
+                    out_json.write_text('{"shapes":[{"type":1,"data":[0,0,32,32],"color":[0,0,0,255]}]}', encoding="utf-8")
+                self.stdout = io.StringIO(
+                    "OpenCL: Selected device \"Mock GPU\"\n"
+                    "BATCH_JOB_START:0:0\n"
+                    "[1/10] Added rotated ellipse #1 (delta -1.000000)\n"
+                    "BATCH_JOB_DONE:0:0\n"
+                    "BATCH_JOB_START:1:1\n"
+                    "[1/10] Added rotated ellipse #1 (delta -2.000000)\n"
+                    "BATCH_JOB_DONE:1:1\n"
+                    "BATCH_RESULTS_JSON:[]\n"
+                    "FINISHED\n"
+                )
+                self.returncode = 0
+                self.pid = 777
+
+            def poll(self):
+                return self.returncode
+
+        ctrl = LiquidGlassController()
+        ctrl.selected_engine_key = "turbo"
+        emitted = []
+        ctrl._emit = lambda ev, data: emitted.append((ev, data))
+        popen_calls = []
+
+        def fake_popen(cmd, **_kw):
+            popen_calls.append(cmd)
+            return FakeBatchProc(cmd)
+
+        monkeypatch.setattr(ctrl, "_popen_registered", fake_popen)
+        outcome = ctrl._run_sequential_generations(
+            [img_a, img_b],
+            gb_mod.SettingProfile(index=1, source="bundled", path=ini_path, label="Turbo", values={"stopAt": "10"}),
+            {},
+        )
+        assert outcome == "done"
+        assert len(popen_calls) == 1
+        assert "-batch-manifest" in captured["cmd"]
+        assert len(captured["manifest"]["jobs"]) == 2
+        assert not captured["manifest_path"].exists()
+        assert len(ctrl.outputs) == 2
+        assert len(ctrl.json_files) == 2
+        assert len([e for e, _ in emitted if e == "outputs_updated"]) == 2
+
+    def test_sequential_single_image_and_legacy_bypass_batch_manifest(self, isolated_prefs, monkeypatch, tmp_path):
+        img_a = tmp_path / "a.png"
+        img_b = tmp_path / "b.png"
+        img_a.write_bytes(b"png")
+        img_b.write_bytes(b"png")
+
+        ctrl = LiquidGlassController()
+        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
+        calls = []
+        monkeypatch.setattr(ctrl, "_run_one_generation", lambda img, *_a, **_kw: calls.append(img) or "done")
+        monkeypatch.setattr(ctrl, "_run_turbo_batch_generations", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not batch")))
+
+        ctrl.selected_engine_key = "turbo"
+        assert ctrl._run_sequential_generations([img_a], {"path": tmp_path / "t.ini"}, {}) == "done"
+        assert calls == [img_a]
+
+        calls.clear()
+        ctrl.selected_engine_key = "legacy"
+        assert ctrl._run_sequential_generations([img_a, img_b], {"path": tmp_path / "l.ini"}, {}) == "done"
+        assert calls == [img_a, img_b]
+
+    def test_turbo_batch_generations_stop_mid_run(self, isolated_prefs, monkeypatch, tmp_path):
+        img_a = tmp_path / "a.png"
+        img_b = tmp_path / "b.png"
+        Image.new("RGB", (16, 16), (10, 20, 30)).save(img_a)
+        Image.new("RGB", (16, 16), (30, 20, 10)).save(img_b)
+        ini_path = tmp_path / "turbo.ini"
+        ini_path.write_text("stopAt = 10\n", encoding="utf-8")
+
+        import generator_backend as gb_mod
+        monkeypatch.setattr(gb_mod, "PREVIEW_DIR", tmp_path / "previews")
+        monkeypatch.setattr(gb_mod, "GENERATED_OUTPUT_DIR", tmp_path / "gen_out")
+        monkeypatch.setattr(controller_mod, "GENERATED_IMAGE_DIR", tmp_path / "gen_img")
+        monkeypatch.setattr(controller_mod, "GENERATED_OUTPUT_DIR", tmp_path / "gen_out")
+        monkeypatch.setattr(controller_mod, "CUSTOM_SETTINGS_DIR", tmp_path / "custom")
+        monkeypatch.setattr(controller_mod, "DATA_ROOT", tmp_path / "data_root")
+        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
+        turbo_exe = tmp_path / "forza-painter-turbo.exe"
+        turbo_exe.write_bytes(b"MZ")
+        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng: turbo_exe)
+
+        class HangingBatchProc:
+            def __init__(self):
+                self.stdout = io.StringIO("")
+                self.returncode = None
+                self.pid = 888
+
+            def poll(self):
+                return self.returncode
+
+        proc = HangingBatchProc()
+        terminated = []
+        ctrl = LiquidGlassController()
+        ctrl.selected_engine_key = "turbo"
+        monkeypatch.setattr(ctrl, "_popen_registered", lambda *_a, **_kw: proc)
+        monkeypatch.setattr(ctrl, "_terminate_process", lambda p: terminated.append(p))
+
+        def cancel_soon():
+            time.sleep(0.05)
+            ctrl.generation_cancel_event.set()
+
+        t = threading.Thread(target=cancel_soon, daemon=True)
+        t.start()
+        outcome = ctrl._run_sequential_generations(
+            [img_a, img_b],
+            gb_mod.SettingProfile(index=1, source="bundled", path=ini_path, label="Turbo", values={}),
+            {},
+        )
+        t.join(timeout=1.0)
+        assert outcome == "stopped"
+        assert terminated == [proc]
