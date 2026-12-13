@@ -725,36 +725,50 @@ fn run_single_job(
                     // Strictly lossless threshold: 0 visible pixels OR < 1.0 effective pixel across <= 3 px
                     let min_contrib = 256u32;
                     let mut cull_mask = vec![false; gpu_drawables.len()];
-                    let mut weak_pool: Vec<(usize, u32)> = Vec::new();
+                    let mut lossless_mask = vec![false; gpu_drawables.len()];
+                    let mut accepted_boxes: Vec<GpuShape> = Vec::new();
+                    let mut weak_pool: Vec<(usize, u32, u32)> = Vec::new();
                     for (idx, &(contrib_q, vis_px)) in stats.iter().enumerate() {
                         let is_invisible = vis_px == 0;
                         let is_low_impact = idx < recent_guard && contrib_q < min_contrib && vis_px <= 3;
                         if is_invisible || is_low_impact {
                             cull_mask[idx] = true;
+                            lossless_mask[idx] = true;
+                            if is_low_impact {
+                                accepted_boxes.push(gpu_drawables[idx]);
+                            }
                         } else if idx < recent_guard && vis_px <= 160 && contrib_q < 4096 {
-                            weak_pool.push((idx, contrib_q));
+                            weak_pool.push((idx, contrib_q, vis_px));
                         }
                     }
 
+                    let mut any_weak_culled = false;
                     if !weak_pool.is_empty() {
-                        weak_pool.sort_by_key(|&(_, cq)| cq);
+                        weak_pool.sort_by_key(|&(_, cq, _)| cq);
                         weak_pool.truncate(64);
-                        let cand_indices: Vec<i32> = weak_pool.iter().map(|&(idx, _)| idx as i32).collect();
-                        let deltas = session.compute_layer_removal_deltas(&gpu_drawables, &cand_indices)?;
+                        let cand_indices: Vec<i32> = weak_pool.iter().map(|&(idx, _, _)| idx as i32).collect();
+                        let expected_vis: Vec<u32> = weak_pool.iter().map(|&(_, _, vp)| vp).collect();
+                        let deltas = session.compute_layer_removal_deltas(
+                            &gpu_drawables,
+                            &cand_indices,
+                            &expected_vis,
+                        )?;
                         let max_weak = ((stop_at / 50) as usize).clamp(4, 20);
-                        let mut accepted_weak: Vec<GpuShape> = Vec::with_capacity(max_weak);
-                        for (&(idx, _), &rem_delta) in weak_pool.iter().zip(deltas.iter()) {
-                            if accepted_weak.len() >= max_weak {
+                        let mut weak_culled_count = 0usize;
+                        for (&(idx, _, _), &rem_delta) in weak_pool.iter().zip(deltas.iter()) {
+                            if weak_culled_count >= max_weak {
                                 break;
                             }
                             if rem_delta.is_finite() && rem_delta <= 0.0 {
                                 let sh = gpu_drawables[idx];
-                                let overlaps = accepted_weak.iter().any(|k| {
+                                let overlaps = accepted_boxes.iter().any(|k| {
                                     !(sh.bx1 < k.bx0 || k.bx1 < sh.bx0 || sh.by1 < k.by0 || k.by1 < sh.by0)
                                 });
                                 if !overlaps {
                                     cull_mask[idx] = true;
-                                    accepted_weak.push(sh);
+                                    accepted_boxes.push(sh);
+                                    weak_culled_count += 1;
+                                    any_weak_culled = true;
                                 }
                             }
                         }
@@ -769,19 +783,42 @@ fn run_single_job(
                             kept_gpu.push(gpu_drawables[idx]);
                         }
                     }
-                    let culled = shapes.len() - kept_records.len();
+                    let mut culled = shapes.len() - kept_records.len();
                     if culled > 0 {
-                        shapes = kept_records;
-                        cur_layer = (shapes.len() - 1) as u32;
+                        let err_before = if any_weak_culled {
+                            Some(session.compute_total_canvas_error()?)
+                        } else {
+                            None
+                        };
                         session.reset_canvas_and_rasterize(bg_color, &kept_gpu)?;
-                        if args.importance_ratio > 0.0 {
-                            session.update_error_grid_and_cdf(None)?;
+                        if let Some(e0) = err_before {
+                            let e1 = session.compute_total_canvas_error()?;
+                            if e1 > e0 + 1e-3 {
+                                kept_records.clear();
+                                kept_gpu.clear();
+                                kept_records.push(shapes[0].clone());
+                                for (idx, &lossless_culled) in lossless_mask.iter().enumerate() {
+                                    if !lossless_culled {
+                                        kept_records.push(shapes[idx + 1].clone());
+                                        kept_gpu.push(gpu_drawables[idx]);
+                                    }
+                                }
+                                culled = shapes.len() - kept_records.len();
+                                session.reset_canvas_and_rasterize(bg_color, &kept_gpu)?;
+                            }
                         }
-                        println!(
-                            "[{}/{}] Recycled {} occluded/low-impact layer(s)",
-                            cur_layer, stop_at, culled
-                        );
-                        flush_stdout();
+                        if culled > 0 {
+                            shapes = kept_records;
+                            cur_layer = (shapes.len() - 1) as u32;
+                            if args.importance_ratio > 0.0 {
+                                session.update_error_grid_and_cdf(None)?;
+                            }
+                            println!(
+                                "[{}/{}] Recycled {} occluded/low-impact layer(s)",
+                                cur_layer, stop_at, culled
+                            );
+                            flush_stdout();
+                        }
                     }
                 }
             }

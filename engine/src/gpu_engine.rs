@@ -917,17 +917,19 @@ impl<'a> GpuSession<'a> {
         &self,
         shapes: &[GpuShape],
         cand_indices: &[i32],
+        expected_vis_px: &[u32],
     ) -> Result<Vec<f32>, String> {
-        if cand_indices.is_empty() || shapes.is_empty() {
+        if cand_indices.is_empty() || shapes.is_empty() || shapes.len() >= 65535 {
             return Ok(vec![1e30f32; cand_indices.len()]);
         }
         let total_pixels = (self.width as usize) * (self.height as usize);
         let precomp = build_shape_precomp(shapes);
         let d_shapes = self.engine.ctx.alloc_ro_copy(shapes)?;
         let d_precomp = self.engine.ctx.alloc_ro_copy(&precomp)?;
-        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 16)?;
-        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 8)?;
+        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 4)?;
         let d_cands = self.engine.ctx.alloc_ro_copy(cand_indices)?;
+        let d_expected_vis = self.engine.ctx.alloc_ro_copy(expected_vis_px)?;
         let d_deltas = self.engine.ctx.alloc_rw(cand_indices.len() * 4)?;
 
         let count = shapes.len() as i32;
@@ -956,11 +958,13 @@ impl<'a> GpuSession<'a> {
         self.k_rem_delta.set_buf(3, &d_top_idx)?;
         self.k_rem_delta.set_buf(4, &d_top_weight)?;
         self.k_rem_delta.set_buf(5, &d_shapes)?;
-        self.k_rem_delta.set_buf(6, &d_cands)?;
-        self.k_rem_delta.set_val(7, &n_cands)?;
-        self.k_rem_delta.set_buf(8, &d_deltas)?;
-        self.k_rem_delta.set_val(9, &w)?;
-        self.k_rem_delta.set_val(10, &h)?;
+        self.k_rem_delta.set_val(6, &count)?;
+        self.k_rem_delta.set_buf(7, &d_cands)?;
+        self.k_rem_delta.set_buf(8, &d_expected_vis)?;
+        self.k_rem_delta.set_val(9, &n_cands)?;
+        self.k_rem_delta.set_buf(10, &d_deltas)?;
+        self.k_rem_delta.set_val(11, &w)?;
+        self.k_rem_delta.set_val(12, &h)?;
         self.k_rem_delta.dispatch_1d(cand_indices.len() * wg, Some(wg))?;
 
         let mut deltas = vec![0.0f32; cand_indices.len()];
@@ -975,7 +979,7 @@ impl<'a> GpuSession<'a> {
         resume_prefix_drawables: usize,
         posterize_levels: u32,
     ) -> Result<usize, String> {
-        if shapes.len() <= resume_prefix_drawables {
+        if shapes.len() <= resume_prefix_drawables || shapes.len() >= 65535 {
             return Ok(0);
         }
         let total_pixels = (self.width as usize) * (self.height as usize);
@@ -983,8 +987,8 @@ impl<'a> GpuSession<'a> {
         let precomp = build_shape_precomp(shapes);
         let d_shapes = self.engine.ctx.alloc_rw_copy(shapes)?;
         let d_precomp = self.engine.ctx.alloc_ro_copy(&precomp)?;
-        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 16)?;
-        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 16)?;
+        let d_top_idx = self.engine.ctx.alloc_rw(total_pixels * 8)?;
+        let d_top_weight = self.engine.ctx.alloc_rw(total_pixels * 4)?;
 
         let count = shapes.len() as i32;
         let w = self.width as i32;

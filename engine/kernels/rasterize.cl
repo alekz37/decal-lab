@@ -583,8 +583,8 @@ __kernel void compute_top_contributors_map(
     __global const GpuShape *shapes,
     __global const float4 *shape_precomp,
     int num_shapes,
-    __global int4 *top_idx,
-    __global float4 *top_weight,
+    __global ushort4 *top_idx,
+    __global uchar4 *top_weight,
     int img_w,
     int img_h
 ) {
@@ -593,16 +593,16 @@ __kernel void compute_top_contributors_map(
     if (px >= img_w || py >= img_h) return;
     int idx = py * img_w + px;
     if (target_alpha[idx] < 128) {
-        top_idx[idx] = (int4)(-1, -1, -1, -1);
-        top_weight[idx] = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+        top_idx[idx] = (ushort4)(65535, 65535, 65535, 65535);
+        top_weight[idx] = (uchar4)(0, 0, 0, 0);
         return;
     }
 
-    int idx4[4] = {-1, -1, -1, -1};
-    float w4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ushort idx4[4] = {65535, 65535, 65535, 65535};
+    uchar w4[4] = {0, 0, 0, 0};
     int slot = 0;
     float trans = 1.0f;
-    for (int s_i = num_shapes - 1; s_i >= 0; --s_i) {
+    for (int s_i = num_shapes - 1; s_i >= 0 && s_i < 65535; --s_i) {
         GpuShape sh = shapes[s_i];
         if (sh.a == 0) continue;
         if (px < sh.bx0 || px > sh.bx1 || py < sh.by0 || py > sh.by1) continue;
@@ -624,9 +624,9 @@ __kernel void compute_top_contributors_map(
         if (mask > 0.0f) {
             float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
             float w_eff = trans * eff_a;
-            if (w_eff >= 0.03f && slot < 4) {
-                idx4[slot] = s_i;
-                w4[slot] = w_eff;
+            if (slot == 0 || (w_eff >= 0.03f && slot < 4)) {
+                idx4[slot] = (ushort)s_i;
+                w4[slot] = (uchar)clamp(round(w_eff * 255.0f), 0.0f, 255.0f);
                 slot++;
             }
             trans *= (1.0f - eff_a);
@@ -635,15 +635,16 @@ __kernel void compute_top_contributors_map(
             }
         }
     }
-    top_idx[idx] = (int4)(idx4[0], idx4[1], idx4[2], idx4[3]);
-    top_weight[idx] = (float4)(w4[0], w4[1], w4[2], w4[3]);
+    top_idx[idx] = (ushort4)(idx4[0], idx4[1], idx4[2], idx4[3]);
+    top_weight[idx] = (uchar4)(w4[0], w4[1], w4[2], w4[3]);
 }
 
-inline float lookup_top_weight(int4 ti, float4 tw, int s_i) {
-    if (ti.x == s_i) return tw.x;
-    if (ti.y == s_i) return tw.y;
-    if (ti.z == s_i) return tw.z;
-    if (ti.w == s_i) return tw.w;
+inline float lookup_top_weight(ushort4 ti, uchar4 tw, int s_i) {
+    if (s_i < 0 || s_i >= 65535) return 0.0f;
+    if ((int)ti.x == s_i) return (float)tw.x * (1.0f / 255.0f);
+    if ((int)ti.y == s_i) return (float)tw.y * (1.0f / 255.0f);
+    if ((int)ti.z == s_i) return (float)tw.z * (1.0f / 255.0f);
+    if ((int)ti.w == s_i) return (float)tw.w * (1.0f / 255.0f);
     return 0.0f;
 }
 
@@ -653,8 +654,8 @@ __kernel void polish_layer_colors_pass(
     __global const uchar4 *target_rgba,
     __global const float4 *target_lab,
     __global const float4 *canvas_rgb,
-    __global const int4 *top_idx,
-    __global const float4 *top_weight,
+    __global const ushort4 *top_idx,
+    __global const uchar4 *top_weight,
     __global GpuShape *shapes,
     int resume_prefix_len,
     int num_shapes,
@@ -836,10 +837,12 @@ __kernel void compute_layer_removal_deltas(
     __global const float4 *target_lab,
     __global const float4 *canvas_rgb,
     __global const float4 *canvas_lab,
-    __global const int4 *top_idx,
-    __global const float4 *top_weight,
+    __global const ushort4 *top_idx,
+    __global const uchar4 *top_weight,
     __global const GpuShape *shapes,
+    int num_shapes,
     __global const int *cand_indices,
+    __global const uint *expected_vis_px,
     int num_cands,
     __global float *deltas_out,
     int img_w,
@@ -850,8 +853,12 @@ __kernel void compute_layer_removal_deltas(
     int lid = get_local_id(0);
 
     int s_i = cand_indices[c];
+    if (s_i < 0 || s_i >= num_shapes || s_i >= 65535) {
+        if (lid == 0) deltas_out[c] = 1e30f;
+        return;
+    }
     GpuShape sh = shapes[s_i];
-    if (sh.a == 0 || sh.shape_type == 1) {
+    if (sh.a == 0 || sh.shape_type == 1 || (sh.a >= 254 && !is_gradient_shape(sh.shape_type))) {
         if (lid == 0) deltas_out[c] = 1e30f;
         return;
     }
@@ -876,10 +883,12 @@ __kernel void compute_layer_removal_deltas(
     float3 sh_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
 
     __local float smem_d[EVAL_WG_SIZE];
+    __local float smem_p[EVAL_WG_SIZE];
     __local int smem_f[EVAL_WG_SIZE];
 
     float s_delta = 0.0f;
-    int s_flags = 0; // bit 0 = seen, bit 1 = ambiguous (w_eff >= 0.995)
+    float s_seen_px = 0.0f;
+    int s_flags = 0; // bit 1 = ambiguous (occluded or opaque)
 
     for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
         int gy = k / nx;
@@ -887,12 +896,14 @@ __kernel void compute_layer_removal_deltas(
         int px = min(bx1, bx0 + gx * stride + off_s);
         int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
-        float w_eff = lookup_top_weight(top_idx[idx], top_weight[idx], s_i);
-        if (w_eff > 0.0f) {
-            s_flags |= 1;
-            if (w_eff >= 0.995f) {
+        ushort4 ti = top_idx[idx];
+        uchar4 tw = top_weight[idx];
+        if ((int)ti.x == s_i) {
+            float w_eff = (float)tw.x * (1.0f / 255.0f);
+            s_seen_px += 1.0f;
+            if (w_eff >= 0.992f) {
                 s_flags |= 2;
-            } else {
+            } else if (w_eff > 0.0f) {
                 float4 tl = target_lab[idx];
                 if (tl.w > 0.0f) {
                     float4 crgb = canvas_rgb[idx];
@@ -901,27 +912,31 @@ __kernel void compute_layer_removal_deltas(
                     s_delta += (e_wo - canvas_lab[idx].w);
                 }
             }
+        } else if ((int)ti.y == s_i || (int)ti.z == s_i || (int)ti.w == s_i) {
+            s_flags |= 2;
         }
     }
 
     smem_d[lid] = s_delta;
+    smem_p[lid] = s_seen_px;
     smem_f[lid] = s_flags;
     barrier(CLK_LOCAL_MEM_FENCE);
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             smem_d[lid] += smem_d[lid + off];
+            smem_p[lid] += smem_p[lid + off];
             smem_f[lid] |= smem_f[lid + off];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
     if (lid == 0) {
-        int flags = smem_f[0];
-        if ((flags & 2) != 0 || (flags & 1) == 0) {
+        float area_scale = (float)area / max(1.0f, (float)scount);
+        float est_seen = smem_p[0] * area_scale;
+        if ((smem_f[0] & 2) != 0 || smem_p[0] <= 0.0f || est_seen < 0.75f * (float)expected_vis_px[c]) {
             deltas_out[c] = 1e30f;
         } else {
-            float area_scale = (float)area / max(1.0f, (float)scount);
             deltas_out[c] = smem_d[0] * area_scale;
         }
     }

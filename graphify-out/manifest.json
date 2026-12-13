@@ -9030,9 +9030,9 @@
     "semantic_hash": ""
   },
   "engine/src/gpu_engine.rs": {
-    "mtime": 1797200383.2906854,
-    "seen": 1797200490.39813,
-    "ast_hash": "fbbd21f8679f0d46f154ee0dec3f93f7",
+    "mtime": 1797200722.4823403,
+    "seen": 1797200847.860568,
+    "ast_hash": "00ca025d2c17f0777f24ad497ceae803",
     "semantic_hash": ""
   },
   "engine/src/image_io.rs": {
@@ -9054,9 +9054,9 @@
     "semantic_hash": ""
   },
   "engine/src/main.rs": {
-    "mtime": 1797200383.3013942,
-    "seen": 1797200490.3991344,
-    "ast_hash": "5346eafde83130ec5f93e25c45616f8f",
+    "mtime": 1797200722.5294335,
+    "seen": 1797200847.8615725,
+    "ast_hash": "e89c5d6eb6db232d087c3a5d4a14b8fe",
     "semantic_hash": ""
   },
   "engine/src/opencl_ffi.rs": {
@@ -9576,9 +9576,9 @@
     "semantic_hash": ""
   },
   "specs/011-turbo-quality-v5/benchmark-v0.5.md": {
-    "mtime": 1797200484.7544787,
-    "seen": 1797200490.435909,
-    "ast_hash": "d562b82d6781f6d0a3c239b9c1ab2b47",
+    "mtime": 1797200839.2331424,
+    "seen": 1797200847.8925827,
+    "ast_hash": "a407c2b458bc3fb84b71f45dc1f0271d",
     "semantic_hash": ""
   },
   "specs/011-turbo-quality-v5/plan.md": {
@@ -9594,9 +9594,9 @@
     "semantic_hash": ""
   },
   "specs/011-turbo-quality-v5/tasks.md": {
-    "mtime": 1797200484.7642972,
-    "seen": 1797200490.435909,
-    "ast_hash": "a2f8cc55714c019162ac0134eea51b24",
+    "mtime": 1797200839.2449613,
+    "seen": 1797200847.8925827,
+    "ast_hash": "eb2d954547fce6468d3cd0989edb7030",
     "semantic_hash": ""
   }
 }

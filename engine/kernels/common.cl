@@ -177,7 +177,7 @@ inline float3 rgb255_to_oklab(float r, float g, float b) {
 
 inline float linear_to_srgb_c(float x) {
     float c = clamp(x, 0.0f, 1.0f);
-    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * native_powr(c, 1.0f / 2.4f) - 0.055f);
+    float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
     return clamp(s * 255.0f, 0.0f, 255.0f);
 }
 

@@ -6,4 +6,4 @@
 - [x] **Step 3**: Implement Phase 3 (Multi-Layer Post-Pass Color Polish in `rasterize.cl`, `gpu_engine.rs`, `main.rs`) + `cargo test` & release build.
 - [x] **Step 4**: Implement Phase 4 (Error-Delta Pruning in `rasterize.cl`, `gpu_engine.rs`, `main.rs`) + `cargo test` & `pytest`.
 - [x] **Step 5**: Run full A/B benchmark vs v0.4 baseline, write `benchmark-v0.5.md`, sync `graphify-out/`.
-- [ ] **Step 6**: Adversarial bug hunt across all modified code and document findings + fix plan.
+- [x] **Step 6**: Adversarial bug hunt across all modified code, resolve BUG-1 through BUG-6, re-verify tests & benchmarks, and sync `graphify-out/`.

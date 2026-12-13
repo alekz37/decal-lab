@@ -382,11 +382,10 @@ __kernel void hill_climb_step(
                 float4 crgb = canvas_rgb[idx];
                 if (l_fixed_color == 0) {
                     if (solid_opaque) {
-                        float3 d_lab = tl.xyz - ref_lab;
                         s_m2 += w;
-                        s_md0 += w * d_lab.x;
-                        s_md1 += w * d_lab.y;
-                        s_md2 += w * d_lab.z;
+                        s_md0 += w * tl.x;
+                        s_md1 += w * tl.y;
+                        s_md2 += w * tl.z;
                     } else {
                         uchar4 trgba = target_rgba[idx];
                         float dr = (float)trgba.x - crgb.x;
@@ -454,7 +453,7 @@ __kernel void hill_climb_step(
             l_valid = 1;
             if (l_fixed_color == 0) {
                 if (solid_opaque) {
-                    float3 s_lab = ref_lab + (float3)(smem[1][0], smem[2][0], smem[3][0]) / max(1e-5f, m2);
+                    float3 s_lab = (float3)(smem[1][0], smem[2][0], smem[3][0]) / max(1e-5f, m2);
                     float3 rgb = round(oklab_to_rgb255(s_lab));
                     l_opt_r = quantize_channel(rgb.x, posterize_levels);
                     l_opt_g = quantize_channel(rgb.y, posterize_levels);
