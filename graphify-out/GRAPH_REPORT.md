@@ -1,18 +1,18 @@
 # Graph Report - forza-painter-fh6-main  (2026-12-13)
 
 ## Corpus Check
-- 189 files · ~240,461 words
+- 190 files · ~240,863 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 1437 file(s) not represented in the graph (top: (none) 1404, .ini 15, .toml 9)
-- WARNING: 1437 of 3034 files seen (47%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
+- Unclassified: 1439 file(s) not represented in the graph (top: (none) 1404, .ini 15, .toml 9)
+- WARNING: 1439 of 3038 files seen (47%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
 
 ## Summary
-- 2785 nodes · 7091 edges · 134 communities (107 shown, 27 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 439 edges (avg confidence: 0.87)
+- 2793 nodes · 7108 edges · 148 communities (120 shown, 28 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 436 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `44dd001a`
+- Built from commit: `01c30592`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -23,7 +23,7 @@
 - stroke_trace.py
 - subject_mask.py
 - char_libraries.py
-- asset_workspace.py
+- ensure_image_workspace_source
 - pixel_art_geometry.py
 - fh6_probe.py
 - RegionTab
@@ -35,17 +35,17 @@
 - load_ui_preferences
 - app.py
 - StateManager
-- layer_masks.py
+- TextVinylMixin
 - self_updater.py
 - main.py
 - fh6_typecode_import.py
 - GpuShape
 - README.md
-- geometry.py
+- cli.py
 - .init
 - DrawTab
 - SubjectModal
-- geometry_json.py
+- crop_tools.py
 - curved_trace.py
 - prepare_generation_copies
 - preview_renderer.py
@@ -53,7 +53,7 @@
 - Changelog
 - sys
 - CropModal
-- tr
+- ._log_line
 - opencl_ffi.rs
 - struct
 - ImportTab
@@ -63,7 +63,7 @@
 - fh6_layer_dump_restore.py
 - benchmark_probes.py
 - callApi
-- _attach_drag_drop
+- launch_liquid_glass_ui
 - pathlib
 - Forza Painter FH6 — Turbo GPU Fork: Comparison with the Original Project
 - dataclasses
@@ -73,10 +73,10 @@
 - geometry.py
 - region_mixin.py
 - layer_masks.py
-- fh6_vinyl_resources.py
+- test_self_updater.py
 - LiquidGlassController
 - main.rs
-- Building from Source & Development
+- RegionPaintMixin
 - common.ps1
 - Tasks: [FEATURE NAME]
 - ClContext
@@ -96,7 +96,7 @@
 - Core Principles
 - Implementation Plan: [FEATURE]
 - image_io.rs
-- load_cv2
+- geometry_json.py
 - Tasks: Native GPU Engine (`forza-painter-turbo.exe`)
 - Implementation Plan: Dynamic Shape Selection
 - controller.py
@@ -108,43 +108,58 @@
 - Benchmark Results: Legacy vs Turbo GPU (RTX 4080 SUPER)
 - forza-painter-turbo
 - Implementation Plan: Turbo Extreme Speed (`006-turbo-extreme-speed`)
-- mandarin_chars.py
+- Path
 - Feature Specification: Turbo v0.2.0 Precision & Layer-Efficiency Upgrades
 - compute_auto_subject_detail
-- RegionPaintMixin
+- text_mixin.py
 - Benchmark Comparison: Legacy vs Turbo v0.1.0 vs Turbo v0.2.0 (RTX 4080 SUPER)
 - 002-turbo-precision-quality/tasks.md
 - Architecture Overview
-- main.py
+- find_font_for_text
+- estimate_typed_text_layers
 - 006-turbo-extreme-speed/tasks.md
 - Measured Results
 - json_io.rs
-- numpy
+- shared_color_palette.py
 - fonts.py
 - cl_uint
 - Feature Specification: Turbo Quality v3 (Perceptual Weighting, Occlusion Pruning & Additional FH6 Primitives)
 - Tasks: 005-turbo-quality-v3
-- prepare_first_pass
-- test_turbo_engine_contract.py
-- Technical Design
+- workflow.py
+- TestEngineScopedPresets
+- load_normalized_geometry
 - Benchmark Report — Turbo Intelligence v4 (`008-turbo-intelligence-v4`)
-- FakeController
+- asset_workspace.py
 - Feature Specification: 1-Click GitHub Auto-Update (`007-self-updater`)
 - Feature Specification: Turbo Intelligence v4 (`008-turbo-intelligence-v4`)
 - 008-turbo-intelligence-v4/tasks.md
+- ctypes
+- tr
 - .create_best_gpu
 - cl_bitfield
-- TestEngineScopedPresets
+- sys
 - cli.rs
 - build_typecode_payload_from_mask
 - luma_band
 - Feature Specification: Turbo Subject Focus (`010-turbo-subject-focus`)
-- dereference_pointer
+- fh6_vinyl_resources.py
 - 010-turbo-subject-focus/tasks.md
+- drawable_shape_count
+- Core Workflows
 - build_generator_env
+- _normalize_color
+- PrimitiveBandit
+- test_crop_tools.py
+- mask_polish.py
+- ClProgram
+- ShapeType
+- test_app_paths.py
+- shape_type_fields
+- FakeController
+- game_profiles.py
 
 ## God Nodes (most connected - your core abstractions)
-1. `LiquidGlassController` - 126 edges
+1. `LiquidGlassController` - 124 edges
 2. `callApi()` - 62 edges
 3. `tr()` - 57 edges
 4. `DrawTab` - 41 edges
@@ -156,21 +171,21 @@
 10. `load_ui_preferences()` - 31 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `v1.9.2 / 2026-06-21` --references--> `prepare_first_pass()`  [INFERRED]
-  CHANGELOG.md → src/region_painter/workflow.py
+- `Overview` --references--> `InGamePreviewModal`  [INFERRED]
+  specs/009-ui-studio-tools/spec.md → src/webui/js/ingame_preview.js
+- `Technical Design` --references--> `RegionPaintMixin`  [INFERRED]
+  specs/003-liquid-glass-ui/plan.md → src/ui_bridge/region_mixin.py
+- `Technical Design` --references--> `TextVinylMixin`  [INFERRED]
+  specs/003-liquid-glass-ui/plan.md → src/ui_bridge/text_mixin.py
+- `Architecture & Contracts` --references--> `SubjectModal`  [INFERRED]
+  specs/010-turbo-subject-focus/plan.md → src/webui/js/subject_modal.js
 - `Architecture` --references--> `ShapeType`  [INFERRED]
   specs/008-turbo-intelligence-v4/plan.md → src/geometry_json.py
-- `v1.6.1 / 2026-05-24` --references--> `luma_band()`  [INFERRED]
-  CHANGELOG.md → src/preprocess/luma.py
-- `v1.6.6 / 2026-05-26` --references--> `luma_band()`  [INFERRED]
-  CHANGELOG.md → src/preprocess/luma.py
-- `v1.9.7 / 2026-11-16` --references--> `luma_band()`  [INFERRED]
-  CHANGELOG.md → src/preprocess/luma.py
 
 ## Import Cycles
 - 2-file cycle: `engine/src/batch_select.rs -> engine/src/gpu_engine.rs -> engine/src/batch_select.rs`
 
-## Communities (134 total, 27 thin omitted)
+## Communities (148 total, 28 thin omitted)
 
 ### Community 1 - "SelectionController"
 Cohesion: 0.12
@@ -178,23 +193,23 @@ Nodes (8): FakeProc, _make_image(), _patch_out_dir(), run_generation(), Selectio
 
 ### Community 2 - "generator_backend.py"
 Cohesion: 0.11
-Nodes (23): best_geometry_jsons(), build_generator_command(), generated_preview_files(), generator_output_base(), generator_output_dir(), generator_preview_path(), geometry_shape_count(), _get_preprocess_mode() (+15 more)
+Nodes (24): best_geometry_jsons(), build_generator_command(), generated_preview_files(), generator_output_base(), generator_output_dir(), generator_preview_path(), geometry_shape_count(), _get_preprocess_mode() (+16 more)
 
 ### Community 3 - "stroke_trace.py"
-Cohesion: 0.06
-Nodes (64): _angle_diff(), _bar_max_width(), _bar_run_coverage(), build_stroke_typecode_shapes(), _clamp_bar_thickness(), _column_has_pixel(), _component_bounds(), _connected_components() (+56 more)
+Cohesion: 0.07
+Nodes (49): _angle_diff(), _bar_max_width(), _bar_run_coverage(), build_stroke_typecode_shapes(), _clamp_bar_thickness(), _column_has_pixel(), _component_bounds(), _connected_components() (+41 more)
 
 ### Community 4 - "subject_mask.py"
 Cohesion: 0.21
 Nodes (21): _apply_alpha_and_feather(), _build_mask_payload(), _build_overlay_data_url(), _compute_coverage(), detect_subject_mask(), _detect_subject_mask_cv(), _detect_subject_mask_onnx(), _encode_gray_png_data_url() (+13 more)
 
 ### Community 5 - "char_libraries.py"
-Cohesion: 0.09
-Nodes (25): _chars_in_ranges(), filter_library(), filtered_char_count(), hangul_library(), hanzi_library(), hiragana_library(), _is_kana_char(), _is_kanji_char() (+17 more)
+Cohesion: 0.07
+Nodes (28): _chars_in_ranges(), filter_library(), filtered_char_count(), hangul_library(), hanzi_library(), hiragana_library(), _is_kana_char(), _is_kanji_char() (+20 more)
 
-### Community 6 - "asset_workspace.py"
-Cohesion: 0.06
-Nodes (56): canonicalize_generator_json_outputs(), clear_all_filter_previews(), clear_all_tier1(), clear_all_tier2(), _clear_directory(), clear_legacy_ephemeral(), clear_legacy_session_cache(), _clear_tree() (+48 more)
+### Community 6 - "ensure_image_workspace_source"
+Cohesion: 0.20
+Nodes (12): _display_filename_for_stem(), ensure_image_workspace_source(), generated_run_folder_label(), _import_stem_from_manifest(), _path_points_into_workspace(), read_manifest(), safe_stem(), _stem_is_internal_copy_name() (+4 more)
 
 ### Community 7 - "pixel_art_geometry.py"
 Cohesion: 0.10
@@ -205,8 +220,8 @@ Cohesion: 0.13
 Nodes (51): auto_locate_count_table(), collect_count_addresses(), collect_memory_transition_matches(), compare_count_snapshot(), compare_memory_snapshot(), default_transition_candidates_path(), find_best_table_near_count(), find_best_table_near_count_fast() (+43 more)
 
 ### Community 10 - "bench_generators.py"
-Cohesion: 0.15
-Nodes (15): is_text_vinyl_typecode_json(), load_session_location(), typecode_shape_count(), _build_bench_ini(), compute_quality_metrics(), generate_benchmark_images(), main(), make_logo_image() (+7 more)
+Cohesion: 0.10
+Nodes (20): _apply_preprocess(), _make_shape_alpha_f32(), _build_bench_ini(), compute_quality_metrics(), generate_benchmark_images(), main(), make_logo_image(), make_scene_image() (+12 more)
 
 ### Community 11 - "make_device"
 Cohesion: 0.08
@@ -221,64 +236,60 @@ Cohesion: 0.18
 Nodes (4): _is_generation_stopped(), _handle_line(), _reader(), _job_runner()
 
 ### Community 15 - "load_ui_preferences"
-Cohesion: 0.07
-Nodes (17): _clamp_channel(), get_last_color(), load_saved_colors(), _normalize_entry(), save_palette(), _serialize_rgba(), SharedColorPalette, _default_preferences() (+9 more)
+Cohesion: 0.11
+Nodes (9): _merged_translations(), _default_preferences(), load_ui_preferences(), save_ui_preferences(), TestDefaults, TestGeneratorGpuDevice, TestGeneratorParallelJobs, TestUiGlassMode (+1 more)
 
 ### Community 16 - "app.py"
-Cohesion: 0.09
-Nodes (29): draw_preview_ellipse_pillow(), draw_preview_rotated_rect_pillow(), extract_changelog_section(), _fallback_typecode_polygons(), game_processes(), is_typecode_json(), is_typecode_payload(), main() (+21 more)
+Cohesion: 0.10
+Nodes (22): draw_preview_ellipse_pillow(), draw_preview_rotated_rect_pillow(), _fallback_typecode_polygons(), game_processes(), is_text_vinyl_typecode_json(), is_typecode_json(), is_typecode_payload(), load_session_location() (+14 more)
 
 ### Community 17 - "StateManager"
-Cohesion: 0.11
-Nodes (6): StateManager, finalize(), get_status(), prepare_region_pass(), restore_checkpoint(), test_state_manager_restore_preserves_checkpoint_and_truncates_on_branch()
+Cohesion: 0.10
+Nodes (7): StateManager, finalize(), get_status(), prepare_region_pass(), restore_checkpoint(), test_finalize_region_pass_preserves_v4_shapes_and_no_duplicate_bg(), test_state_manager_restore_preserves_checkpoint_and_truncates_on_branch()
 
-### Community 18 - "layer_masks.py"
-Cohesion: 0.21
-Nodes (11): decompose_mask_to_rectangles(), normalize_trace_cell_size(), make_fh6_mask_shape(), build_overflow_bitmap(), build_polish_mask_rectangles(), build_polish_mask_shapes(), estimate_polish_mask_layers(), _load_pillow() (+3 more)
+### Community 18 - "TextVinylMixin"
+Cohesion: 0.14
+Nodes (9): text_vinyl_workspace(), workspace_source_file(), write_manifest(), _serialize_color(), _serialize_font(), TextVinylMixin, _worker(), _worker() (+1 more)
 
 ### Community 19 - "self_updater.py"
-Cohesion: 0.05
-Nodes (39): Architecture Overview, Implementation Plan: 1-Click GitHub Auto-Update (`007-self-updater`), resolve_app_paths(), _app_helpers(), build_frozen_updater_ps1(), build_source_relaunch_ps1(), _can_auto_install(), _check_directory_writable() (+31 more)
+Cohesion: 0.14
+Nodes (28): Architecture Overview, Implementation Plan: 1-Click GitHub Auto-Update (`007-self-updater`), _app_helpers(), build_frozen_updater_ps1(), build_source_relaunch_ps1(), _can_auto_install(), _check_directory_writable(), check_github_update() (+20 more)
 
 ### Community 20 - "main.py"
-Cohesion: 0.11
-Nodes (17): close_handle(), hx(), log(), main(), open_process(), parse_int(), read_memory(), write_memory() (+9 more)
+Cohesion: 0.10
+Nodes (21): calculate_CLivery(), diagnose_livery(), draw_memory_shape(), find_livery_signature(), get_pid(), load_geometry(), main(), parse_args() (+13 more)
 
 ### Community 21 - "fh6_typecode_import.py"
-Cohesion: 0.14
-Nodes (30): clamp_color(), close_handle(), decode(), decode_partial(), hx(), infer_font_block(), is_transparent_canvas_sentinel(), legacy_geometry_shape() (+22 more)
+Cohesion: 0.15
+Nodes (27): clamp_color(), close_handle(), decode(), decode_partial(), hx(), infer_font_block(), is_transparent_canvas_sentinel(), legacy_geometry_shape() (+19 more)
 
 ### Community 22 - "GpuShape"
-Cohesion: 0.11
-Nodes (15): adaptive_pad(), adaptive_pad_scales_with_shape_span(), BatchPolicy, caps_batch_at_save_at_milestone(), effective_batch_limit(), mk_shape(), resolve_post_hc_overlaps(), select_disjoint_batch() (+7 more)
+Cohesion: 0.15
+Nodes (14): adaptive_pad(), adaptive_pad_scales_with_shape_span(), BatchPolicy, caps_batch_at_save_at_milestone(), effective_batch_limit(), mk_shape(), resolve_post_hc_overlaps(), select_disjoint_batch() (+6 more)
 
 ### Community 23 - "README.md"
 Cohesion: 0.12
-Nodes (14): Core Workflows, Custom Settings & Engine Controls, Generate JSON, Import to FH6 & Full-Shape Export, Important Rules & Runtime Files, Performance Benchmarks (NVIDIA GeForce RTX 4080 SUPER), Preview, Quick Start (+6 more)
+Nodes (14): Build & Test the Native Turbo Engine, Build the Standalone One-File EXE, Building from Source & Development, Custom Settings & Engine Controls, Important Rules & Runtime Files, Performance Benchmarks (NVIDIA GeForce RTX 4080 SUPER), Prerequisites, Preview (+6 more)
 
-### Community 24 - "geometry.py"
-Cohesion: 0.14
-Nodes (15): main(), parse_color(), find_cjk_font(), resolve_font_path(), contains_cjk(), template_hint_for_shape_mode(), text_shape_mode_choices(), default_writing_mode_for_script() (+7 more)
+### Community 24 - "cli.py"
+Cohesion: 0.16
+Nodes (16): main(), parse_color(), find_cjk_font(), format_missing_chars(), resolve_font_path(), validate_text_coverage(), build_typecode_from_text(), contains_cjk() (+8 more)
 
 ### Community 27 - "SubjectModal"
 Cohesion: 0.22
 Nodes (4): Architecture & Contracts, Implementation Plan: Turbo Subject Focus (`010-turbo-subject-focus`), loadImageElement(), SubjectModal
 
-### Community 28 - "geometry_json.py"
-Cohesion: 0.05
-Nodes (38): Architecture, Implementation Plan: Turbo Intelligence v4 (`008-turbo-intelligence-v4`), _build_live_fh6_boundary_masks(), _clamp_crop_rect(), crop_geometry_json_file(), crop_image_file(), _crop_typecode_payload(), _process_shape() (+30 more)
+### Community 28 - "crop_tools.py"
+Cohesion: 0.21
+Nodes (13): _build_live_fh6_boundary_masks(), _clamp_crop_rect(), crop_geometry_json_file(), crop_image_file(), _crop_typecode_payload(), _process_shape(), _intersects_crop(), _live_fh6_shape_preview_aabb() (+5 more)
 
 ### Community 29 - "curved_trace.py"
-Cohesion: 0.16
-Nodes (15): build_curved_typecode_shapes(), count_curved_shapes_from_mask(), _decompose_grid_rectangles(), extra_shape_type_codes(), find_convex_corners(), _grid_get(), _make_shape(), _mask_to_grid() (+7 more)
+Cohesion: 0.12
+Nodes (19): build_curved_typecode_shapes(), count_curved_shapes_from_mask(), _decompose_grid_rectangles(), extra_shape_type_codes(), find_convex_corners(), _grid_get(), _make_shape(), _mask_to_grid() (+11 more)
 
 ### Community 30 - "prepare_generation_copies"
-Cohesion: 0.12
-Nodes (12): final_output_json(), generated_jsons(), prepare_generation_copies(), _preprocessed_image_path(), dirs(), TestConcurrentCopyAllocation, run(), run() (+4 more)
-
-### Community 31 - "preview_renderer.py"
-Cohesion: 0.14
-Nodes (3): _draw_shapes_to_canvas(), _make_shape_mask_f32(), TestTurboBinaryContracts
+Cohesion: 0.13
+Nodes (11): final_output_json(), generated_jsons(), prepare_generation_copies(), dirs(), TestConcurrentCopyAllocation, run(), run(), TestExactJsonOwnership (+3 more)
 
 ### Community 32 - "test_draw_export.py"
 Cohesion: 0.12
@@ -286,22 +297,22 @@ Nodes (8): decode_png_data_url(), DrawMixin, _sanitize_png_filename(), _unique_p
 
 ### Community 33 - "Changelog"
 Cohesion: 0.08
-Nodes (26): Changelog, v1.3.0 / 2026-05-21, v1.4.0 / 2026-05-21, v1.4.1 / 2026-05-21, v1.5.0 / 2026-05-22, v1.5.1 / 2026-05-22, v1.5.2 / 2026-05-22, v1.5.3 / 2026-05-22 (+18 more)
+Nodes (25): Changelog, v1.3.0 / 2026-05-21, v1.4.0 / 2026-05-21, v1.4.1 / 2026-05-21, v1.5.0 / 2026-05-22, v1.5.1 / 2026-05-22, v1.5.2 / 2026-05-22, v1.5.3 / 2026-05-22 (+17 more)
 
 ### Community 34 - "sys"
-Cohesion: 0.13
-Nodes (13): add_colorbar(), build_accumulator(), generate_standalone_heatmap(), main(), render_comparison(), render_heatmap_image(), render_overlay(), render_preview() (+5 more)
+Cohesion: 0.14
+Nodes (12): add_colorbar(), build_accumulator(), generate_standalone_heatmap(), main(), render_comparison(), render_heatmap_image(), render_overlay(), render_preview() (+4 more)
 
-### Community 36 - "tr"
-Cohesion: 0.13
-Nodes (9): Tasks: `007-self-updater`, tr(), _app_helpers(), _worker(), _worker(), _on_status(), _worker(), _worker() (+1 more)
+### Community 36 - "._log_line"
+Cohesion: 0.14
+Nodes (6): Tasks: `007-self-updater`, _worker(), _worker(), _on_status(), _worker(), _drain()
 
 ### Community 37 - "opencl_ffi.rs"
 Cohesion: 0.10
 Nodes (30): CL_CONTEXT_PLATFORM, cl_event, cl_int, CL_SUCCESS, cl_ulong, FnBuildProgram, FnCreateBuffer, FnCreateCommandQueue (+22 more)
 
 ### Community 38 - "struct"
-Cohesion: 0.23
+Cohesion: 0.22
 Nodes (19): close_handle(), content_hash(), decode_layer(), finite(), hx(), layer_fingerprint_item(), log(), main() (+11 more)
 
 ### Community 40 - "steps"
@@ -309,15 +320,15 @@ Cohesion: 0.05
 Nodes (37): args, inputs, integration, spec, speckit_review_plan_verdict, speckit_review_spec_verdict, default, prompt (+29 more)
 
 ### Community 41 - "fh6_typecode_probe.py"
-Cohesion: 0.22
-Nodes (16): build_contains(), close_handle(), find_pid(), finite(), hx(), is_rw(), iter_regions(), layer_summary() (+8 more)
+Cohesion: 0.20
+Nodes (17): save_memory_snapshot(), build_contains(), close_handle(), find_pid(), finite(), hx(), is_rw(), iter_regions() (+9 more)
 
 ### Community 42 - "FH6 Layer Dump/Restore Development Notes"
 Cohesion: 0.11
 Nodes (16): Commands, Current Status, FH6 Layer Dump/Restore Development Notes, Known Stable Fields, Main App Boundary, Next Research Steps, Shape Findings, Unsafe Or Failed Approaches (+8 more)
 
 ### Community 43 - "fh6_layer_dump_restore.py"
-Cohesion: 0.28
+Cohesion: 0.31
 Nodes (17): build_parser(), compare_dumps(), copy_shape_from_layer(), export_dump(), fh6_modules(), find_pid(), iter_layer_pointers(), load_dump_blobs() (+9 more)
 
 ### Community 44 - "benchmark_probes.py"
@@ -328,12 +339,12 @@ Nodes (8): benchmark_texts_for_script(), japanese_benchmark_examples(), Japanese
 Cohesion: 0.18
 Nodes (12): callApi(), listeners, onEvent(), waitForApi(), HANDLES, recommendTemplate(), STANDARD_TEMPLATES, QUICK_SWATCHES (+4 more)
 
-### Community 46 - "_attach_drag_drop"
-Cohesion: 0.20
-Nodes (4): _apply_win32_dark_titlebar(), _attach_drag_drop(), launch_liquid_glass_ui(), _on_started()
+### Community 46 - "launch_liquid_glass_ui"
+Cohesion: 0.40
+Nodes (3): main(), run_embedded_helper(), launch_liquid_glass_ui()
 
 ### Community 47 - "pathlib"
-Cohesion: 0.22
+Cohesion: 0.21
 Nodes (9): drop_duplicate_image_names(), image_name_key(), is_duplicate_image_name(), test_bmp_duplicates_are_rejected_like_other_supported_images(), test_different_extension_is_allowed(), test_drop_keeps_first_occurrence_and_unsupported_files(), test_extension_case_is_normalized(), test_same_stem_and_extension_is_a_duplicate_regardless_of_folder() (+1 more)
 
 ### Community 48 - "Forza Painter FH6 — Turbo GPU Fork: Comparison with the Original Project"
@@ -345,44 +356,40 @@ Cohesion: 0.06
 Nodes (21): average_rgb(), ColorFormats, describe_color(), hex_to_rgb(), rgb_to_forza_hsb(), rgb_to_hex(), rgb_to_hsb(), rgb_to_hsl() (+13 more)
 
 ### Community 50 - "Any"
-Cohesion: 0.12
-Nodes (3): _merged_translations(), _serialize_device(), _serialize_setting()
+Cohesion: 0.10
+Nodes (3): turbo_generator_available(), _serialize_device(), _serialize_setting()
 
 ### Community 51 - "fh6_shape_catalog.py"
 Cohesion: 0.05
-Nodes (45): _candidate_catalog_paths(), catalog_csv_path(), _classify_preview_style(), get_primitive_type_code(), get_square_type_code(), is_known_type_code(), known_type_codes(), load_catalog() (+37 more)
+Nodes (46): _candidate_catalog_paths(), catalog_csv_path(), _classify_preview_style(), get_primitive_type_code(), get_square_type_code(), is_known_type_code(), known_type_codes(), load_catalog() (+38 more)
 
 ### Community 52 - "test_new_primitives.py"
 Cohesion: 0.21
 Nodes (8): _drawable_count_payload(), _psnr(), _render_fh6_mesh(), test_gate1_pixel_parity_all_v4_primitives_and_skew(), test_gate1_pixel_parity_triangle_and_half_circle(), test_geometry_json_and_fh6_import_support_triangle_and_half_circle(), test_main_draw_memory_shape_writes_zero_skew_and_u16_shape_id(), test_turbo_generates_new_primitives_end_to_end()
 
 ### Community 53 - "geometry.py"
-Cohesion: 0.10
-Nodes (40): estimate_forza_font_layer_count(), build_geometry_from_mask(), build_geometry_from_text_image(), build_typecode_from_text_image(), build_typecode_from_text_with_options(), count_drawable_trace_layers_from_mask(), count_trace_layers_from_mask(), estimate_layer_count() (+32 more)
+Cohesion: 0.18
+Nodes (25): build_geometry_from_mask(), build_geometry_from_text(), build_geometry_from_text_image(), build_typecode_from_text_image(), estimate_layer_count(), _fh6_type_code_for_shape_mode(), _glyph_bbox(), is_text_typecode_payload() (+17 more)
 
 ### Community 54 - "region_mixin.py"
-Cohesion: 0.14
-Nodes (5): apply_selection_mask(), create_blank_mask(), _draw_shape_on_mask(), mask_from_canvas_shapes(), test_mask_from_canvas_shapes_applies_rotated_exclude()
+Cohesion: 0.21
+Nodes (4): create_blank_mask(), _draw_shape_on_mask(), mask_from_canvas_shapes(), test_mask_from_canvas_shapes_applies_rotated_exclude()
 
 ### Community 55 - "layer_masks.py"
-Cohesion: 0.14
-Nodes (14): append_text_masks_to_payload(), boundary_mask_center_specs(), build_boundary_mask_shapes(), is_fh6_mask_shape(), partition_payload_shapes(), shape_mask_enabled(), shape_mask_role(), summarize_payload_layers() (+6 more)
+Cohesion: 0.20
+Nodes (10): append_text_masks_to_payload(), is_fh6_mask_shape(), partition_payload_shapes(), shape_mask_enabled(), shape_mask_role(), summarize_payload_layers(), test_append_boundary_masks_to_payload(), test_boundary_masks_are_flagged_and_count_four() (+2 more)
 
-### Community 56 - "fh6_vinyl_resources.py"
-Cohesion: 0.70
-Nodes (4): load_vinyl_polygons(), resource_path_for_type_code(), type_code_to_resource(), vinyl_resource_roots()
+### Community 56 - "test_self_updater.py"
+Cohesion: 0.08
+Nodes (6): _FakeHttpResponse, test_cleanup_stale_updates_respects_min_age_and_writable_check(), test_controller_check_updates_force_and_busy_guard(), test_detect_bootloader_pid_ignores_access_denied(), test_download_update_asset_verifies_sha256_and_rejects_untrusted(), test_spawn_detached_powershell_flags_and_path()
 
 ### Community 59 - "LiquidGlassController"
-Cohesion: 0.09
-Nodes (5): Tasks: Liquid Glass UI, LiquidGlassController, _drain(), test_ingame_preview_data_includes_triangle_and_half_circle(), TestLiquidGlassController
+Cohesion: 0.10
+Nodes (5): Tasks: Liquid Glass UI, LiquidGlassController, _run_import_guarded(), test_ingame_preview_data_includes_triangle_and_half_circle(), TestLiquidGlassController
 
 ### Community 63 - "main.rs"
-Cohesion: 0.09
-Nodes (16): save_preview_rgba_png(), bandit_caps_gradient_dominance(), bandit_relax_toward_prior_restores_diversity(), BatchJob, BatchManifest, default_output_prefix(), flush_stdout(), main() (+8 more)
-
-### Community 64 - "Building from Source & Development"
-Cohesion: 0.40
-Nodes (5): Build & Test the Native Turbo Engine, Build the Standalone One-File EXE, Building from Source & Development, Prerequisites, Run Python Tests & Benchmarks
+Cohesion: 0.11
+Nodes (12): save_preview_rgba_png(), BatchJob, BatchManifest, default_output_prefix(), flush_stdout(), main(), PreviewSlot, PreviewWorker (+4 more)
 
 ### Community 65 - "common.ps1"
 Cohesion: 0.16
@@ -393,12 +400,12 @@ Cohesion: 0.07
 Nodes (26): Dependencies & Execution Order, Format: `[ID] [P?] [Story] Description`, Implementation for User Story 1, Implementation for User Story 2, Implementation for User Story 3, Implementation Strategy, Incremental Delivery, MVP First (User Story 1 Only) (+18 more)
 
 ### Community 67 - "ClContext"
-Cohesion: 0.14
-Nodes (8): cl_command_queue, cl_context, cl_mem, cl_program, ClBuffer, ClContext, ClProgram, info_string()
+Cohesion: 0.15
+Nodes (7): cl_command_queue, cl_context, cl_mem, cl_program, ClBuffer, ClContext, info_string()
 
 ### Community 68 - "ExportMixin"
-Cohesion: 0.26
-Nodes (3): _app_helpers(), ExportMixin, _run_export_guarded()
+Cohesion: 0.14
+Nodes (9): Implementation Plan: Liquid Glass UI, Technical Design, Feature Specification: Liquid Glass UI (`pywebview` + Edge WebView2), Functional Requirements, Goal, Success Criteria, _app_helpers(), ExportMixin (+1 more)
 
 ### Community 69 - "InGamePreviewModal"
 Cohesion: 0.16
@@ -421,12 +428,12 @@ Cohesion: 0.22
 Nodes (3): cl_kernel, ClKernel, ClProgram<'a>
 
 ### Community 74 - "workflow.py"
-Cohesion: 0.16
-Nodes (9): _copy_exe_preview(), load_shapes_from_json(), render_preview(), render_preview_high_quality(), render_shapes_to_array(), _scale_shape_data(), finalize_first_pass(), finalize_region_pass() (+1 more)
+Cohesion: 0.13
+Nodes (12): v2.0.3 / 2026-12-13, _copy_exe_preview(), _draw_shapes_to_canvas(), load_shapes_from_json(), render_preview(), render_preview_high_quality(), render_shapes_to_array(), _scale_shape_data() (+4 more)
 
 ### Community 75 - "markdown_sections.py"
-Cohesion: 0.17
-Nodes (8): _anchor(), _link_labels(), _main(), replace_section(), SectionCandidate, SectionDiagnostic, SectionReplacementError, validate_section_selector()
+Cohesion: 0.13
+Nodes (12): _anchor(), _link_labels(), _main(), replace_section(), SectionCandidate, SectionDiagnostic, SectionReplacementError, validate_section_selector() (+4 more)
 
 ### Community 76 - "Feature Specification: [FEATURE NAME]"
 Cohesion: 0.15
@@ -460,17 +467,17 @@ Nodes (8): Complexity Tracking, Constitution Check, Documentation (this feature)
 Cohesion: 0.10
 Nodes (28): ALPHA_OPAQUE_THRESHOLD, black_matted_thin_stroke_far_from_solid_is_unpremultiplied(), black_matted_white_shape_rim_is_decontaminated(), bleed_rgb_from_alpha_threshold(), bleed_transparent_rgb(), bleed_transparent_rgb_propagates_interior_color(), bleed_transparent_rgb_reaches_pixels_beyond_four_pixels(), clamp_opaque_rim_overshoot() (+20 more)
 
-### Community 84 - "load_cv2"
-Cohesion: 0.24
-Nodes (13): image_to_photo(), pil_to_photo(), preview_scale(), preview_size_tuple(), render_geometry_json(), render_geometry_json_pillow(), render_geometry_json_rgba(), render_source_image() (+5 more)
+### Community 84 - "geometry_json.py"
+Cohesion: 0.21
+Nodes (10): _extract_shapes(), _infer_size(), load_geometry_payload(), _looks_like_background(), _normalize_data(), normalize_geometry_payload(), _normalize_shape(), _normalize_type() (+2 more)
 
 ### Community 85 - "Tasks: Native GPU Engine (`forza-painter-turbo.exe`)"
 Cohesion: 0.25
 Nodes (7): Phase 0: Setup & Benchmark Baseline, Phase 1: Rust Scaffold, Dynamic OpenCL Loader & Gate 1, Phase 2: Single-Shape 100% GPU Engine (`K = 1`) & Gate 2, Phase 3: Error-Weighted Importance Sampling & Gate 3, Phase 4: Multi-Shape Spatial Non-Overlapping Batching (`Top-K`) & Gate 4, Phase 5: App Integration, Contract Tests & Graphify, Tasks: Native GPU Engine (`forza-painter-turbo.exe`)
 
 ### Community 87 - "controller.py"
-Cohesion: 0.11
-Nodes (5): Theme, ui_font_name(), _is_windows_admin(), app_title(), isolated_prefs()
+Cohesion: 0.08
+Nodes (8): Theme, ui_font_name(), _apply_win32_dark_titlebar(), _apply_win32_window_icon(), _attach_drag_drop(), _on_started(), app_title(), test_ui_theme_preference_defaults_and_persistence()
 
 ### Community 88 - "load_sym"
 Cohesion: 0.52
@@ -492,9 +499,9 @@ Nodes (3): cl_bool, CL_FALSE, CL_TRUE
 Cohesion: 0.50
 Nodes (3): 500-Layer Comparison (Gates 2, 3, and 4), Benchmark Results: Legacy vs Turbo GPU (RTX 4080 SUPER), Full `balanced` Preset (1800 Layers) on Turbo
 
-### Community 96 - "mandarin_chars.py"
-Cohesion: 0.19
-Nodes (10): coverage_message_key(), format_missing_chars(), validate_text_coverage(), build_geometry_from_text(), build_typecode_from_text(), gb2312_level1_chars(), is_cjk_char(), is_hangul_char() (+2 more)
+### Community 96 - "Path"
+Cohesion: 0.22
+Nodes (14): filter_preview_path(), folder_size_bytes(), generator_json_output_base(), generator_live_preview_path(), image_workspace(), image_workspace_id(), _image_workspace_paths(), is_path_in_workspace() (+6 more)
 
 ### Community 97 - "Feature Specification: Turbo v0.2.0 Precision & Layer-Efficiency Upgrades"
 Cohesion: 0.25
@@ -504,6 +511,10 @@ Nodes (6): Implementation Plan: Turbo v0.2.0 Precision & Layer-Efficiency, Techn
 Cohesion: 0.23
 Nodes (8): _clamp(), compute_auto_subject_detail(), _parse_float(), _parse_int(), resolve_subject_detail_values(), test_auto_detail_adapts_across_all_bundled_turbo_presets(), test_auto_detail_adapts_to_extreme_subject_coverage(), test_auto_mode_reacts_to_setting_changes_while_manual_stays_locked()
 
+### Community 99 - "text_mixin.py"
+Cohesion: 0.31
+Nodes (4): coverage_message_key(), FontRecommendation, recommend_font_for_text(), text_contains_hangul()
+
 ### Community 100 - "Benchmark Comparison: Legacy vs Turbo v0.1.0 vs Turbo v0.2.0 (RTX 4080 SUPER)"
 Cohesion: 0.50
 Nodes (3): 300-Layer & 500-Layer Comparison, Benchmark Comparison: Legacy vs Turbo v0.1.0 vs Turbo v0.2.0 (RTX 4080 SUPER), Full `balanced` Preset (1800 Layers)
@@ -512,9 +523,13 @@ Nodes (3): 300-Layer & 500-Layer Comparison, Benchmark Comparison: Legacy vs Tur
 Cohesion: 0.22
 Nodes (8): 1. OpenCL Kernels (`engine/kernels/`), 2. Rust Engine (`engine/src/`), 3. Python Backend & Presets, Architecture Overview, Implementation Plan: Turbo Quality v3, Phase 1: Perceptual Edge & Saliency Error Weighting (Current Implementation Scope), Phase 2: Contribution-Threshold Occlusion Pruning & Post-Pass Re-Optimization (Planned Next), Phase 3: Additional FH6 Primitives (Planned Future)
 
-### Community 104 - "main.py"
-Cohesion: 0.20
-Nodes (12): v2.0.3 / 2026-12-13, _polygon_points_for_shape(), GameProfile, get_profile(), iter_profiles(), draw_memory_shape(), get_pid(), load_geometry() (+4 more)
+### Community 103 - "find_font_for_text"
+Cohesion: 0.19
+Nodes (19): find_font_for_text(), estimate_traced_text_layers(), count_stroke_layers_from_mask(), fit_stroke_rectangles_from_mask(), _mask_pixels(), _prepare_mask(), _nearest_cardinal_angle(), test_normalize_strokes_mode() (+11 more)
+
+### Community 104 - "estimate_typed_text_layers"
+Cohesion: 0.13
+Nodes (16): build_typecode_from_text_with_options(), count_drawable_trace_layers_from_mask(), count_trace_layers_from_mask(), estimate_typed_text_layers(), normalize_text_trace_method(), resolve_cell_size_for_layer_budget(), resolve_text_trace_pipeline(), text_trace_method_choices() (+8 more)
 
 ### Community 106 - "Measured Results"
 Cohesion: 0.25
@@ -524,13 +539,13 @@ Nodes (7): Conclusions & Preset Calibration, `image/jpg/albero.jpg` (Detailed ph
 Cohesion: 0.13
 Nodes (5): GeometryPayloadRef, load_resume_shapes(), roundtrips_geometry_json(), save_geometry_atomic(), ShapeRecord
 
-### Community 108 - "numpy"
-Cohesion: 0.27
-Nodes (7): _apply_preprocess(), _make_shape_alpha_f32(), _make_transparent_png(), test_source_preview_preserves_png_alpha(), test_turbo_does_not_bleed_into_transparent_png_regions(), test_turbo_no_halo_bleed_on_concave_transparent_png(), test_turbo_upscales_small_transparent_png_without_stippling()
+### Community 108 - "shared_color_palette.py"
+Cohesion: 0.17
+Nodes (7): _clamp_channel(), get_last_color(), load_saved_colors(), _normalize_entry(), save_palette(), _serialize_rgba(), SharedColorPalette
 
 ### Community 109 - "fonts.py"
-Cohesion: 0.06
-Nodes (53): _all_font_entries(), _count_text_chars(), default_font_path_for_script(), default_fonts_for_script(), add(), discover_cjk_fonts(), discover_fonts_for_script(), discover_fonts_for_script_cached() (+45 more)
+Cohesion: 0.07
+Nodes (50): _all_font_entries(), _count_text_chars(), default_font_path_for_script(), default_fonts_for_script(), add(), discover_cjk_fonts(), discover_fonts_for_script(), discover_fonts_for_script_cached() (+42 more)
 
 ### Community 111 - "cl_uint"
 Cohesion: 0.13
@@ -544,21 +559,21 @@ Nodes (4): Constitution & Compatibility Invariants, Feature Specification: Turbo
 Cohesion: 0.40
 Nodes (4): Phase 1 — Perceptual Edge & Saliency Error Weighting, Phase 2 — Contribution-Threshold Occlusion Pruning & Refinement, Phase 3 — Additional FH6 Primitives, Tasks: 005-turbo-quality-v3
 
-### Community 114 - "prepare_first_pass"
-Cohesion: 0.17
-Nodes (5): _filter_save_at(), modify_ini(), _p(), prepare_first_pass(), test_finalize_region_pass_preserves_v4_shapes_and_no_duplicate_bg()
+### Community 114 - "workflow.py"
+Cohesion: 0.16
+Nodes (6): v1.9.2 / 2026-06-21, apply_selection_mask(), _filter_save_at(), modify_ini(), _p(), prepare_first_pass()
 
-### Community 115 - "test_turbo_engine_contract.py"
-Cohesion: 0.18
-Nodes (5): test_transparent_rgba_zeroes_transparent_margin_in_mask(), test_turbo_exe_runs_end_to_end_with_subject_mask(), _write_synthetic_subject_image(), TestBackendEngineResolution, TestEnginePreferences
-
-### Community 116 - "Technical Design"
-Cohesion: 0.25
-Nodes (6): Implementation Plan: Liquid Glass UI, Technical Design, Feature Specification: Liquid Glass UI (`pywebview` + Edge WebView2), Functional Requirements, Goal, Success Criteria
+### Community 116 - "load_normalized_geometry"
+Cohesion: 0.23
+Nodes (13): image_to_photo(), pil_to_photo(), _polygon_points_for_shape(), preview_scale(), preview_size_tuple(), render_geometry_json(), render_geometry_json_pillow(), render_geometry_json_rgba() (+5 more)
 
 ### Community 117 - "Benchmark Report — Turbo Intelligence v4 (`008-turbo-intelligence-v4`)"
 Cohesion: 0.33
 Nodes (5): Benchmark Report — Turbo Intelligence v4 (`008-turbo-intelligence-v4`), Overall Summary Totals (All 9 Workloads), Per-Workload A/B Results (v0.3 vs v0.4 Pre-Opt vs v0.4 Final), Speed Optimizations Applied, Verification Gates
+
+### Community 118 - "asset_workspace.py"
+Cohesion: 0.18
+Nodes (20): clear_all_filter_previews(), clear_all_tier1(), clear_all_tier2(), _clear_directory(), clear_legacy_ephemeral(), clear_legacy_session_cache(), _clear_tree(), clear_workspace_tier1() (+12 more)
 
 ### Community 119 - "Feature Specification: 1-Click GitHub Auto-Update (`007-self-updater`)"
 Cohesion: 0.50
@@ -568,6 +583,14 @@ Nodes (3): Feature Specification: 1-Click GitHub Auto-Update (`007-self-updater`
 Cohesion: 0.50
 Nodes (3): Compatibility & Hard Gates, Feature Specification: Turbo Intelligence v4 (`008-turbo-intelligence-v4`), Summary
 
+### Community 122 - "ctypes"
+Cohesion: 0.31
+Nodes (9): close_handle(), hx(), log(), main(), open_process(), parse_int(), read_memory(), write_memory() (+1 more)
+
+### Community 123 - "tr"
+Cohesion: 0.20
+Nodes (3): tr(), _app_helpers(), _worker()
+
 ### Community 124 - ".create_best_gpu"
 Cohesion: 0.32
 Nodes (6): cl_device_id, cl_platform_id, device_u32(), device_u64(), device_usize(), DeviceDescriptor
@@ -576,13 +599,17 @@ Nodes (6): cl_device_id, cl_platform_id, device_u32(), device_u64(), device_usiz
 Cohesion: 0.29
 Nodes (7): cl_bitfield, CL_DEVICE_TYPE_ALL, CL_DEVICE_TYPE_GPU, CL_MEM_COPY_HOST_PTR, CL_MEM_READ_ONLY, CL_MEM_READ_WRITE, CL_MEM_WRITE_ONLY
 
+### Community 126 - "sys"
+Cohesion: 0.17
+Nodes (5): test_transparent_rgba_zeroes_transparent_margin_in_mask(), test_turbo_exe_runs_end_to_end_with_subject_mask(), _write_synthetic_subject_image(), isolated_prefs(), prefs_file()
+
 ### Community 127 - "cli.rs"
 Cohesion: 0.39
 Nodes (7): clamps_batch_k_and_rejects_non_finite_importance_ratio(), CliArgs, parse_args(), parses_and_clamps_subject_focus_flags(), parses_go_compatible_flags(), parses_metrics_and_batch_manifest_without_positional_image(), print_usage()
 
 ### Community 128 - "build_typecode_payload_from_mask"
 Cohesion: 0.21
-Nodes (8): build_typecode_payload_from_mask(), coerce_text_shape_mode_for_ui(), test_build_typecode_from_mask_circles(), test_build_typecode_from_mask_rectangles_use_square(), test_build_typecode_from_mask_triangles(), test_coerce_text_shape_mode_for_ui_maps_hidden_modes(), test_scaled_trace_preview_upright_orientation(), test_text_shape_mode_ui_choices_are_rectangles_ellipses_circles()
+Nodes (9): build_typecode_payload_from_mask(), coerce_text_shape_mode_for_ui(), test_build_typecode_from_mask_circles(), test_build_typecode_from_mask_rectangles_use_square(), test_build_typecode_from_mask_triangles(), test_coerce_text_shape_mode_for_ui_maps_hidden_modes(), test_scaled_trace_preview_upright_orientation(), test_scaled_trace_to_memory_fields_flips_y() (+1 more)
 
 ### Community 129 - "luma_band"
 Cohesion: 0.33
@@ -592,33 +619,73 @@ Nodes (4): v1.6.1 / 2026-05-24, v1.6.6 / 2026-05-26, v1.9.7 / 2026-11-16, luma_b
 Cohesion: 0.33
 Nodes (5): Edge Cases & Compatibility, Feature Specification: Turbo Subject Focus (`010-turbo-subject-focus`), Functional Requirements, Hard Gates, Summary
 
-### Community 131 - "dereference_pointer"
-Cohesion: 0.47
-Nodes (6): calculate_CLivery(), diagnose_livery(), find_livery_signature(), dereference_pointer(), read_long(), scan_block()
+### Community 131 - "fh6_vinyl_resources.py"
+Cohesion: 0.32
+Nodes (7): load_vinyl_polygons(), _open_vinyl_zip(), _read_vinyl_payload(), resource_path_for_type_code(), type_code_to_resource(), vinyl_resource_roots(), vinyl_resource_zip_paths()
+
+### Community 133 - "drawable_shape_count"
+Cohesion: 0.38
+Nodes (3): canonicalize_generator_json_outputs(), drawable_shape_count(), TestDrawableShapeCount
+
+### Community 134 - "Core Workflows"
+Cohesion: 0.40
+Nodes (5): Core Workflows, Generate JSON, Import to FH6 & Full-Shape Export, Region Paint, Text Vinyl
 
 ### Community 135 - "build_generator_env"
 Cohesion: 0.36
 Nodes (3): build_generator_env(), _filtered_path(), TestGeneratorEnv
 
+### Community 137 - "_normalize_color"
+Cohesion: 0.24
+Nodes (4): _normalize_color(), clamp_byte(), TestClampByte, TestNormalizeColor
+
+### Community 138 - "PrimitiveBandit"
+Cohesion: 0.36
+Nodes (4): bandit_caps_gradient_dominance(), bandit_relax_toward_prior_restores_diversity(), PrimitiveBandit, .PRIOR_WEIGHTS
+
+### Community 139 - "test_crop_tools.py"
+Cohesion: 0.29
+Nodes (7): recommend_fh6_template(), test_crop_geometry_json_culling_translation_and_counts(), test_crop_image_file_non_destructive_and_clamped(), test_crop_large_image_matches_preview_original_dimensions(), test_crop_live_fh6_typecode_export_uses_yup_and_live_scale(), test_crop_typecode_json_regenerates_boundary_masks(), test_recommend_fh6_template_tiers()
+
+### Community 140 - "mask_polish.py"
+Cohesion: 0.42
+Nodes (7): make_fh6_mask_shape(), build_overflow_bitmap(), build_polish_mask_rectangles(), build_polish_mask_shapes(), estimate_polish_mask_layers(), _load_pillow(), rasterize_trace_rectangles()
+
+### Community 142 - "ShapeType"
+Cohesion: 0.22
+Nodes (4): Architecture, Implementation Plan: Turbo Intelligence v4 (`008-turbo-intelligence-v4`), ShapeType, TestShapeTypeEnum
+
+### Community 143 - "test_app_paths.py"
+Cohesion: 0.31
+Nodes (5): resolve_app_paths(), test_resolve_app_paths_frozen_desktop_redirects_to_local_appdata(), test_resolve_app_paths_frozen_env_override_takes_precedence(), test_resolve_app_paths_frozen_portable_flag_keeps_data_beside_exe(), test_resolve_app_paths_non_frozen_returns_repo_root()
+
+### Community 144 - "shape_type_fields"
+Cohesion: 0.39
+Nodes (8): normalize_typecode_name(), parse_preview_int(), shape_has_typecode_marker(), typecode_preview_type_code(), typecode_preview_word(), normalize_shape_name(), resolve_primitive_shape(), shape_type_fields()
+
+### Community 147 - "game_profiles.py"
+Cohesion: 1.00
+Nodes (3): GameProfile, get_profile(), iter_profiles()
+
 ## Knowledge Gaps
-- **2 isolated node(s):** `forza-painter-turbo`, `ClProgram<'a>`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 711 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **2 isolated node(s):** `ClProgram<'a>`, `forza-painter-turbo`
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 713 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **28 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `ClProgram` connect `ClContext` to `opencl_ffi.rs`, `main.rs`, `gpu_engine.rs`, `GpuShape`?**
-  _High betweenness centrality (0.065) - this node is a cross-community bridge._
-- **Are the 11 inferred relationships involving `LiquidGlassController` (e.g. with `Technical Design` and `Tasks: Liquid Glass UI`) actually correct?**
-  _`LiquidGlassController` has 11 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `forza-painter-turbo`, `ClProgram<'a>` to the rest of the system?**
+- **Why does `LiquidGlassController` connect `LiquidGlassController` to `test_draw_export.py`, `RegionPaintMixin`, `generator_backend.py`, `SelectionController`, `ExportMixin`, `._log_line`, `.start_generate`, `test_crop_tools.py`, `run`, `._log_line`, `launch_liquid_glass_ui`, `load_ui_preferences`, `Any`, `TextVinylMixin`, `controller.py`, `test_self_updater.py`, `tr`?**
+  _High betweenness centrality (0.053) - this node is a cross-community bridge._
+- **Are the 9 inferred relationships involving `LiquidGlassController` (e.g. with `Technical Design` and `Tasks: Liquid Glass UI`) actually correct?**
+  _`LiquidGlassController` has 9 INFERRED edges - model-reasoned connections that need verification._
+- **What connects `ClProgram<'a>`, `forza-painter-turbo` to the rest of the system?**
   _2 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SelectionController` be split into smaller, more focused modules?**
   _Cohesion score 0.12096774193548387 - nodes in this community are weakly interconnected._
-- **Why does `LiquidGlassController` connect `LiquidGlassController` to `test_draw_export.py`, `SelectionController`, `generator_backend.py`, `RegionPaintMixin`, `tr`, `ExportMixin`, `asset_workspace.py`, `._log_line`, `run`, `._log_line`, `_attach_drag_drop`, `load_ui_preferences`, `Any`, `self_updater.py`, `Technical Design`, `controller.py`, `Path`, `geometry_json.py`?**
-  _High betweenness centrality (0.062) - this node is a cross-community bridge._
+- **Why does `ClProgram` connect `ClProgram` to `ClContext`, `opencl_ffi.rs`, `gpu_engine.rs`, `main.rs`?**
+  _High betweenness centrality (0.039) - this node is a cross-community bridge._
 - **Are the 3 inferred relationships involving `tr()` (e.g. with `.test_failed_run_does_not_import_anything()` and `.test_stopped_run_does_not_import_anything()`) actually correct?**
   _`tr()` has 3 INFERRED edges - model-reasoned connections that need verification._
 - **Should `generator_backend.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.11379800853485064 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.10963455149501661 - nodes in this community are weakly interconnected._

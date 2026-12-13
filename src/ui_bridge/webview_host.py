@@ -7,13 +7,54 @@ import os
 from pathlib import Path
 from typing import Any
 
-from app_paths import DATA_ROOT, SOURCE_DIR
+from app_paths import DATA_ROOT, RESOURCE_ROOT, SOURCE_DIR
 from ui_bridge.controller import LiquidGlassController
 from version import app_title
 
 
 WEBUI_DIR = SOURCE_DIR / "webui"
 WEBUI_PROFILE_DIR = DATA_ROOT / "runtime" / "webview2-profile"
+_WIN32_ICON_HANDLES: list[int] = []
+
+
+def _apply_win32_window_icon(hwnd: int) -> None:
+    """Apply the custom application ICO to the native Win32 titlebar and taskbar."""
+    icon_path = RESOURCE_ROOT / "assets" / "icon.ico"
+    if not icon_path.is_file():
+        return
+    try:
+        user32 = ctypes.windll.user32
+        load_image = user32.LoadImageW
+        load_image.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_uint,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        load_image.restype = ctypes.c_void_p
+
+        send_message = user32.SendMessageW
+        send_message.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        send_message.restype = ctypes.c_void_p
+
+        image_icon = 1
+        lr_loadfromfile = 0x0010
+        wm_seticon = 0x0080
+        icon_small = 0
+        icon_big = 1
+
+        small_hicon = load_image(None, str(icon_path), image_icon, 16, 16, lr_loadfromfile)
+        big_hicon = load_image(None, str(icon_path), image_icon, 32, 32, lr_loadfromfile)
+        if small_hicon:
+            _WIN32_ICON_HANDLES.append(int(small_hicon))
+            send_message(hwnd, wm_seticon, icon_small, small_hicon)
+        if big_hicon:
+            _WIN32_ICON_HANDLES.append(int(big_hicon))
+            send_message(hwnd, wm_seticon, icon_big, big_hicon)
+    except Exception:
+        pass
 
 
 def _apply_win32_dark_titlebar(window_title: str) -> None:
@@ -23,14 +64,22 @@ def _apply_win32_dark_titlebar(window_title: str) -> None:
     try:
         user32 = ctypes.windll.user32
         dwmapi = ctypes.windll.dwmapi
-        hwnd = user32.FindWindowW(None, str(window_title))
+        find_window = user32.FindWindowW
+        find_window.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        find_window.restype = ctypes.c_void_p
+        hwnd = find_window(None, str(window_title))
         if not hwnd:
             return
+        _apply_win32_window_icon(hwnd)
         value = ctypes.c_int(1)
         # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ / Win11), fallback 19
-        res = dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        res = dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd), 20, ctypes.byref(value), ctypes.sizeof(value)
+        )
         if res != 0:
-            dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(value), ctypes.sizeof(value))
+            dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd), 19, ctypes.byref(value), ctypes.sizeof(value)
+            )
     except Exception:
         pass
 

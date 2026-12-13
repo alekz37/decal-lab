@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "scripts/make_exe_release.ps1": {
-    "mtime": 1797178401.0837026,
-    "seen": 1797178555.0897155,
-    "ast_hash": "829a0e3e35f2bb040f066ec16ff3da2c",
+    "mtime": 1797181707.1566172,
+    "seen": 1797181779.4131544,
+    "ast_hash": "6dc2df697b3960df23d8a2ca8501dcad",
     "semantic_hash": ""
   },
   "scripts/make_release.ps1": {
@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "src/fh6_vinyl_resources.py": {
-    "mtime": 1796408441.575209,
-    "seen": 1797178555.0897155,
-    "ast_hash": "77ca8da5908f54504ca8a44a0a34830d",
+    "mtime": 1797181682.6512074,
+    "seen": 1797181779.4156625,
+    "ast_hash": "d28ebc547052769eb27819d0b3dbf2a4",
     "semantic_hash": ""
   },
   "src/forza_colors.py": {
@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "src/version.py": {
-    "mtime": 1797117186.6448805,
-    "seen": 1797178555.0897155,
-    "ast_hash": "e5aa5426283ffc5be707f29d5d0422c9",
+    "mtime": 1797180517.9404345,
+    "seen": 1797181401.1871243,
+    "ast_hash": "01fcdb648542864a6723d21739070285",
     "semantic_hash": ""
   },
   "tests/__init__.py": {
@@ -9174,15 +9174,15 @@
     "semantic_hash": ""
   },
   "src/ui_bridge/controller.py": {
-    "mtime": 1797178478.4275124,
-    "seen": 1797178555.0897155,
-    "ast_hash": "8fd26a0d7ea4b3c771dc9f5722f97dca",
+    "mtime": 1797178880.772989,
+    "seen": 1797181401.186124,
+    "ast_hash": "b1f8dc28de95a9392baec38150b28820",
     "semantic_hash": ""
   },
   "src/ui_bridge/webview_host.py": {
-    "mtime": 1797114371.6056285,
-    "seen": 1797178555.0897155,
-    "ast_hash": "6f65415224a67ca1af4699c33b3618f9",
+    "mtime": 1797181390.8809376,
+    "seen": 1797181401.1871243,
+    "ast_hash": "650d154e9063120bd524230d35e7d640",
     "semantic_hash": ""
   },
   "src/webui/js/app.js": {
@@ -9549,6 +9549,18 @@
     "mtime": 1797178525.535352,
     "seen": 1797178555.090728,
     "ast_hash": "abc2776e948ef223f9f8d8bcb2fc5bf4",
+    "semantic_hash": ""
+  },
+  "assets/icon.png": {
+    "mtime": 1797181379.0861979,
+    "seen": 1797181401.2061238,
+    "ast_hash": "a9c5c4462d4579011a88e4002b9826db",
+    "semantic_hash": ""
+  },
+  "tests/test_fh6_vinyl_resources_zip.py": {
+    "mtime": 1797181682.6522074,
+    "seen": 1797181779.4286816,
+    "ast_hash": "8d1b1e776adc742a7dbb9d448de02de3",
     "semantic_hash": ""
   }
 }

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import atexit
 import json
 from functools import lru_cache
 from pathlib import Path
+import threading
+import zipfile
 
 try:
     from app_paths import RESOURCE_ROOT
@@ -65,6 +68,38 @@ def vinyl_resource_roots():
         yield resolved
 
 
+def vinyl_resource_zip_paths():
+    module_root = Path(__file__).resolve().parent
+    candidates = [
+        module_root / "data" / "fh6_vinyl_resources.zip",
+        Path(RESOURCE_ROOT) / "data" / "fh6_vinyl_resources.zip",
+        Path(RESOURCE_ROOT) / "src" / "data" / "fh6_vinyl_resources.zip",
+    ]
+    seen = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        yield resolved
+
+
+_ZIP_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _open_vinyl_zip():
+    for zip_path in vinyl_resource_zip_paths():
+        if zip_path.is_file():
+            try:
+                zf = zipfile.ZipFile(zip_path, "r")
+                atexit.register(zf.close)
+                return zf
+            except Exception:
+                continue
+    return None
+
+
 def type_code_to_resource(type_code):
     try:
         numeric = int(type_code)
@@ -89,12 +124,32 @@ def resource_path_for_type_code(type_code):
     return None
 
 
+def _read_vinyl_payload(type_code: int):
+    path = resource_path_for_type_code(type_code)
+    if path is not None:
+        return json.loads(path.read_text(encoding="utf-8"))
+    resolved = type_code_to_resource(type_code)
+    if not resolved:
+        return None
+    zf = _open_vinyl_zip()
+    if zf is None:
+        return None
+    family, index = resolved
+    for member in (f"{family}/{index}", f"Vinyls/{family}/{index}"):
+        try:
+            with _ZIP_LOCK:
+                raw = zf.read(member)
+            return json.loads(raw.decode("utf-8"))
+        except KeyError:
+            continue
+    return None
+
+
 @lru_cache(maxsize=512)
 def load_vinyl_polygons(type_code):
-    path = resource_path_for_type_code(int(type_code))
-    if path is None:
+    payload = _read_vinyl_payload(int(type_code))
+    if payload is None:
         return None
-    payload = json.loads(path.read_text(encoding="utf-8"))
     vertices = payload.get("Vertices") or []
     indices = payload.get("Indices") or []
     points = []

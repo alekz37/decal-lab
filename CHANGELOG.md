@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.4 / 2026-12-13
+
+- **Subject Focus (`forza-painter-turbo` & WebUI)**
+  - Added Subject Focus with ONNX/CV subject detection, an interactive mask editor, and reactive auto/manual detail balance.
+- **Custom Application Icon (`assets/icon.ico`, `assets/icon.png`, `webview_host.py`)**
+  - Replaced the stock Python/PyInstaller icon with a multi-resolution custom Forza Painter FH6 icon embedded into the executable and applied to the native Win32 titlebar and taskbar.
+- **Optimized Standalone Single-File EXE (`scripts/forza_painter.spec`, `scripts/make_exe_release.ps1`, `src/fh6_vinyl_resources.py`)**
+  - Packed all 2,800 FH6 vinyl resource files into a single compressed `fh6_vinyl_resources.zip` archive read directly from memory, eliminating 2,800 NTFS file extractions on every cold start.
+  - Stripped unused `opencv_videoio_ffmpeg*.dll` (~39.3 MB), `docs/screenshots/`, `PyWin32.chm`, non-Windows `pywebview` backends, and unused dev/stdlib modules.
+  - Reduced standalone single-file EXE size from `94.0 MB` (`v2.0.3`) to `70.73 MB` (~25% smaller) with ~1.3s cold-start and zero extra files or folders required beside the executable.
+
 ## v2.0.3 / 2026-12-13
 
 - **Turbo OpenCL Engine (`forza-painter-turbo`) — Region Paint & Alpha Transparency Fixes**

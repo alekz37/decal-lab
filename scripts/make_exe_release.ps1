@@ -11,13 +11,20 @@ if (-not $VersionMatch) {
 }
 
 $Version = $VersionMatch.Matches[0].Groups[1].Value
-$PackageName = "forza-painter-fh6-enhanced-v$Version-onefile"
-$PackageDir = Join-Path $DistRoot $PackageName
-$ZipPath = Join-Path $DistRoot "$PackageName.zip"
 $VersionedExePath = Join-Path $DistRoot "forza-painter-fh6-enhanced-v$Version.exe"
+$SpecPath = Join-Path $ScriptDir "forza_painter.spec"
+$IconPath = Join-Path $Root "assets\icon.ico"
+$VinylZipPath = Join-Path $BuildRoot "fh6_vinyl_resources.zip"
+$VinylSourceDir = Join-Path $Root "src\data\fh6_vinyl_resources\Vinyls"
 $Python = Join-Path $Root ".venv\Scripts\python.exe"
 if (!(Test-Path $Python)) {
     throw "Missing .venv Python. Run start_app.bat or install_dependencies.bat first."
+}
+if (!(Test-Path $IconPath)) {
+    throw "Missing application icon: $IconPath"
+}
+if (!(Test-Path $VinylSourceDir)) {
+    throw "Missing vinyl resources directory: $VinylSourceDir"
 }
 
 cmd /c "`"$Python`" -m pip show pyinstaller >nul 2>nul"
@@ -37,64 +44,31 @@ if (Test-Path $BuildRoot) {
     Remove-Item -LiteralPath $BuildRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $BuildRoot | Out-Null
-
-$common = @(
-    "--noconfirm",
-    "--clean",
-    "--onefile",
-    "--paths", (Join-Path $Root "src"),
-    "--paths", $Root,
-    "--workpath", $BuildRoot,
-    "--specpath", $BuildRoot,
-    "--distpath", $BuildRoot,
-    "--hidden-import", "win32timezone",
-    "--hidden-import", "cv2",
-    "--hidden-import", "numpy",
-    "--hidden-import", "PIL",
-    "--hidden-import", "PIL.Image",
-    "--hidden-import", "PIL.ImageDraw",
-    "--hidden-import", "fh6_vinyl_resources",
-    "--hidden-import", "fh6_typecode_probe",
-    "--hidden-import", "fh6_typecode_export",
-    "--hidden-import", "fh6_typecode_import",
-    "--hidden-import", "fh6_typecode_trim",
-    "--hidden-import", "preprocess.luma",
-    "--hidden-import", "preprocess.subject_mask",
-    "--hidden-import", "preprocess.subject_auto",
-    "--hidden-import", "PIL.ImageOps",
-    "--hidden-import", "crop_tools",
-    "--hidden-import", "ui_bridge.draw_mixin",
-    "--hidden-import", "scripts.heatmap",
-    "--hidden-import", "region_painter.preview_renderer",
-    "--hidden-import", "self_updater",
-    "--hidden-import", "webview",
-    "--collect-all", "webview"
-)
-
-$appArgs = $common + @(
-    "--windowed",
-    "--name", "forza-painter-fh6-enhanced",
-    "--add-data", "$(Join-Path $Root 'config');config",
-    "--add-data", "$(Join-Path $Root 'bin');bin",
-    "--add-data", "$(Join-Path $Root 'assets');assets",
-    "--add-data", "$(Join-Path $Root 'docs');docs",
-    "--add-data", "$(Join-Path $Root 'src\data');data",
-    "--add-data", "$(Join-Path $Root 'src\webui');webui",
-    (Join-Path $Root "src\app.py")
-)
-& $Python -m PyInstaller @appArgs
-
-if (Test-Path $PackageDir) {
-    Remove-Item -LiteralPath $PackageDir -Recurse -Force
+if (!(Test-Path $DistRoot)) {
+    New-Item -ItemType Directory -Path $DistRoot | Out-Null
 }
-New-Item -ItemType Directory -Path $PackageDir | Out-Null
 
-Copy-Item -LiteralPath (Join-Path $BuildRoot "forza-painter-fh6-enhanced.exe") -Destination $PackageDir
-Copy-Item -LiteralPath (Join-Path $BuildRoot "forza-painter-fh6-enhanced.exe") -Destination $VersionedExePath
-
-if (Test-Path $ZipPath) {
-    Remove-Item -LiteralPath $ZipPath -Force
+# Pack the 2,800 loose vinyl resource files into one compressed zip archive so
+# the frozen single-file EXE does not extract 2,800 files on every cold start.
+& $Python -c "import os, zipfile; src = r'$VinylSourceDir'; dst = r'$VinylZipPath'; zf = zipfile.ZipFile(dst, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9); [zf.write(os.path.join(r, f), os.path.relpath(os.path.join(r, f), src).replace(os.sep, '/')) for r, _, files in os.walk(src) for f in sorted(files)]; zf.close()"
+if ($LASTEXITCODE -ne 0 -or !(Test-Path $VinylZipPath)) {
+    throw "Failed to pack fh6_vinyl_resources.zip"
 }
-Compress-Archive -Path (Join-Path $PackageDir "*") -DestinationPath $ZipPath
-Write-Host "One-file EXE written to $VersionedExePath"
-Write-Host "One-file EXE package written to $ZipPath"
+
+$env:FORZA_PAINTER_ROOT = $Root
+$env:FORZA_PAINTER_VINYL_ZIP = $VinylZipPath
+
+& $Python -m PyInstaller --noconfirm --clean --workpath $BuildRoot --distpath $BuildRoot $SpecPath
+if ($LASTEXITCODE -ne 0) {
+    throw "PyInstaller build failed with exit code $LASTEXITCODE"
+}
+
+$BuiltExe = Join-Path $BuildRoot "forza-painter-fh6-enhanced.exe"
+if (!(Test-Path $BuiltExe)) {
+    throw "Expected built executable not found: $BuiltExe"
+}
+
+Copy-Item -LiteralPath $BuiltExe -Destination $VersionedExePath -Force
+
+$SizeMB = [Math]::Round((Get-Item -LiteralPath $VersionedExePath).Length / 1MB, 2)
+Write-Host "Standalone single-file EXE written to $VersionedExePath ($SizeMB MB)"
