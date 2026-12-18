@@ -593,12 +593,17 @@ export class RegionTab {
     if (!this.imagePath) return;
     if (this.regionState) this.regionState.running = true;
     this.updateButtons();
-    const res = await callApi("region_start_first_pass", {
-      profile_label: this.els.profileSelect.value,
-      total_budget: parseInt(this.els.totalBudget.value, 10) || 2000,
-      first_layers: parseInt(this.els.firstLayers.value, 10) || 1000,
-    });
-    if (res && !res.ok) {
+    try {
+      const res = await callApi("region_start_first_pass", {
+        profile_label: this.els.profileSelect.value,
+        total_budget: parseInt(this.els.totalBudget.value, 10) || 2000,
+        first_layers: parseInt(this.els.firstLayers.value, 10) || 1000,
+      });
+      if (res && !res.ok) {
+        if (this.regionState) this.regionState.running = false;
+        this.updateButtons();
+      }
+    } catch (_) {
       if (this.regionState) this.regionState.running = false;
       this.updateButtons();
     }
@@ -621,11 +626,16 @@ export class RegionTab {
 
     this.regionState.running = true;
     this.updateButtons();
-    const res = await callApi("region_start_pass", {
-      region_layers: parseInt(this.els.regionLayers.value, 10) || 300,
-      shapes: mappedShapes,
-    });
-    if (res && !res.ok) {
+    try {
+      const res = await callApi("region_start_pass", {
+        region_layers: parseInt(this.els.regionLayers.value, 10) || 300,
+        shapes: mappedShapes,
+      });
+      if (res && !res.ok) {
+        this.regionState.running = false;
+        this.updateButtons();
+      }
+    } catch (_) {
       this.regionState.running = false;
       this.updateButtons();
     }

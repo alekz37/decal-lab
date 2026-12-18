@@ -87,6 +87,8 @@ class TextVinylMixin:
     """Handles fonts, glyph coverage, layer estimation, color swatches, and text/trace JSON generation."""
 
     def _init_text_state(self) -> None:
+        self._text_lock = threading.Lock()
+        self._text_running = False
         self.text_json_files: list[Path] = []
         self.text_reference_image: Path | None = None
         self.shared_palette = SharedColorPalette()
@@ -118,6 +120,8 @@ class TextVinylMixin:
         saved = [list(c) for c in self.shared_palette.saved_colors()]
         last = get_last_color() or (self.shared_palette.saved_colors()[0] if saved else (255, 255, 255, 255))
 
+        with self._text_lock:
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.text_json_files]
         return {
             "scripts": [
                 {"id": SCRIPT_UNIVERSAL, "label_key": "text_script_universal", "hint_key": "text_script_hint_universal"},
@@ -137,7 +141,7 @@ class TextVinylMixin:
             "char_libraries": list(LIBRARY_IDS),
             "saved_colors": [_serialize_color(tuple(c)) for c in saved],
             "last_color": _serialize_color(last),
-            "json_files": [{"path": str(p), "name": p.name} for p in self.text_json_files],
+            "json_files": json_files_payload,
         }
 
     def text_discover_fonts(self, script: str, deep_scan: bool = False) -> dict[str, Any]:
@@ -524,8 +528,10 @@ class TextVinylMixin:
         except Exception:
             pass
 
-        if output not in self.text_json_files:
-            self.text_json_files.append(output)
+        with self._text_lock:
+            if output not in self.text_json_files:
+                self.text_json_files.append(output)
+            text_json_payload = [{"path": str(p), "name": p.name} for p in self.text_json_files]
         preview = self.get_preview("json", str(output), force_refresh=True)
         self._log_line(tr(self.lang, "text_done").format(layers=layers, mask_note=mask_note, path=output))
         self._log_line(tr(self.lang, "text_template_hint"))
@@ -538,7 +544,7 @@ class TextVinylMixin:
                 "cell_used": cell_used,
                 "summary": summary,
                 "preview_data_url": preview.get("data_url", ""),
-                "json_files": [{"path": str(p), "name": p.name} for p in self.text_json_files],
+                "json_files": text_json_payload,
             },
         )
         self._emit("status", {"state": "done", "label": tr(self.lang, "done")})
@@ -573,6 +579,11 @@ class TextVinylMixin:
             msg = f"{tr(self.lang, 'text_failed')}: No font resolved."
             self._log_line(msg)
             return {"ok": False, "error": msg}
+
+        with self._text_lock:
+            if self._text_running:
+                return {"ok": False, "error": "Text Vinyl generation is already running."}
+            self._text_running = True
 
         color = self._parse_color_tuple(payload)
         options = self._parse_text_options(payload)
@@ -616,6 +627,9 @@ class TextVinylMixin:
                 self._log_line(f"{tr(self.lang, 'text_failed')}: {exc}")
                 self._emit("text_json_done", {"ok": False, "error": str(exc)})
                 self._emit("status", {"state": "failed", "label": tr(self.lang, "failed")})
+            finally:
+                with self._text_lock:
+                    self._text_running = False
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}
@@ -627,6 +641,11 @@ class TextVinylMixin:
             msg = tr(self.lang, "text_log_choose_trace_image")
             self._log_line(msg)
             return {"ok": False, "error": msg}
+
+        with self._text_lock:
+            if self._text_running:
+                return {"ok": False, "error": "Text Vinyl generation is already running."}
+            self._text_running = True
 
         source = Path(raw_path)
         color = self._parse_color_tuple(payload)
@@ -680,6 +699,9 @@ class TextVinylMixin:
                 self._log_line(f"{tr(self.lang, 'text_failed')}: {exc}")
                 self._emit("text_json_done", {"ok": False, "error": str(exc)})
                 self._emit("status", {"state": "failed", "label": tr(self.lang, "failed")})
+            finally:
+                with self._text_lock:
+                    self._text_running = False
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True}
@@ -690,42 +712,50 @@ class TextVinylMixin:
             ("Geometry JSON (*.json)", "All files (*.*)"),
         )
         added: list[str] = []
-        for raw in paths:
-            p = Path(raw)
-            if p.is_file() and p.suffix.lower() == ".json" and p not in self.text_json_files:
-                self.text_json_files.append(p)
-                added.append(str(p))
+        with self._text_lock:
+            for raw in paths:
+                p = Path(raw)
+                if p.is_file() and p.suffix.lower() == ".json" and p not in self.text_json_files:
+                    self.text_json_files.append(p)
+                    added.append(str(p))
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.text_json_files]
         return {
-            "json_files": [{"path": str(p), "name": p.name} for p in self.text_json_files],
+            "json_files": json_files_payload,
             "added": added,
         }
 
     def text_remove_json(self, path_str: str) -> dict[str, Any]:
         target = Path(path_str)
-        self.text_json_files = [p for p in self.text_json_files if p != target]
-        return {"json_files": [{"path": str(p), "name": p.name} for p in self.text_json_files]}
+        with self._text_lock:
+            self.text_json_files = [p for p in self.text_json_files if p != target]
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.text_json_files]
+        return {"json_files": json_files_payload}
 
     def text_send_to_import(self, paths: list[str] | None = None) -> dict[str, Any]:
         targets = [Path(p) for p in (paths or []) if Path(p).is_file()]
         if not targets:
-            targets = [p for p in self.text_json_files if p.is_file()]
+            with self._text_lock:
+                candidates = list(self.text_json_files)
+            targets = [p for p in candidates if p.is_file()]
         if not targets:
             msg = tr(self.lang, "text_log_no_json_to_send")
             self._log_line(msg)
             return {"ok": False, "error": msg}
 
         added = 0
-        for p in targets:
-            if p not in self.json_files:
-                self.json_files.append(p)
-                added += 1
+        with self.outputs_lock:
+            for p in targets:
+                if p not in self.json_files:
+                    self.json_files.append(p)
+                    added += 1
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
         if added:
             self._log_line(tr(self.lang, "text_log_added_json_import").format(count=added))
         else:
             self._log_line(tr(self.lang, "text_log_json_already_import"))
 
         payload = {
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "json_files": json_files_payload,
             "added": [str(p) for p in targets],
         }
         self._emit("json_files_updated", payload)

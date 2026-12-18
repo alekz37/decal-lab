@@ -156,7 +156,9 @@ export class ImportTab {
   async selectJson(path) {
     this.selectedJsonPath = path;
     this.renderJsonList();
+    const seq = (this._selectJsonReqId = (this._selectJsonReqId || 0) + 1);
     const res = await callApi("get_preview", "json", path, false);
+    if (seq !== this._selectJsonReqId || this.selectedJsonPath !== path) return;
     if (res && res.ok) {
       this.els.previewImg.src = res.data_url;
       this.els.previewImg.classList.add("visible");

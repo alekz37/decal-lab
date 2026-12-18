@@ -104,17 +104,22 @@ export class ExportTab {
     if (!count || parseInt(count, 10) <= 0) {
       this.els.layerCountInput.classList.add("error");
       this.els.layerCountInput.focus();
+      return;
     }
     this.els.startBtn.disabled = true;
-    const res = await callApi("start_full_shape_export", {
-      pid_text: this.els.pidInput.value,
-      layer_count: count,
-    });
-    if (res && !res.ok) {
-      this.els.startBtn.disabled = false;
-      if (res.missing_layer_count) {
-        this.els.layerCountInput.classList.add("error");
+    try {
+      const res = await callApi("start_full_shape_export", {
+        pid_text: this.els.pidInput.value,
+        layer_count: count,
+      });
+      if (res && !res.ok) {
+        this.els.startBtn.disabled = false;
+        if (res.missing_layer_count) {
+          this.els.layerCountInput.classList.add("error");
+        }
       }
+    } catch (_) {
+      this.els.startBtn.disabled = false;
     }
   }
 }

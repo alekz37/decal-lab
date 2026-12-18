@@ -79,6 +79,8 @@ class LiquidGlassApp {
   }
 
   async init() {
+    this._logLines = [];
+    this._bindPushEvents();
     this.state = await callApi("get_initial_state");
     this.ingamePreview = new InGamePreviewModal(this);
     this.cropModal = new CropModal(this);
@@ -108,7 +110,6 @@ class LiquidGlassApp {
     this.textTab.init().catch((err) => console.error("TextTab init error:", err));
 
     this._bindShellEvents();
-    this._bindPushEvents();
     this.switchTab("generate");
   }
 
@@ -214,14 +215,21 @@ class LiquidGlassApp {
   }
 
   renderInitialLogs() {
-    this.els.logOutput.textContent = (this.state.logs || []).join("\n");
+    const initial = (this.state.logs || []).slice(-500);
+    this._logLines = [...initial];
+    this.els.logOutput.textContent = this._logLines.join("\n");
     this.els.logOutput.scrollTop = this.els.logOutput.scrollHeight;
   }
 
   appendLog(line) {
     if (!line) return;
     const el = this.els.logOutput;
-    el.textContent += (el.textContent ? "\n" : "") + line;
+    if (!this._logLines) this._logLines = [];
+    this._logLines.push(String(line));
+    if (this._logLines.length > 500) {
+      this._logLines.splice(0, this._logLines.length - 500);
+    }
+    el.textContent = this._logLines.join("\n");
     el.scrollTop = el.scrollHeight;
   }
 
@@ -323,12 +331,20 @@ class LiquidGlassApp {
     els.updateInstallBtn.addEventListener("click", async () => {
       els.updateInstallBtn.disabled = true;
       els.updateRecheckBtn.disabled = true;
-      const res = await callApi("install_update");
-      if (res && res.ok === false) {
+      try {
+        const res = await callApi("install_update");
+        if (res && res.ok === false) {
+          els.updateInstallBtn.disabled = false;
+          els.updateRecheckBtn.disabled = false;
+          if (res.error) {
+            els.updateMsg.textContent = res.error;
+          }
+        }
+      } catch (err) {
         els.updateInstallBtn.disabled = false;
         els.updateRecheckBtn.disabled = false;
-        if (res.error) {
-          els.updateMsg.textContent = res.error;
+        if (err && err.message) {
+          els.updateMsg.textContent = err.message;
         }
       }
     });
@@ -369,6 +385,7 @@ class LiquidGlassApp {
     });
 
     onEvent("processes_updated", (data) => {
+      if (!this.state) return;
       this.state.processes = data.processes || [];
       this.state.selected_pid = data.selected_pid || "";
       this.state.selected_game = data.selected_game || "fh6";
@@ -382,6 +399,7 @@ class LiquidGlassApp {
     });
 
     onEvent("update_status", (data) => {
+      if (!this.state) return;
       this.state.update_state = data;
       this.renderUpdateState();
       if (data && data.auto_open && data.status === "available") {

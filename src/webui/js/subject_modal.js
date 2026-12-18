@@ -97,6 +97,7 @@ export class SubjectModal {
     els.opacity.addEventListener("input", () => {
       this.overlayOpacity = Math.max(0.1, Math.min(0.95, (parseInt(els.opacity.value, 10) || 55) / 100));
       els.opacityVal.textContent = `${Math.round(this.overlayOpacity * 100)}%`;
+      this._recompositeMask();
       this.render();
     });
 
@@ -200,6 +201,7 @@ export class SubjectModal {
 
       this._pushHistory();
       this._updateCoverageBadge();
+      this._recompositeMask();
       this.els.saveBtn.disabled = false;
       this.render();
     } finally {
@@ -245,6 +247,7 @@ export class SubjectModal {
     this._maskCtx.putImageData(prev, 0, 0);
     this._syncHistoryButtons();
     this._updateCoverageBadge();
+    this._recompositeMask();
     this.render();
   }
 
@@ -255,6 +258,7 @@ export class SubjectModal {
     this._maskCtx.putImageData(next, 0, 0);
     this._syncHistoryButtons();
     this._updateCoverageBadge();
+    this._recompositeMask();
     this.render();
   }
 
@@ -272,6 +276,7 @@ export class SubjectModal {
     this._maskCtx.putImageData(imgData, 0, 0);
     this._pushHistory();
     this._updateCoverageBadge();
+    this._recompositeMask();
     this.render();
   }
 
@@ -286,6 +291,7 @@ export class SubjectModal {
         await this._loadMaskFromDataUrl(res.mask_data_url);
         this._pushHistory();
         this._updateCoverageBadge();
+        this._recompositeMask();
         this.render();
       }
     } finally {
@@ -304,6 +310,7 @@ export class SubjectModal {
         await this._loadMaskFromDataUrl(res.mask_data_url);
         this._pushHistory();
         this._updateCoverageBadge();
+        this._recompositeMask();
         this.render();
       }
     } finally {
@@ -379,6 +386,7 @@ export class SubjectModal {
 
     if (this.tool === "brush_add" || this.tool === "brush_sub") {
       this._paintBrushSegment(pt, pt);
+      this._recompositeMask();
     }
     this.render();
   }
@@ -394,6 +402,7 @@ export class SubjectModal {
     if (this.tool === "brush_add" || this.tool === "brush_sub") {
       this._paintBrushSegment(this._lastPt || pt, pt);
       this._lastPt = pt;
+      this._recompositeMask();
     } else {
       this._dragCurrent = pt;
     }
@@ -433,6 +442,7 @@ export class SubjectModal {
     this._lastPt = null;
     this._pushHistory();
     this._updateCoverageBadge();
+    this._recompositeMask();
     this.render();
   }
 
@@ -454,8 +464,8 @@ export class SubjectModal {
     this._maskCtx.restore();
   }
 
-  render() {
-    if (!this.ctx || !this._width || !this._height) return;
+  _recompositeMask() {
+    if (!this._width || !this._height) return;
     const w = this._width;
     const h = this._height;
 
@@ -477,6 +487,12 @@ export class SubjectModal {
       o[i + 3] = s[i + 3];
     }
     this._compCtx.putImageData(outData, 0, 0);
+  }
+
+  render() {
+    if (!this.ctx || !this._width || !this._height) return;
+    const w = this._width;
+    const h = this._height;
 
     this.ctx.clearRect(0, 0, w, h);
     this.ctx.drawImage(this._compCanvas, 0, 0);

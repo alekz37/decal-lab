@@ -140,9 +140,13 @@ export class TextTab {
         this._onTextOrOptionChanged(true);
       }
     });
-    els.refreshFontsBtn.addEventListener("click", () => {
+    els.refreshFontsBtn.addEventListener("click", async () => {
       els.refreshFontsBtn.disabled = true;
-      callApi("text_discover_fonts", this.activeScript, true);
+      try {
+        await callApi("text_discover_fonts", this.activeScript, true);
+      } catch (_) {
+        els.refreshFontsBtn.disabled = false;
+      }
     });
     els.fontSettingsBtn.addEventListener("click", () => callApi("text_open_font_settings"));
     els.applyRecBtn.addEventListener("click", () => {
@@ -284,6 +288,7 @@ export class TextTab {
       els.previewFilename.textContent = data.name;
       els.previewFilename.style.display = "inline-flex";
       els.openPreviewBtn.disabled = false;
+      if (els.cropBtn) els.cropBtn.disabled = false;
       this._renderStackSummary(data.summary);
     });
   }
@@ -422,6 +427,7 @@ export class TextTab {
   }
 
   async _refreshCoverage() {
+    const seq = (this._coverageReqId = (this._coverageReqId || 0) + 1);
     const text = this.els.input.value.trim();
     if (!text) {
       this.els.coverageRow.style.display = "none";
@@ -433,6 +439,7 @@ export class TextTab {
       this.els.fontSelect.value || "",
       this.activeScript
     );
+    if (seq !== this._coverageReqId) return;
     if (!res || res.empty) {
       this.els.coverageRow.style.display = "none";
       return;
@@ -450,6 +457,7 @@ export class TextTab {
   }
 
   async _refreshFontPreview() {
+    const seq = (this._fontPreviewReqId = (this._fontPreviewReqId || 0) + 1);
     const text = this.els.input.value.trim();
     if (!text) {
       this.els.fontPreviewImg.classList.remove("visible");
@@ -464,6 +472,7 @@ export class TextTab {
       [this.color.r, this.color.g, this.color.b, this.color.a],
       this.activeScript
     );
+    if (seq !== this._fontPreviewReqId) return;
     if (res && res.ok && res.data_url) {
       this.els.fontPreviewImg.src = res.data_url;
       this.els.fontPreviewImg.classList.add("visible");
@@ -490,12 +499,14 @@ export class TextTab {
   }
 
   async _refreshEstimate() {
+    const seq = (this._estimateReqId = (this._estimateReqId || 0) + 1);
     const payload = this._collectOptionsPayload();
     if (!payload.text.trim()) {
       this.els.estimateReadout.textContent = this.app.tr("text_layer_estimate_idle");
       return;
     }
     const res = await callApi("text_estimate_layers", payload);
+    if (seq !== this._estimateReqId) return;
     if (res && res.message) {
       this.els.estimateReadout.textContent = res.message;
     }
@@ -553,17 +564,21 @@ export class TextTab {
 
   async startGenerate() {
     this.els.generateBtn.disabled = true;
-    if (this.mode === "typed") {
-      const res = await callApi("text_generate_typed", this._collectOptionsPayload());
-      if (res && !res.ok) this.els.generateBtn.disabled = false;
-    } else {
-      const payload = {
-        ...this._collectOptionsPayload(),
-        image_path: this.referenceImagePath,
-        invert: this.els.invertToggle.checked,
-      };
-      const res = await callApi("text_generate_trace", payload);
-      if (res && !res.ok) this.els.generateBtn.disabled = false;
+    try {
+      if (this.mode === "typed") {
+        const res = await callApi("text_generate_typed", this._collectOptionsPayload());
+        if (res && !res.ok) this.els.generateBtn.disabled = false;
+      } else {
+        const payload = {
+          ...this._collectOptionsPayload(),
+          image_path: this.referenceImagePath,
+          invert: this.els.invertToggle.checked,
+        };
+        const res = await callApi("text_generate_trace", payload);
+        if (res && !res.ok) this.els.generateBtn.disabled = false;
+      }
+    } catch (_) {
+      this.els.generateBtn.disabled = false;
     }
   }
 
@@ -616,7 +631,9 @@ export class TextTab {
   async selectJson(path) {
     this.selectedJsonPath = path;
     this.renderJsonList();
+    const seq = (this._selectJsonReqId = (this._selectJsonReqId || 0) + 1);
     const res = await callApi("get_preview", "json", path, false);
+    if (seq !== this._selectJsonReqId || this.selectedJsonPath !== path) return;
     if (res && res.ok) {
       this.els.previewImg.src = res.data_url;
       this.els.previewImg.classList.add("visible");
@@ -627,6 +644,7 @@ export class TextTab {
       if (this.els.cropBtn) this.els.cropBtn.disabled = false;
     }
     const stackRes = await callApi("text_layer_stack_summary", path);
+    if (seq !== this._selectJsonReqId || this.selectedJsonPath !== path) return;
     if (stackRes && stackRes.ok) {
       this._renderStackSummary(stackRes.summary);
     }
@@ -700,12 +718,14 @@ export class TextTab {
   }
 
   async loadCharLibraryPage() {
+    const seq = (this._charLibReqId = (this._charLibReqId || 0) + 1);
     const res = await callApi(
       "text_get_char_library",
       this._charLibId,
       this._charLibPage,
       this.els.charLibSearch.value || ""
     );
+    if (seq !== this._charLibReqId) return;
     if (!res || !res.ok) return;
     this._charLibPage = res.page;
     this._charLibTotalPages = res.total_pages;

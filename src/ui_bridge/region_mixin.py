@@ -298,7 +298,7 @@ class RegionPaintMixin:
         reader = threading.Thread(target=_reader, daemon=True)
         reader.start()
 
-        last_preview_mtime: float | None = None
+        last_preview_sig: tuple[int, int] | None = None
         last_msg: str | None = None
         next_preview_scan = 0.0
         try:
@@ -322,25 +322,26 @@ class RegionPaintMixin:
                 now = time.monotonic()
                 if now >= next_preview_scan:
                     next_preview_scan = now + GENERATOR_PREVIEW_SCAN_SECONDS
-                    preview_files = sorted(
-                        output_dir.glob("_exe_preview*.png"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                    if preview_files:
-                        newest = preview_files[0]
+                    preview_entries: list[tuple[tuple[int, int], Path]] = []
+                    for candidate in output_dir.glob("_exe_preview*.png"):
                         try:
-                            mtime = newest.stat().st_mtime
+                            st = candidate.stat()
                         except OSError:
-                            mtime = None
-                        if mtime is not None and mtime != last_preview_mtime:
-                            last_preview_mtime = mtime
+                            continue
+                        preview_entries.append(((st.st_mtime_ns, st.st_size), candidate))
+                    if preview_entries:
+                        preview_entries.sort(key=lambda item: item[0], reverse=True)
+                        sig, newest = preview_entries[0]
+                        if sig != last_preview_sig:
                             enc = _encode_png_data_url(newest, max_dim=1024)
                             if enc:
+                                last_preview_sig = sig
                                 self._emit("region_preview", {"data_url": enc[0], "kind": "preview"})
                 time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
             reader.join(timeout=1)
         finally:
+            if proc.poll() is None:
+                self._terminate_process(proc)
             with self._region_lock:
                 if self.region_proc is proc:
                     self.region_proc = None
@@ -448,8 +449,10 @@ class RegionPaintMixin:
 
             self.region_last_preview = preview_path if preview_path.is_file() else None
             self.region_last_heatmap = heatmap_path if heatmap_path.is_file() else None
-            if base_json.is_file() and base_json not in self.outputs:
-                self.outputs.append(base_json)
+            if base_json.is_file():
+                with self.outputs_lock:
+                    if base_json not in self.outputs:
+                        self.outputs.append(base_json)
             completion = {
                 "ok": True,
                 "preview_path": self.region_last_preview,
@@ -524,32 +527,37 @@ class RegionPaintMixin:
             if not self.region_output_dir or not self.region_output_dir.exists():
                 return {"ok": False, "error": tr(self.lang, "region_no_first_pass")}
             output_dir = self.region_output_dir
+            self.region_running = True
         try:
-            result = region_restore_checkpoint(output_dir, int(index))
-        except Exception as exc:
-            self._log_line(f"Region Paint: restore failed — {exc}")
-            return {"ok": False, "error": str(exc)}
-        if not result.get("ok"):
-            return {"ok": False, "error": str(result.get("error") or "Restore failed")}
+            try:
+                result = region_restore_checkpoint(output_dir, int(index))
+            except Exception as exc:
+                self._log_line(f"Region Paint: restore failed — {exc}")
+                return {"ok": False, "error": str(exc)}
+            if not result.get("ok"):
+                return {"ok": False, "error": str(result.get("error") or "Restore failed")}
 
-        preview_path = Path(result.get("preview_png") or "")
-        heatmap_path = Path(result.get("heatmap_png") or "")
-        self.region_last_preview = preview_path if preview_path.is_file() else None
-        self.region_last_heatmap = heatmap_path if heatmap_path.is_file() else None
-        preview_enc = _encode_png_data_url(self.region_last_preview, max_dim=1200)
-        heatmap_enc = _encode_png_data_url(self.region_last_heatmap, max_dim=1200)
-        ckpt = result.get("checkpoint") or {}
-        self._log_line(
-            f"Region Paint: restored to Pass {ckpt.get('pass_num', '?')} "
-            f"(attempt {ckpt.get('attempt', '?')}) — {ckpt.get('layers', 0)} layers"
-        )
-        return {
-            "ok": True,
-            "state": self.region_get_state(),
-            "preview_data_url": preview_enc[0] if preview_enc else "",
-            "heatmap_data_url": heatmap_enc[0] if heatmap_enc else "",
-            "checkpoint": ckpt,
-        }
+            preview_path = Path(result.get("preview_png") or "")
+            heatmap_path = Path(result.get("heatmap_png") or "")
+            self.region_last_preview = preview_path if preview_path.is_file() else None
+            self.region_last_heatmap = heatmap_path if heatmap_path.is_file() else None
+            preview_enc = _encode_png_data_url(self.region_last_preview, max_dim=1200)
+            heatmap_enc = _encode_png_data_url(self.region_last_heatmap, max_dim=1200)
+            ckpt = result.get("checkpoint") or {}
+            self._log_line(
+                f"Region Paint: restored to Pass {ckpt.get('pass_num', '?')} "
+                f"(attempt {ckpt.get('attempt', '?')}) — {ckpt.get('layers', 0)} layers"
+            )
+            return {
+                "ok": True,
+                "state": self.region_get_state(),
+                "preview_data_url": preview_enc[0] if preview_enc else "",
+                "heatmap_data_url": heatmap_enc[0] if heatmap_enc else "",
+                "checkpoint": ckpt,
+            }
+        finally:
+            with self._region_lock:
+                self.region_running = False
 
     def region_save_result_json(self) -> dict[str, Any]:
         if not self.region_output_dir or not self.region_output_dir.exists():
@@ -571,14 +579,15 @@ class RegionPaintMixin:
             dest = dest.with_suffix(".json")
         res = region_finalize(self.region_output_dir, dest)
         if res.get("ok"):
-            if dest not in self.outputs:
-                self.outputs.append(dest)
-            if dest not in self.json_files:
-                self.json_files.append(dest)
-                self._emit(
-                    "json_files_updated",
-                    {"json_files": [{"path": str(p), "name": p.name} for p in self.json_files]},
-                )
+            json_files_payload: list[dict[str, str]] | None = None
+            with self.outputs_lock:
+                if dest not in self.outputs:
+                    self.outputs.append(dest)
+                if dest not in self.json_files:
+                    self.json_files.append(dest)
+                    json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
+            if json_files_payload is not None:
+                self._emit("json_files_updated", {"json_files": json_files_payload})
             self._log_line(f"Region Paint: saved JSON to {dest}")
         return res
 

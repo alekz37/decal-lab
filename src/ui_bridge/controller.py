@@ -766,9 +766,11 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         if added_paths and any(final_output_json(p) is not None for p in added_paths):
             self._log_line(tr(self.lang, "cannot_resume_checkpoint"))
 
+        with self.outputs_lock:
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
         return {
             "images": [{"path": str(p), "name": p.name} for p in self.images],
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "json_files": json_files_payload,
             "added": [str(p) for p in added_paths],
             "warning": warning,
         }
@@ -787,21 +789,25 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
 
     def add_json_paths(self, paths: list[str]) -> dict[str, Any]:
         added: list[Path] = []
-        for raw in paths or []:
-            path = Path(raw)
-            if path.exists() and path.is_file() and path.suffix.lower() == ".json":
-                if path not in self.json_files:
-                    self.json_files.append(path)
-                    added.append(path)
+        with self.outputs_lock:
+            for raw in paths or []:
+                path = Path(raw)
+                if path.exists() and path.is_file() and path.suffix.lower() == ".json":
+                    if path not in self.json_files:
+                        self.json_files.append(path)
+                        added.append(path)
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
         return {
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "json_files": json_files_payload,
             "added": [str(p) for p in added],
         }
 
     def remove_json(self, path_str: str) -> dict[str, Any]:
         target = Path(path_str)
-        self.json_files = [p for p in self.json_files if p != target]
-        return {"json_files": [{"path": str(p), "name": p.name} for p in self.json_files]}
+        with self.outputs_lock:
+            self.json_files = [p for p in self.json_files if p != target]
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
+        return {"json_files": json_files_payload}
 
     def crop_image(
         self,
@@ -824,17 +830,21 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             if is_duplicate_image_name(out_path, remaining):
                 warning = tr(self.lang, "duplicate_image_rejected").format(names=out_path.name)
                 self._log_line(warning)
+                with self.outputs_lock:
+                    json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
                 payload = {
                     "images": [{"path": str(p), "name": p.name} for p in self.images],
-                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                    "json_files": json_files_payload,
                     "added": [],
                     "warning": warning,
                 }
             else:
                 self.images = [out_path if p == src_path else p for p in self.images]
+                with self.outputs_lock:
+                    json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
                 payload = {
                     "images": [{"path": str(p), "name": p.name} for p in self.images],
-                    "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+                    "json_files": json_files_payload,
                     "added": [str(out_path)],
                 }
         else:
@@ -859,8 +869,10 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             return {"ok": False, "error": str(exc)}
 
         out_path = str(res["output_path"])
+        with self.outputs_lock:
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
         payload: dict[str, Any] = {
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "json_files": json_files_payload,
             "added": [],
         }
         if add_to_import:
@@ -880,25 +892,30 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
 
     def use_generated_outputs(self) -> dict[str, Any]:
         added = 0
-        for path in self.outputs:
-            if path.exists() and path not in self.json_files:
-                self.json_files.append(path)
-                added += 1
-        self._log_line(f"Added {len(self.outputs)} generated JSON file(s) to import list.")
+        with self.outputs_lock:
+            outputs_count = len(self.outputs)
+            for path in self.outputs:
+                if path.exists() and path not in self.json_files:
+                    self.json_files.append(path)
+                    added += 1
+            json_files_payload = [{"path": str(p), "name": p.name} for p in self.json_files]
+        self._log_line(f"Added {outputs_count} generated JSON file(s) to import list.")
         return {
-            "json_files": [{"path": str(p), "name": p.name} for p in self.json_files],
+            "json_files": json_files_payload,
             "added_count": added,
         }
 
     def _add_json_paths(self, paths: list[Path]) -> int:
         added = 0
-        for output in best_geometry_jsons(paths):
-            output = Path(output)
-            if output not in self.outputs:
-                self.outputs.append(output)
-            if output not in self.json_files:
-                self.json_files.append(output)
-                added += 1
+        best = best_geometry_jsons(paths)
+        with self.outputs_lock:
+            for output in best:
+                output = Path(output)
+                if output not in self.outputs:
+                    self.outputs.append(output)
+                if output not in self.json_files:
+                    self.json_files.append(output)
+                    added += 1
         return added
 
     def _load_existing_output_json_for_image(self, image_path: Path, emit_log: bool = True) -> int:
@@ -1206,11 +1223,12 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
 
     def open_output_folder(self) -> dict[str, Any]:
         folder = None
-        if self.outputs:
-            folder = self.outputs[-1].parent
-        elif GENERATED_OUTPUT_DIR.exists():
+        with self.outputs_lock:
+            if self.outputs:
+                folder = self.outputs[-1].parent
+        if folder is None and GENERATED_OUTPUT_DIR.exists():
             folder = GENERATED_OUTPUT_DIR
-        elif self.images:
+        elif folder is None and self.images:
             folder = self.images[-1].parent
         if folder and folder.exists():
             os.startfile(folder)
@@ -1748,7 +1766,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             active_idx: int | None = None
             completed_indices: set[int] = set()
             failed_job = False
-            last_preview_mtime = None
+            last_preview_sig: tuple[int, int] | None = None
             last_generator_message = None
             last_progress_emit = 0.0
             pending_layer_friendly: str | None = None
@@ -1792,7 +1810,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 return ok
 
             def _drain(force: bool = False):
-                nonlocal active_idx, failed_job, last_preview_mtime
+                nonlocal active_idx, failed_job, last_preview_sig
                 nonlocal last_generator_message, last_progress_emit, pending_layer_friendly
                 while True:
                     try:
@@ -1811,7 +1829,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                             idx = -1
                         if 0 <= idx < len(job_states):
                             active_idx = idx
-                            last_preview_mtime = None
+                            last_preview_sig = None
                             last_generator_message = None
                             last_progress_emit = 0.0
                             self._reset_generation_eta()
@@ -1875,12 +1893,13 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                         if preview_files:
                             newest = preview_files[0]
                             try:
-                                mtime = newest.stat().st_mtime
+                                st = newest.stat()
+                                sig = (st.st_mtime_ns, st.st_size)
                             except OSError:
-                                mtime = None
-                            if mtime is not None and mtime != last_preview_mtime:
-                                last_preview_mtime = mtime
-                                self._emit_preview("image", newest, force_refresh=True)
+                                sig = None
+                            if sig is not None and sig != last_preview_sig:
+                                if self._emit_preview("image", newest, force_refresh=True):
+                                    last_preview_sig = sig
                     time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
                 if _is_generation_stopped(self):
                     return "stopped"
@@ -1977,10 +1996,12 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self._log_line(tr(self.lang, "generate_output_folder").format(path=output_folder))
         return backup
 
-    def _emit_preview(self, kind: str, path: Path, force_refresh: bool = False) -> None:
+    def _emit_preview(self, kind: str, path: Path, force_refresh: bool = False) -> bool:
         res = self.get_preview(kind, str(path), force_refresh=force_refresh)
         if res.get("ok"):
             self._emit("preview_updated", res)
+            return True
+        return False
 
     def _run_one_generation(
         self,
@@ -2055,7 +2076,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             return "stopped"
         self._register_generator_proc(proc)
 
-        last_preview_mtime = None
+        last_preview_sig: tuple[int, int] | None = None
         last_generator_message = None
         last_progress_emit = 0.0
         pending_layer_friendly: str | None = None
@@ -2124,12 +2145,13 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                     if preview_files:
                         newest = preview_files[0]
                         try:
-                            mtime = newest.stat().st_mtime
+                            st = newest.stat()
+                            sig = (st.st_mtime_ns, st.st_size)
                         except OSError:
-                            mtime = None
-                        if mtime is not None and mtime != last_preview_mtime:
-                            last_preview_mtime = mtime
-                            self._emit_preview("image", newest, force_refresh=True)
+                            sig = None
+                        if sig is not None and sig != last_preview_sig:
+                            if self._emit_preview("image", newest, force_refresh=True):
+                                last_preview_sig = sig
                 time.sleep(GENERATOR_POLL_SLEEP_SECONDS)
             if _is_generation_stopped(self):
                 return "stopped"
@@ -2358,7 +2380,9 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         return False
 
     def start_import(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if not self.json_files:
+        with self.outputs_lock:
+            json_snapshot = list(self.json_files)
+        if not json_snapshot:
             self._log_line("No JSON files selected.")
             return {"ok": False, "error": "No JSON files selected."}
         layer_count = str(payload.get("layer_count") or "").strip()
@@ -2370,7 +2394,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         game = str(payload.get("game") or self.selected_game or "fh6")
         pid_text = str(payload.get("pid_text") or self.selected_pid_label)
         selected_json = str(payload.get("selected_json") or "")
-        paths = [Path(selected_json)] if selected_json and Path(selected_json) in self.json_files else list(self.json_files)
+        paths = [Path(selected_json)] if selected_json and Path(selected_json) in json_snapshot else json_snapshot
         count_address = str(payload.get("count_address") or "")
         table_address = str(payload.get("table_address") or "")
 
