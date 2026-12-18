@@ -10,6 +10,8 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import pytest
+
 from ui_bridge.controller import LiquidGlassController
 
 
@@ -128,6 +130,7 @@ class TestWorkerExceptions:
 
 
 class TestIncompleteResults:
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
     def test_missing_outcome_never_reports_done(self):
         outcome, fake = run({"a.png": "done", "b.png": KeyboardInterrupt(), "c.png": "done"})
         assert outcome == "failed"

@@ -15,8 +15,6 @@ $ZipPath = Join-Path $DistRoot "$PackageName.zip"
 
 $include = @(
     "README.md",
-    "README.zh-CN.md",
-    "README.ko-KR.md",
     "CHANGELOG.md",
     "requirements.txt",
     "requirements-preview.txt",
@@ -24,15 +22,41 @@ $include = @(
     "check_environment.bat",
     "clean_runtime_data.bat",
     "LICENSE",
+    "LICENSE.custom-importer",
     ".gitignore",
     "1. drag_image_file_here.bat",
     "start_app.bat",
+    "scripts/__init__.py",
+    "scripts/ensure_venv.bat",
+    "scripts/heatmap.py",
     "src",
     "bin",
     "config",
     "assets",
     "docs"
 )
+
+$EngineDir = Join-Path $Root "engine"
+$EngineTargetExe = Join-Path $EngineDir "target\release\forza-painter-turbo.exe"
+$BinTurboExe = Join-Path $Root "bin\forza-painter-turbo.exe"
+
+if (!(Test-Path $EngineDir)) {
+    throw "Missing Rust engine directory: $EngineDir"
+}
+
+Push-Location $EngineDir
+try {
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+if (!(Test-Path $EngineTargetExe)) {
+    throw "Expected built turbo engine not found: $EngineTargetExe"
+}
+Copy-Item -LiteralPath $EngineTargetExe -Destination $BinTurboExe -Force
 
 if (Test-Path $PackageDir) {
     Remove-Item -LiteralPath $PackageDir -Recurse -Force

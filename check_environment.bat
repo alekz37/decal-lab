@@ -12,7 +12,7 @@ if not exist "%VENV_PYTHON%" (
 )
 
 echo Using project Python: "%VENV_PYTHON%"
-"%VENV_PYTHON%" -c "import sys, psutil, win32api; print('Core OK:', sys.version.split()[0]); print('Executable:', sys.executable)"
+"%VENV_PYTHON%" -c "import sys, psutil, win32api, PIL, webview; print('Core OK:', sys.version.split()[0]); print('Executable:', sys.executable)"
 if errorlevel 1 (
     echo Core dependencies are missing. Run install_dependencies.bat.
     pause

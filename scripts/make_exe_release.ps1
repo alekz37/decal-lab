@@ -30,15 +30,46 @@ if (!(Test-Path $VinylSourceDir)) {
 cmd /c "`"$Python`" -m pip show pyinstaller >nul 2>nul"
 if ($LASTEXITCODE -ne 0) {
     & $Python -m pip install pyinstaller
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to install pyinstaller (exit code $LASTEXITCODE)"
+    }
 }
 
 & $Python -m pip install -r (Join-Path $Root "requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to install requirements.txt (exit code $LASTEXITCODE)"
+}
 & $Python -m pip install -r (Join-Path $Root "requirements-preview.txt")
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to install requirements-preview.txt (exit code $LASTEXITCODE)"
+}
 
 cmd /c "`"$Python`" -c `"import webview`" >nul 2>nul"
 if ($LASTEXITCODE -ne 0) {
     throw "pywebview cannot be imported under $Python. Run install_dependencies.bat or pip install -r requirements.txt first."
 }
+
+$EngineDir = Join-Path $Root "engine"
+$EngineTargetExe = Join-Path $EngineDir "target\release\forza-painter-turbo.exe"
+$BinTurboExe = Join-Path $Root "bin\forza-painter-turbo.exe"
+
+if (!(Test-Path $EngineDir)) {
+    throw "Missing Rust engine directory: $EngineDir"
+}
+
+Push-Location $EngineDir
+try {
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
+}
+if (!(Test-Path $EngineTargetExe)) {
+    throw "Expected built turbo engine not found: $EngineTargetExe"
+}
+Copy-Item -LiteralPath $EngineTargetExe -Destination $BinTurboExe -Force
 
 if (Test-Path $BuildRoot) {
     Remove-Item -LiteralPath $BuildRoot -Recurse -Force

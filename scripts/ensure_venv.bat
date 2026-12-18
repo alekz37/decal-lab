@@ -8,7 +8,7 @@ set "VENV_DIR=%ROOT%\.venv"
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 
 if exist "%VENV_PYTHON%" (
-    "%VENV_PYTHON%" -c "import psutil, win32api" >nul 2>nul
+    "%VENV_PYTHON%" -c "import psutil, win32api, PIL, webview" >nul 2>nul
     if not errorlevel 1 (
         echo Project virtual environment is ready: %VENV_DIR%
         exit /b 0
