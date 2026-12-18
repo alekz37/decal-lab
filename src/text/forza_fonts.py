@@ -17,7 +17,7 @@ FORZA_GLYPH_SCALE = 2.55
 FORZA_COORDINATE_MODEL = "forza_painter_forza_font_v1"
 
 # Characters the in-game vinyl text tool supports (alphabet-focused).
-_FORZA_LATIN_RE = re.compile(r"^[\x20-\x7E]+$")
+_FORZA_LATIN_RE = re.compile(r"^[\x20-\x7E\r\n\t]+$")
 
 
 def forza_font_family(index: int) -> str:

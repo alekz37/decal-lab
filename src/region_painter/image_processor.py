@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
 def create_blank_mask(width: int, height: int) -> Image.Image:
@@ -120,7 +120,7 @@ def _draw_shape_on_mask(
             box = cv2_mod.boxPoints(rect).astype(np_mod.int32)
             cv2_mod.fillPoly(cv2_mask, [box], cv2_val)
         else:
-            draw.rectangle([x1, y1, x2, y2], fill=fill)
+            draw.rectangle([min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)], fill=fill)
 
     elif tool == "ellipse" and len(scaled) >= 4:
         x1, y1, x2, y2 = scaled[:4]
@@ -134,7 +134,7 @@ def _draw_shape_on_mask(
                             (int(round(hw)), int(round(hh))),
                             rotation, 0.0, 360.0, cv2_val, thickness=-1)
         else:
-            draw.ellipse([x1, y1, x2, y2], fill=fill)
+            draw.ellipse([min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)], fill=fill)
 
     elif tool == "brush":
         brush_size = shape.get("brush_size", 15) / scale
@@ -182,25 +182,9 @@ def apply_selection_mask(
     if feather_radius > 0:
         mask = mask.filter(ImageFilter.GaussianBlur(radius=feather_radius))
 
-    # Multiply mask into alpha channel.
+    # Multiply mask into alpha channel: new_alpha = a * (mask / 255).
     r, g, b, a = target.split()
-    # mask is 'L' (0-255); use it as a multiplier.
-    mask_data = mask.point(lambda v: v)  # copy
-    new_alpha = Image.composite(
-        Image.new("L", target.size, 0),
-        a,
-        mask_data,
-    )
-    # Actually: new_alpha = a * (mask / 255)
-    # We can do this via point operations.
-    a_pixels = a.load()
-    m_pixels = mask_data.load()
-    for y in range(target.height):
-        for x in range(target.width):
-            a_val = a_pixels[x, y]
-            m_val = m_pixels[x, y]
-            a_pixels[x, y] = int(a_val * (m_val / 255.0))
-
-    result = Image.merge("RGBA", (r, g, b, a))
+    new_alpha = ImageChops.multiply(a, mask.convert("L"))
+    result = Image.merge("RGBA", (r, g, b, new_alpha))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result.save(output_path, "PNG")

@@ -232,16 +232,17 @@ class StateManager:
         if index < 0 or index >= len(passes):
             raise IndexError(f"Checkpoint index {index} out of range (0-{len(passes) - 1})")
         entry = passes[index]
-        self._data["active_checkpoint_index"] = index
         base_json = self._work_dir / "base.json"
         ckpt_raw = str(entry.get("json", ""))
-        if ckpt_raw:
-            ckpt_path = Path(ckpt_raw)
-            if ckpt_path.exists() and ckpt_path != base_json:
-                shutil.copy2(ckpt_path, base_json)
-            self._data["base_json"] = str(base_json)
-        else:
-            self._data["base_json"] = ""
+        if not ckpt_raw:
+            raise FileNotFoundError(f"Checkpoint {index} has no JSON path.")
+        ckpt_path = Path(ckpt_raw)
+        if not ckpt_path.exists():
+            raise FileNotFoundError(f"Checkpoint JSON not found: {ckpt_path}")
+        if ckpt_path != base_json:
+            shutil.copy2(ckpt_path, base_json)
+        self._data["active_checkpoint_index"] = index
+        self._data["base_json"] = str(base_json)
         self._data["used_layers"] = self.used_layers
         self.save()
         return dict(entry)

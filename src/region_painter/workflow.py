@@ -75,6 +75,7 @@ def prepare_first_pass(
     state.target_path = str(target_png)
     state.base_json = str(base_json)
     state.preview_path = str(preview_png)
+    state.save()
     cmd = [str(exe), str(target_png), "-settings", str(temp_ini),
            "-output", str(base_json.with_suffix("")),
            "-preview", str(output_dir / "_exe_preview")]
@@ -174,8 +175,14 @@ def prepare_region_pass(
     # stopAt must be > len(shapes) for -resume to work (exe validates this).
     new_stop_at = state.used_layers + region_layers
     target_png = Path(state.target_path)
-    pass_n = len(state.passes) + 1
-    region_target = output_dir / f"region_target_pass{pass_n}.png"
+    active_count = (
+        state.active_checkpoint_index + 1
+        if 0 <= state.active_checkpoint_index < len(state.passes)
+        else len(state.passes)
+    )
+    pass_n = active_count + 1
+    attempt = int(state._data.get("checkpoint_counter", {}).get(str(pass_n), 0)) + 1
+    region_target = output_dir / f"region_target_pass{pass_n}_attempt{attempt}.png"
     # --- Prune shapes → masked target → resume from pruned ---
     # 1. Prune shapes: keep those inside the mask; delete those outside.
     # 2. Use transparent-masked target (exe only generates in mask region).
@@ -198,7 +205,7 @@ def prepare_region_pass(
     new_stop_at = num_pruned + region_layers
 
     # Save pruned shapes as the resume checkpoint.
-    pruned_json = output_dir / f"pruned_pass{pass_n}.json"
+    pruned_json = output_dir / f"pruned_pass{pass_n}_attempt{attempt}.json"
     import json as _json
     pruned_json.write_text(
         _json.dumps({"shapes": pruned}, indent=2, ensure_ascii=False),
@@ -212,7 +219,7 @@ def prepare_region_pass(
     except Exception as exc:
         return {"error": f"Failed to apply selection mask: {exc}"}
 
-    mask_png = output_dir / f"pass_{pass_n}_mask.png"
+    mask_png = output_dir / f"pass_{pass_n}_attempt{attempt}_mask.png"
     selection_mask.save(mask_png, "PNG")
     settings_path = Path(state._data.get("original_ini", ""))
     temp_ini = output_dir / "temp.ini"
@@ -308,14 +315,53 @@ def finalize_region_pass(prep):
             except Exception:
                 pass
 
-    if exe_output:
-        exe_drawables = [
-            s for s in exe_output[1:]
-            if s.get("type") in DRAWABLE_SHAPE_TYPES
-        ]
+    if not exe_output:
+        return {"ok": False, "error": "No JSON output found after region pass generation."}
+
+    exe_drawables = [
+        s for s in exe_output[1:]
+        if s.get("type") in DRAWABLE_SHAPE_TYPES
+    ]
+    if len(exe_drawables) >= num_pruned + region_layers and region_layers > 0:
         new_drawables = exe_drawables[num_pruned:num_pruned + region_layers]
+    elif len(exe_drawables) > num_pruned:
+        new_drawables = exe_drawables[num_pruned:]
+    elif region_layers > 0:
+        # Occlusion-culling compaction may have dropped surviving shapes below num_pruned.
+        # Identify genuinely new shapes against the pruned input (if available) or original backup.
+        baseline_drawables: list[dict] = []
+        pruned_path_raw = prep.get("pruned_json", "")
+        if pruned_path_raw:
+            pruned_path = Path(pruned_path_raw)
+            if pruned_path.is_file():
+                try:
+                    pruned_shapes = load_shapes_from_json(pruned_path)
+                    baseline_drawables = [
+                        s for s in pruned_shapes[1:]
+                        if s.get("type") in DRAWABLE_SHAPE_TYPES
+                    ]
+                except Exception:
+                    baseline_drawables = []
+        if not baseline_drawables and original:
+            baseline_drawables = [
+                s for s in original[1:]
+                if s.get("type") in DRAWABLE_SHAPE_TYPES
+            ]
+        from collections import Counter
+
+        baseline_counts = Counter(json.dumps(s, sort_keys=True) for s in baseline_drawables)
+        candidates_new: list[dict] = []
+        for shape in exe_drawables:
+            key = json.dumps(shape, sort_keys=True)
+            if baseline_counts[key] > 0:
+                baseline_counts[key] -= 1
+            else:
+                candidates_new.append(shape)
+        if region_layers > 0 and len(candidates_new) > region_layers:
+            new_drawables = candidates_new[-region_layers:]
+        else:
+            new_drawables = candidates_new
     else:
-        exe_drawables = []
         new_drawables = []
     print(f"[finalize_region_pass] extract new shapes: {time.time() - _t:.3f}s "
           f"(exe_drawables={len(exe_drawables)}, new_drawables={len(new_drawables)})")
@@ -422,11 +468,16 @@ def restore_checkpoint(output_dir, checkpoint_index: int):
     import shutil
     output_dir = Path(output_dir)
     state = StateManager(output_dir)
-    entry = state.restore_to_checkpoint(checkpoint_index)
+    try:
+        entry = state.restore_to_checkpoint(checkpoint_index)
+    except (FileNotFoundError, IndexError) as exc:
+        return {"ok": False, "error": str(exc)}
 
     ckpt_json = Path(entry["json"])
     base_json = output_dir / "base.json"
-    if ckpt_json.exists() and ckpt_json != base_json:
+    if not ckpt_json.exists():
+        return {"ok": False, "error": f"Checkpoint JSON not found: {ckpt_json}"}
+    if ckpt_json != base_json:
         shutil.copy2(ckpt_json, base_json)
 
     # Re-render preview

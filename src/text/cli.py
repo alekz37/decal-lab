@@ -22,7 +22,13 @@ from text.geometry import (
     text_shape_mode_choices,
     write_text_design_json,
 )
-from text.fonts import discover_cjk_fonts, find_cjk_font, format_missing_chars, resolve_font_path, validate_text_coverage
+from text.fonts import (
+    discover_cjk_fonts,
+    find_font_for_text,
+    format_missing_chars,
+    resolve_font_path,
+    validate_text_coverage,
+)
 from text.layout import WRITING_MODES, normalize_writing_mode
 
 
@@ -39,7 +45,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Generate geometry JSON from CJK / Katakana text.")
     parser.add_argument("--text", help="Unicode text to render (Katakana, Hiragana, Kanji, etc.).")
     parser.add_argument("--image", help="PNG/JPG with text artwork to trace into rectangles.")
-    parser.add_argument("--output", required=True, help="Output .json path.")
+    parser.add_argument("--output", required=False, help="Output .json path.")
     parser.add_argument("--font", help="Path to .ttf/.ttc/.otf font, or a discovered font label.")
     parser.add_argument("--list-fonts", action="store_true", help="List discovered CJK fonts and exit.")
     parser.add_argument("--font-size", type=int, default=120, help="Font size for --text mode.")
@@ -73,6 +79,8 @@ def main(argv=None):
             print(f"{font.label}\n  {font.path}")
         return 0
 
+    if not args.output:
+        parser.error("--output is required unless --list-fonts is specified")
     if not args.text and not args.image:
         parser.error("Provide --text or --image")
     if args.text and args.image:
@@ -96,7 +104,7 @@ def main(argv=None):
     else:
         if contains_cjk(args.text):
             print(f"CJK text detected; shape mode: {shape_mode}.")
-        resolved = font_path or find_cjk_font()
+        resolved = font_path or find_font_for_text(args.text)
         print("Font:", resolved)
         ok, missing = validate_text_coverage(args.text, resolved)
         if not ok:

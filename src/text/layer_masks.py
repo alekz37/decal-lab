@@ -158,15 +158,20 @@ def append_text_masks_to_payload(
     if options.include_boundary_masks:
         boundary_shapes = build_boundary_mask_shapes(width, height)
 
+    dedup_existing = [shape for shape in existing_masks if shape not in polish_shapes]
+    available_for_new = max(0, MAX_GEOMETRY_SHAPES - len(dedup_existing) - len(boundary_shapes))
+    if len(polish_shapes) > available_for_new:
+        polish_shapes = polish_shapes[:available_for_new]
+
     reserved = len(polish_shapes) + len(boundary_shapes)
-    max_drawables = MAX_GEOMETRY_SHAPES - reserved
+    max_drawables = max(0, MAX_GEOMETRY_SHAPES - len(dedup_existing) - reserved)
     if options.max_drawable_layers is not None:
-        max_drawables = min(max_drawables, max(1, int(options.max_drawable_layers)))
+        max_drawables = min(max_drawables, max(0, int(options.max_drawable_layers)))
 
     if len(drawables) > max_drawables:
         drawables = drawables[:max_drawables]
 
-    masks = polish_shapes + boundary_shapes + [shape for shape in existing_masks if shape not in polish_shapes]
+    masks = polish_shapes + boundary_shapes + dedup_existing
     updated = dict(payload)
     updated["shapes"] = drawables + masks
     updated["mask_metadata"] = {

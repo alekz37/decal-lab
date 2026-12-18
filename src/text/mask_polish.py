@@ -29,44 +29,24 @@ def rasterize_trace_rectangles(width: int, height: int, rectangles: Sequence[Rec
 
 
 def build_overflow_bitmap(ideal_mask, coverage_mask, *, margin: int = 0):
+    from PIL import ImageChops, ImageFilter
+
     Image, _ImageDraw = _load_pillow()
     width, height = ideal_mask.size
-    ideal = ideal_mask.convert("L")
-    coverage = coverage_mask.convert("L")
+    ideal = ideal_mask.convert("L").point(lambda v: 255 if v >= 128 else 0)
+    coverage = coverage_mask.convert("L").point(lambda v: 255 if v >= 128 else 0)
     if margin > 0:
         from text.geometry import normalize_trace_cell_size
 
         shrink = max(1, normalize_trace_cell_size(margin))
-        eroded = Image.new("L", (width, height), 0)
-        ideal_px = ideal.load()
-        eroded_px = eroded.load()
-        for y in range(height):
-            for x in range(width):
-                if ideal_px[x, y] < 128:
-                    continue
-                keep = True
-                for dy in range(-shrink, shrink + 1):
-                    for dx in range(-shrink, shrink + 1):
-                        nx = x + dx
-                        ny = y + dy
-                        if nx < 0 or ny < 0 or nx >= width or ny >= height or ideal_px[nx, ny] < 128:
-                            keep = False
-                            break
-                    if not keep:
-                        break
-                if keep:
-                    eroded_px[x, y] = 255
-        ideal = eroded
+        # Pad with 0 border so pixels within `shrink` of the image edge erode to 0,
+        # matching the previous out-of-bounds check behavior.
+        padded = Image.new("L", (width + 2 * shrink, height + 2 * shrink), 0)
+        padded.paste(ideal, (shrink, shrink))
+        eroded = padded.filter(ImageFilter.MinFilter(2 * shrink + 1))
+        ideal = eroded.crop((shrink, shrink, shrink + width, shrink + height))
 
-    overflow = Image.new("L", (width, height), 0)
-    ideal_px = ideal.load()
-    coverage_px = coverage.load()
-    overflow_px = overflow.load()
-    for y in range(height):
-        for x in range(width):
-            if coverage_px[x, y] >= 128 and ideal_px[x, y] < 128:
-                overflow_px[x, y] = 255
-    return overflow
+    return ImageChops.subtract(coverage, ideal)
 
 
 def build_polish_mask_rectangles(

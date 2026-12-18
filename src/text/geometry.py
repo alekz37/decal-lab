@@ -519,6 +519,49 @@ def _render_horizontal_ltr_mask(text: str, font, *, padding: int) -> object:
     return image
 
 
+def _render_horizontal_rtl_mask(text: str, font, *, padding: int) -> object:
+    Image, ImageDraw, _ = _load_pillow()
+    probe = Image.new("L", (4, 4), 0)
+    draw = ImageDraw.Draw(probe)
+    # Prefer libraqm-backed RTL shaping via Pillow when available.
+    use_native_rtl = False
+    render_text = text
+    try:
+        from PIL import features
+
+        use_native_rtl = bool(features.check("raqm"))
+    except Exception:
+        use_native_rtl = False
+
+    if use_native_rtl:
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font, direction="rtl")
+        except (TypeError, ValueError, KeyError):
+            use_native_rtl = False
+    if not use_native_rtl:
+        # Fallback: reverse line characters (or apply python-bidi if installed).
+        try:
+            from bidi.algorithm import get_display  # type: ignore
+
+            render_text = get_display(text)
+        except Exception:
+            render_text = "\n".join(line[::-1] for line in text.split("\n"))
+        bbox = draw.textbbox((0, 0), render_text, font=font)
+
+    width = max(4, bbox[2] - bbox[0] + padding * 2)
+    height = max(4, bbox[3] - bbox[1] + padding * 2)
+    if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+        raise ValueError(f"Rendered text exceeds {MAX_IMAGE_DIMENSION}px; reduce font size")
+    image = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(image)
+    origin = (padding - bbox[0], padding - bbox[1])
+    if use_native_rtl:
+        draw.text(origin, render_text, fill=255, font=font, direction="rtl")
+    else:
+        draw.text(origin, render_text, fill=255, font=font)
+    return image
+
+
 def _render_vertical_mask(
     text: str,
     font,
@@ -553,25 +596,25 @@ def _render_vertical_mask(
             col_height = max(1, font.size if hasattr(font, "size") else 16)
         measured.append((col_width, col_height, glyphs))
 
+    font_px = font.size if hasattr(font, "size") else 16
+    col_gap = int(round(column_spacing * font_px * 0.35))
     total_width = padding * 2
     total_height = padding * 2
     if measured:
         total_height += max(height for _w, height, _glyphs in measured)
         gaps = max(0, len(measured) - 1)
-        total_width += sum(width for width, _h, _g in measured) + int(
-            round(gaps * column_spacing * (font.size if hasattr(font, "size") else 16))
-        )
+        total_width += sum(width for width, _h, _g in measured) + gaps * col_gap
 
     if total_width > MAX_IMAGE_DIMENSION or total_height > MAX_IMAGE_DIMENSION:
         raise ValueError(f"Rendered text exceeds {MAX_IMAGE_DIMENSION}px; reduce font size")
 
     image = Image.new("L", (max(4, total_width), max(4, total_height)), 0)
     draw = ImageDraw.Draw(image)
-    col_gap = int(round(column_spacing * (font.size if hasattr(font, "size") else 16) * 0.35))
     ordered = list(reversed(measured)) if columns_rtl else measured
     x_cursor = padding
     if columns_rtl:
-        x_cursor = max(padding, total_width - padding - sum(w for w, _h, _g in ordered))
+        block_width = sum(w for w, _h, _g in ordered) + max(0, len(ordered) - 1) * col_gap
+        x_cursor = max(padding, total_width - padding - block_width)
 
     for col_width, _col_height, glyphs in ordered:
         y_cursor = padding
@@ -608,7 +651,7 @@ def render_text_mask(
     options = layout if isinstance(layout, TextLayoutOptions) else layout_options_from_writing_mode(layout)
 
     if options.writing_mode == WRITING_MODE_HORIZONTAL_RTL:
-        return _render_horizontal_ltr_mask(text, font, padding=padding)
+        return _render_horizontal_rtl_mask(text, font, padding=padding)
 
     if options.is_vertical:
         return _render_vertical_mask(
@@ -906,29 +949,49 @@ def _sample_ink_color(image_path: Path, mask, threshold: int, invert: bool) -> C
         from PIL import ImageOps
 
         source = ImageOps.invert(source.convert("RGB")).convert("RGBA")
-    mask_pixels = mask.load()
-    totals = [0, 0, 0]
-    count = 0
-    width, height = source.size
-    for y in range(min(height, mask.size[1])):
-        for x in range(min(width, mask.size[0])):
-            if mask_pixels[x, y] < threshold:
-                continue
-            r, g, b, a = source.getpixel((x, y))
-            if a < 16:
-                continue
-            totals[0] += r
-            totals[1] += g
-            totals[2] += b
-            count += 1
-    if not count:
+    w = min(source.size[0], mask.size[0])
+    h = min(source.size[1], mask.size[1])
+    if w <= 0 or h <= 0:
         return (255, 255, 255, 255)
-    return (
-        int(totals[0] / count),
-        int(totals[1] / count),
-        int(totals[2] / count),
-        255,
-    )
+    try:
+        import numpy as np
+
+        src_arr = np.asarray(source, dtype=np.uint8)[:h, :w]
+        mask_arr = np.asarray(mask, dtype=np.uint8)[:h, :w]
+        sel = (mask_arr >= threshold) & (src_arr[:, :, 3] >= 16)
+        if not np.any(sel):
+            return (255, 255, 255, 255)
+        rgb = src_arr[sel, :3]
+        return (
+            int(rgb[:, 0].mean()),
+            int(rgb[:, 1].mean()),
+            int(rgb[:, 2].mean()),
+            255,
+        )
+    except Exception:
+        mask_pixels = mask.load()
+        src_pixels = source.load()
+        totals = [0, 0, 0]
+        count = 0
+        for y in range(h):
+            for x in range(w):
+                if mask_pixels[x, y] < threshold:
+                    continue
+                r, g, b, a = src_pixels[x, y]
+                if a < 16:
+                    continue
+                totals[0] += r
+                totals[1] += g
+                totals[2] += b
+                count += 1
+        if not count:
+            return (255, 255, 255, 255)
+        return (
+            int(totals[0] / count),
+            int(totals[1] / count),
+            int(totals[2] / count),
+            255,
+        )
 
 
 def write_geometry_json(path: Path, payload: dict) -> Path:
@@ -1088,50 +1151,80 @@ def resolve_cell_size_for_layer_budget(
     mask_options=None,
     writing_mode: str | None = None,
     layout=None,
+    min_cell_size: int = 1,
+    mask=None,
 ) -> tuple[int, int]:
-    """Increase cell_size until traced drawable count is <= max_layers (or cell_size is 16)."""
-    from text.layer_masks import TextMaskOptions
+    """Binary-search cell_size in [min_cell_size, 16] until drawable count <= max_layers."""
+    from text.layer_masks import TextMaskOptions, polish_supported_for_shape_mode
+    from pixel_art_geometry import FH6_BOUNDARY_LAYERS
     from text.layout import layout_options_from_writing_mode
+    from text.mask_polish import estimate_polish_mask_layers
 
     options = mask_options if mask_options is not None else TextMaskOptions()
     budget = max(1, int(max_layers))
-    resolved_font = Path(font_path) if font_path else find_font_for_text(text)
     layout_opts = layout if layout is not None else layout_options_from_writing_mode(writing_mode)
-    mask = render_text_mask(
-        text,
-        font_path=resolved_font,
-        font_size=font_size,
-        bold=bold,
-        layout=layout_opts,
-    )
+    if mask is None:
+        resolved_font = Path(font_path) if font_path else find_font_for_text(text)
+        mask = render_text_mask(
+            text,
+            font_path=resolved_font,
+            font_size=font_size,
+            bold=bold,
+            layout=layout_opts,
+        )
     vertical = layout_opts.is_vertical
-    for cell_size in range(1, 17):
-        last_count, _ = count_drawable_trace_layers_from_mask(
+    lo = max(1, min(16, int(min_cell_size)))
+    hi = 16
+    best_cell = 16
+    best_rects: List[Rect] | None = None
+    best_drawable = 0
+    found = False
+
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        count, rects = count_drawable_trace_layers_from_mask(
             mask,
-            cell_size=cell_size,
+            cell_size=mid,
             shape_mode=shape_mode,
             extra_shapes=extra_shapes,
             vertical=vertical,
         )
-        if last_count <= budget:
-            total = count_trace_layers_from_mask(
-                mask,
-                cell_size=cell_size,
-                shape_mode=shape_mode,
-                extra_shapes=extra_shapes,
-                mask_options=options,
-                vertical=vertical,
-            )
-            return cell_size, total
-    total = count_trace_layers_from_mask(
-        mask,
-        cell_size=16,
-        shape_mode=shape_mode,
-        extra_shapes=extra_shapes,
-        mask_options=options,
-        vertical=vertical,
-    )
-    return 16, total
+        if count <= budget:
+            found = True
+            best_cell = mid
+            best_drawable = count
+            best_rects = rects
+            hi = mid - 1
+        else:
+            lo = mid + 1
+
+    if not found:
+        best_cell = 16
+        best_drawable, best_rects = count_drawable_trace_layers_from_mask(
+            mask,
+            cell_size=16,
+            shape_mode=shape_mode,
+            extra_shapes=extra_shapes,
+            vertical=vertical,
+        )
+
+    polish = 0
+    if (
+        options.include_polish_masks
+        and best_rects
+        and polish_supported_for_shape_mode(
+            shape_mode,
+            extra_shapes=extra_shapes,
+        )
+    ):
+        polish = estimate_polish_mask_layers(
+            mask,
+            best_rects,
+            polish_cell_size=options.polish_cell_size,
+            margin=options.polish_margin,
+        )
+    boundary = FH6_BOUNDARY_LAYERS if options.include_boundary_masks else 0
+    return best_cell, best_drawable + polish + boundary
 
 
 def build_typecode_from_text_with_options(
@@ -1192,9 +1285,29 @@ def build_typecode_from_text_with_options(
         and options.max_drawable_layers is not None
         and trace_method_uses_grid(resolved_method)
     ):
+        resolved_font = Path(font_path) if font_path else find_font_for_text(text)
+        if strict_glyph_check:
+            ok, missing = validate_text_coverage(text, resolved_font)
+            if not ok:
+                hint = (
+                    " For Korean, choose a [KR] font such as Malgun Gothic."
+                    if any(is_hangul_char(char) for char in text)
+                    else " Choose a text font that supports every character in your input."
+                )
+                raise ValueError(
+                    f"Font {resolved_font.name} is missing {len(missing)} character(s): "
+                    f"{format_missing_chars(missing)}. Choose another font or install a fuller CJK face.{hint}"
+                )
+        mask = render_text_mask(
+            text,
+            font_path=resolved_font,
+            font_size=font_size,
+            bold=bold,
+            layout=layout_opts,
+        )
         resolved_cell, _ = resolve_cell_size_for_layer_budget(
             text,
-            font_path=font_path,
+            font_path=resolved_font,
             font_size=font_size,
             shape_mode=shape_mode,
             max_layers=options.max_drawable_layers,
@@ -1202,7 +1315,21 @@ def build_typecode_from_text_with_options(
             extra_shapes=extra_shapes,
             mask_options=options,
             layout=layout_opts,
+            min_cell_size=resolved_cell,
+            mask=mask,
         )
+        payload = build_typecode_payload_from_mask(
+            mask,
+            color=color,
+            cell_size=resolved_cell,
+            shape_mode=shape_mode,
+            extra_shapes=extra_shapes,
+            trace_method=trace_method,
+            allow_overlapping_shapes=allow_overlapping_shapes,
+            mask_options=options,
+            vertical=layout_opts.is_vertical,
+        )
+        return payload, resolved_cell
 
     payload = build_typecode_from_text(
         text,
@@ -1297,26 +1424,47 @@ def estimate_typed_text_layers(
     if fit_layer_budget and options.max_drawable_layers is not None and trace_method_uses_grid(resolved_method):
         resolved_cell, total = resolve_cell_size_for_layer_budget(
             text,
-            font_path=font_path,
+            font_path=resolved_font,
             font_size=font_size,
             shape_mode=shape_mode,
             max_layers=options.max_drawable_layers,
             extra_shapes=extra_shapes,
             mask_options=options,
             layout=layout_opts,
+            min_cell_size=resolved_cell,
+            mask=mask,
         )
-    else:
-        total = count_trace_layers_from_mask(
+        drawable, trace_rectangles = count_drawable_trace_layers_from_mask(
             mask,
             cell_size=resolved_cell,
             shape_mode=shape_mode,
             extra_shapes=extra_shapes,
             trace_method=trace_method,
             allow_overlapping_shapes=allow_overlapping_shapes,
-            mask_options=options,
             vertical=vertical,
         )
-
+        polish = 0
+        if (
+            options.include_polish_masks
+            and trace_rectangles
+            and polish_supported_for_shape_mode(
+                shape_mode,
+                extra_shapes=extra_shapes,
+                trace_method=resolved_method,
+                allow_overlapping_shapes=prefer_skeleton,
+            )
+        ):
+            boundary = FH6_BOUNDARY_LAYERS if options.include_boundary_masks else 0
+            polish = max(0, total - drawable - boundary)
+        else:
+            boundary = FH6_BOUNDARY_LAYERS if options.include_boundary_masks else 0
+        summary = {
+            "drawable_count": drawable,
+            "polish_mask_count": polish,
+            "boundary_mask_count": boundary,
+            "total_layers": drawable + polish + boundary,
+        }
+        return summary["total_layers"], resolved_cell, summary
     drawable, trace_rectangles = count_drawable_trace_layers_from_mask(
         mask,
         cell_size=resolved_cell,

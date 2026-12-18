@@ -7,7 +7,7 @@ Each stroke becomes one FH6 square vinyl layer with independent width, length, a
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, List, Sequence, Set, Tuple
 
 from fh6_shape_catalog import get_square_type_code
@@ -37,13 +37,19 @@ class StrokeRect:
     length: float
     width: float
     rotation_deg: float
+    _cos_t: float = field(init=False, repr=False, compare=False)
+    _sin_t: float = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        rad = math.radians(self.rotation_deg)
+        object.__setattr__(self, "_cos_t", math.cos(rad))
+        object.__setattr__(self, "_sin_t", math.sin(rad))
 
     def corners(self) -> List[Tuple[float, float]]:
         hw = self.length / 2.0
         hh = self.width / 2.0
-        rad = math.radians(self.rotation_deg)
-        cos_t = math.cos(rad)
-        sin_t = math.sin(rad)
+        cos_t = self._cos_t
+        sin_t = self._sin_t
         points: List[Tuple[float, float]] = []
         for du, dv in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)):
             px = self.cx + du * cos_t - dv * sin_t
@@ -52,9 +58,8 @@ class StrokeRect:
         return points
 
     def covers_pixel(self, x: int, y: int, *, pad: float = 0.35) -> bool:
-        rad = math.radians(self.rotation_deg)
-        cos_t = math.cos(rad)
-        sin_t = math.sin(rad)
+        cos_t = self._cos_t
+        sin_t = self._sin_t
         dx = float(x) - self.cx
         dy = float(y) - self.cy
         along = dx * cos_t + dy * sin_t
@@ -134,11 +139,12 @@ def _split_component_by_horizontal_gaps(
     if max_y - min_y < 12:
         return [pixels]
 
+    occupied_rows = {py for _px, py in pixels}
     segments: List[tuple[int, int]] = []
     seg_start = min_y
     gap = 0
     for y in range(min_y, max_y + 1):
-        if _row_has_pixel(pixels, y):
+        if y in occupied_rows:
             if gap >= min_gap_rows and seg_start < y - gap:
                 segments.append((seg_start, y - gap))
                 seg_start = y
@@ -177,11 +183,12 @@ def _split_component_by_vertical_gaps(
     if max_x - min_x < 12:
         return [pixels]
 
+    occupied_cols = {px for px, _py in pixels}
     segments: List[tuple[int, int]] = []
     seg_start = min_x
     gap = 0
     for x in range(min_x, max_x + 1):
-        if _column_has_pixel(pixels, x):
+        if x in occupied_cols:
             if gap >= min_gap_columns and seg_start < x - gap:
                 segments.append((seg_start, x - gap))
                 seg_start = x
@@ -581,14 +588,23 @@ def _merge_group(group: Sequence[StrokeRect]) -> StrokeRect:
     )
 
 
+def _circular_mean_deg_180(a: float, b: float) -> float:
+    """Mean of two undirected line angles modulo 180 degrees."""
+    rad_a = math.radians(2.0 * a)
+    rad_b = math.radians(2.0 * b)
+    x = math.cos(rad_a) + math.cos(rad_b)
+    y = math.sin(rad_a) + math.sin(rad_b)
+    if abs(x) < 1e-12 and abs(y) < 1e-12:
+        return a % 180.0
+    return (0.5 * math.degrees(math.atan2(y, x))) % 180.0
+
+
 def _strokes_can_merge(a: StrokeRect, b: StrokeRect, stroke_w: float) -> bool:
     if _angle_diff(a.rotation_deg, b.rotation_deg) > 8.0:
         return False
-    rotation = (a.rotation_deg + b.rotation_deg) / 2.0
-    au = _project_to_uv([(a.cx, a.cy)], rotation)[0][0]
-    bu = _project_to_uv([(b.cx, b.cy)], rotation)[0][0]
-    av = _project_to_uv([(a.cx, a.cy)], rotation)[0][1]
-    bv = _project_to_uv([(b.cx, b.cy)], rotation)[0][1]
+    rotation = _circular_mean_deg_180(a.rotation_deg, b.rotation_deg)
+    au, av = _project_to_uv([(a.cx, a.cy)], rotation)[0]
+    bu, bv = _project_to_uv([(b.cx, b.cy)], rotation)[0]
     gap_u = abs(au - bu) - (a.length + b.length) / 2.0
     gap_v = abs(av - bv)
     if gap_u > stroke_w * 0.5 or gap_v > stroke_w * 0.85:
@@ -741,14 +757,24 @@ def _prune_skeleton_spurs(skeleton: Set[Point], *, max_iters: int) -> Set[Point]
 
 def _walk_skeleton_branch(start: Point, nxt: Point, skeleton: Set[Point]) -> List[Point]:
     path = [start, nxt]
+    visited_nodes: Set[Point] = {start, nxt}
+    visited_edges: Set[tuple[Point, Point]] = {_edge_key(start, nxt)}
     prev = start
     current = nxt
     while True:
         neighbors = [n for n in _skeleton_neighbors(current) if n in skeleton and n != prev]
         if len(neighbors) != 1:
             break
-        prev, current = current, neighbors[0]
-        path.append(current)
+        candidate = neighbors[0]
+        edge = _edge_key(current, candidate)
+        if edge in visited_edges:
+            break
+        visited_edges.add(edge)
+        path.append(candidate)
+        if candidate == start or candidate in visited_nodes:
+            break
+        visited_nodes.add(candidate)
+        prev, current = current, candidate
     return path
 
 

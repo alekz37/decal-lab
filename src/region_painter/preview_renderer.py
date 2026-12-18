@@ -61,6 +61,8 @@ def _draw_shapes_to_canvas(cv2, np, shapes, image_w, image_h):
     # else: keep black (transparent)
 
     yy, xx = np.mgrid[0:image_h, 0:image_w].astype(np.float32)
+    fx_full = xx + 0.5
+    fy_full = yy + 0.5
     for shape in shapes[1:]:
         color = shape.get("color", [])
         if len(color) == 4 and int(color[3]) <= 0:
@@ -69,18 +71,25 @@ def _draw_shapes_to_canvas(cv2, np, shapes, image_w, image_h):
         shape_type = int(shape["type"])
         data = shape["data"]
 
-        alpha_mult = _make_shape_alpha_f32(shape_type, data, xx + 0.5, yy + 0.5)
+        bbox = shape_pixel_bbox(shape_type, data, image_w, image_h, pad=2)
+        if bbox is None:
+            continue
+        x0, y0, x1, y1 = bbox
+        fx_sub = fx_full[y0:y1, x0:x1]
+        fy_sub = fy_full[y0:y1, x0:x1]
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, fx_sub, fy_sub)
         if alpha_mult is None:
             continue
         where = alpha_mult > 0.0
         if not np.any(where):
             continue
+        canvas_sub = canvas[y0:y1, x0:x1]
         eff_a = (a / 255.0) * alpha_mult[where]
         if a >= 255 and np.all(alpha_mult[where] >= 0.999):
-            canvas[where] = (b, g, r)
+            canvas_sub[where] = (b, g, r)
         else:
-            canvas[where] = (
-                (1.0 - eff_a[:, None]) * canvas[where].astype(np.float32)
+            canvas_sub[where] = (
+                (1.0 - eff_a[:, None]) * canvas_sub[where].astype(np.float32)
                 + eff_a[:, None] * np.array([b, g, r], dtype=np.float32)
             ).astype(np.uint8)
 
@@ -114,6 +123,8 @@ def render_shapes_to_array(shapes: list[dict], target_path: str | Path) -> "np.n
         canvas = cv2.resize(canvas, (image_w, image_h), interpolation=cv2.INTER_AREA)
     # Draw shapes on top (skip shapes[0] — target is the background).
     yy, xx = np.mgrid[0:image_h, 0:image_w].astype(np.float32)
+    fx_full = xx + 0.5
+    fy_full = yy + 0.5
     for shape in shapes[1:]:
         color = shape.get("color", [])
         if len(color) == 4 and int(color[3]) <= 0:
@@ -122,18 +133,25 @@ def render_shapes_to_array(shapes: list[dict], target_path: str | Path) -> "np.n
         shape_type = int(shape["type"])
         data = shape["data"]
 
-        alpha_mult = _make_shape_alpha_f32(shape_type, data, xx + 0.5, yy + 0.5)
+        bbox = shape_pixel_bbox(shape_type, data, image_w, image_h, pad=2)
+        if bbox is None:
+            continue
+        x0, y0, x1, y1 = bbox
+        fx_sub = fx_full[y0:y1, x0:x1]
+        fy_sub = fy_full[y0:y1, x0:x1]
+        alpha_mult = _make_shape_alpha_f32(shape_type, data, fx_sub, fy_sub)
         if alpha_mult is None:
             continue
         where = alpha_mult > 0.0
         if not np.any(where):
             continue
+        canvas_sub = canvas[y0:y1, x0:x1]
         eff_a = (a / 255.0) * alpha_mult[where]
         if a >= 255 and np.all(alpha_mult[where] >= 0.999):
-            canvas[where] = (b, g, r)
+            canvas_sub[where] = (b, g, r)
         else:
-            canvas[where] = (
-                (1.0 - eff_a[:, None]) * canvas[where].astype(np.float32)
+            canvas_sub[where] = (
+                (1.0 - eff_a[:, None]) * canvas_sub[where].astype(np.float32)
                 + eff_a[:, None] * np.array([b, g, r], dtype=np.float32)
             ).astype(np.uint8)
     return canvas
@@ -253,7 +271,13 @@ def render_preview_high_quality(
         # Scale shape coordinates to preview size.
         scaled_data = _scale_shape_data(shape_type, data, scale)
 
-        alpha_mult = _make_shape_alpha_f32(shape_type, scaled_data, fx, fy)
+        bbox = shape_pixel_bbox(shape_type, scaled_data, pw, ph, pad=2)
+        if bbox is None:
+            continue
+        x0, y0, x1, y1 = bbox
+        fx_sub = fx[y0:y1, x0:x1]
+        fy_sub = fy[y0:y1, x0:x1]
+        alpha_mult = _make_shape_alpha_f32(shape_type, scaled_data, fx_sub, fy_sub)
         if alpha_mult is None:
             continue
 
@@ -261,12 +285,13 @@ def render_preview_high_quality(
         nz = alpha_mult > 0.0
         if not np.any(nz):
             continue
+        canvas_sub = canvas[y0:y1, x0:x1]
         eff_a = a * alpha_mult[nz]
         inv_a = 1.0 - eff_a
-        canvas[nz, 0] = canvas[nz, 0] * inv_a + r * eff_a
-        canvas[nz, 1] = canvas[nz, 1] * inv_a + g * eff_a
-        canvas[nz, 2] = canvas[nz, 2] * inv_a + b * eff_a
-        canvas[nz, 3] = canvas[nz, 3] * inv_a + eff_a
+        canvas_sub[nz, 0] = canvas_sub[nz, 0] * inv_a + r * eff_a
+        canvas_sub[nz, 1] = canvas_sub[nz, 1] * inv_a + g * eff_a
+        canvas_sub[nz, 2] = canvas_sub[nz, 2] * inv_a + b * eff_a
+        canvas_sub[nz, 3] = canvas_sub[nz, 3] * inv_a + eff_a
 
     # Convert back to uint8 RGBA and save (no resize needed — already at preview size).
     result = (np.clip(canvas * 255.0, 0, 255)).astype(np.uint8)
@@ -468,52 +493,43 @@ def prune_shapes_for_region(
             sin_t = math.sin(theta)
             hx = max(abs((sx_s * hw + skew * sy_s * hh) * cos_t - (sy_s * hh) * sin_t) for sx_s in (-1.0, 1.0) for sy_s in (-1.0, 1.0)) + 1.0
             hy = max(abs((sx_s * hw + skew * sy_s * hh) * sin_t + (sy_s * hh) * cos_t) for sx_s in (-1.0, 1.0) for sy_s in (-1.0, 1.0)) + 1.0
-            x_min = max(0, int(cx - hx))
-            x_max = min(width - 1, int(cx + hx))
-            y_min = max(0, int(cy - hy))
-            y_max = min(height - 1, int(cy + hy))
-            for py in range(y_min, y_max + 1):
-                row_mask = mask_bin[py, x_min:x_max + 1]
-                if not row_mask.any():
-                    continue
-                for px_rel in np.where(row_mask)[0]:
-                    px = x_min + int(px_rel)
-                    dx = float(px) + 0.5 - cx
-                    dy = float(py) + 0.5 - cy
+            x0 = max(0, int(cx - hx))
+            x1 = min(width, int(cx + hx) + 1)
+            y0 = max(0, int(cy - hy))
+            y1 = min(height, int(cy + hy) + 1)
+            if x0 < x1 and y0 < y1:
+                sub_mask = mask_bin[y0:y1, x0:x1]
+                ys, xs = np.nonzero(sub_mask)
+                if ys.size > 0:
+                    dx = (x0 + xs).astype(np.float64) + 0.5 - cx
+                    dy = (y0 + ys).astype(np.float64) + 0.5 - cy
                     lx = dx * cos_t + dy * sin_t
                     ly = -dx * sin_t + dy * cos_t
                     u = (lx - skew * ly) / hw
                     v = ly / hh
-                    in_b = (-1.0 <= u <= 1.0) and (-1.0 <= v <= 1.0)
+                    in_b = (u >= -1.0) & (u <= 1.0) & (v >= -1.0) & (v <= 1.0)
                     if stype == 2 or stype == 69:
                         hit = in_b
                     elif stype == 4:
-                        hit = in_b and (abs(u) <= 0.5 * (v + 1.0))
+                        hit = in_b & (np.abs(u) <= 0.5 * (v + 1.0))
                     elif stype == 32:
                         t = 0.5 * (v + 1.0)
-                        hit = in_b and (u * u + t * t <= 1.0)
+                        hit = in_b & (u * u + t * t <= 1.0)
                     elif stype == 64:
-                        hit = in_b and (v >= u)
+                        hit = in_b & (v >= u)
                     elif stype == 65:
-                        hit = in_b and ((u + 1.0) ** 2 + (v + 1.0) ** 2 <= 4.0)
+                        hit = in_b & ((u + 1.0) ** 2 + (v + 1.0) ** 2 <= 4.0)
                     elif stype == 66:
-                        hit = in_b and ((u - 1.0) ** 2 + (v + 1.0) ** 2 >= 4.0)
+                        hit = in_b & ((u - 1.0) ** 2 + (v + 1.0) ** 2 >= 4.0)
                     elif stype == 67:
                         r2 = (u + 1.0) ** 2 + (v + 1.0) ** 2
-                        hit = in_b and (1.6889 <= r2 <= 4.0)
+                        hit = in_b & (r2 >= 1.6889) & (r2 <= 4.0)
                     else:
                         hit = (u * u + v * v) < 1.0
-                    if hit:
-                        has_pixels_in_mask = True
-                        break
-                if has_pixels_in_mask:
-                    break
+                    has_pixels_in_mask = bool(np.any(hit))
         else:
-            rx, ry = sw, sh
-            if rx < 1:
-                rx = 1
-            if ry < 1:
-                ry = 1
+            rx = max(1.0, float(sw))
+            ry = max(1.0, float(sh))
 
             theta = math.radians(rot_deg)
             cos_t = math.cos(theta)
@@ -523,26 +539,19 @@ def prune_shapes_for_region(
 
             hx = math.hypot(rx * cos_t, ry * sin_t)
             hy = math.hypot(rx * sin_t, ry * cos_t)
-            x_min = max(0, int(math.floor(cx - hx)) - 1)
-            x_max = min(width - 1, int(math.ceil(cx + hx)) + 1)
-            y_min = max(0, int(math.floor(cy - hy)) - 1)
-            y_max = min(height - 1, int(math.ceil(cy + hy)) + 1)
-
-            for py in range(y_min, y_max + 1):
-                row_mask = mask_bin[py, x_min:x_max + 1]
-                if not row_mask.any():
-                    continue
-                for px_rel in np.where(row_mask)[0]:
-                    px = x_min + int(px_rel)
-                    dx = float(px) + 0.5 - cx
-                    dy = float(py) + 0.5 - cy
+            x0 = max(0, int(math.floor(cx - hx)) - 1)
+            x1 = min(width, int(math.ceil(cx + hx)) + 2)
+            y0 = max(0, int(math.floor(cy - hy)) - 1)
+            y1 = min(height, int(math.ceil(cy + hy)) + 2)
+            if x0 < x1 and y0 < y1:
+                sub_mask = mask_bin[y0:y1, x0:x1]
+                ys, xs = np.nonzero(sub_mask)
+                if ys.size > 0:
+                    dx = (x0 + xs).astype(np.float64) + 0.5 - cx
+                    dy = (y0 + ys).astype(np.float64) + 0.5 - cy
                     xr = dx * cos_t + dy * sin_t
                     yr = -dx * sin_t + dy * cos_t
-                    if xr * xr * inv_rx2 + yr * yr * inv_ry2 <= 1.0:
-                        has_pixels_in_mask = True
-                        break
-                if has_pixels_in_mask:
-                    break
+                    has_pixels_in_mask = bool(np.any(xr * xr * inv_rx2 + yr * yr * inv_ry2 <= 1.0))
 
         # Keep shapes that intersect the mask; delete those completely outside.
         keep[j] = has_pixels_in_mask

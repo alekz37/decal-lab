@@ -223,10 +223,11 @@ def _rectangle_to_curved_shape(
     if aspect >= 2.4:
         return _make_shape(codes["square"], cx, cy, float(w), float(h), 0.0, color)
 
-    if aspect <= 1.35 and min(w, h) <= max(w, h) * 0.55 + 4:
+    if 1.6 <= aspect < 2.4:
+        return _make_shape(codes["half_circle"], cx, cy, float(w), float(h), 0.0, color)
+
+    if aspect <= 1.35:
         side = float(max(w, h))
-        if min(w, h) * 2 < max(w, h):
-            return _make_shape(codes["half_circle"], cx, cy, float(w), float(h), 0.0, color)
         return _make_shape(codes["circle"], cx, cy, side, side, 0.0, color)
 
     if aspect <= 1.45:

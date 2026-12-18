@@ -245,7 +245,12 @@ def _latin_probe_cached(path_str: str, mtime_ns: int) -> bool:
     path = Path(path_str)
     if not path.exists():
         return False
-    return all(font_has_glyph(path, char) for char in _LATIN_PROBE)
+    try:
+        font = _load_truetype_cached(path_str, mtime_ns, _PROBE_SIZE, False)
+    except OSError:
+        return False
+    notdef = _notdef_fingerprint(path_str, mtime_ns, _PROBE_SIZE)
+    return all(_loaded_font_has_glyph(font, char, notdef) for char in _LATIN_PROBE)
 
 
 def font_supports_latin(font_path: Path) -> bool:
@@ -635,8 +640,8 @@ def find_font_for_text(
     else:
         fonts = discover_cjk_fonts()
     if text.strip() and fonts:
-        recommendation = recommend_font_for_text(text, script=script)
-        if recommendation.font is not None:
+        recommendation = recommend_font_for_text(text, script=script, fonts=fonts)
+        if recommendation.font is not None and recommendation.covered > 0:
             return recommendation.font.path
         ranked = sorted(fonts, key=lambda item: (-_score_font_for_text(item, text), item.display_name.lower()))
         return ranked[0].path
@@ -676,17 +681,27 @@ def resolve_font_path(selection: str | None = None, browse_path: Path | None = N
     return find_cjk_font()
 
 
-def _load_truetype(path: Path, size: int, bold: bool = False):
+@lru_cache(maxsize=256)
+def _load_truetype_cached(path_str: str, mtime_ns: int, size: int, bold: bool = False):
     from PIL import ImageFont
 
-    path = Path(path)
+    path = Path(path_str)
     if path.suffix.lower() == ".ttc" and bold:
         for index in (1, 0):
             try:
-                return ImageFont.truetype(str(path), size, index=index)
+                return ImageFont.truetype(path_str, size, index=index)
             except OSError:
                 continue
-    return ImageFont.truetype(str(path), size)
+    return ImageFont.truetype(path_str, size)
+
+
+def _load_truetype(path: Path, size: int, bold: bool = False):
+    resolved = Path(path).resolve()
+    try:
+        mtime_ns = resolved.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    return _load_truetype_cached(str(resolved), mtime_ns, int(size), bool(bold))
 
 
 @lru_cache(maxsize=256)
@@ -720,17 +735,9 @@ def _mask_fingerprint(font, char: str) -> tuple[int, int, bytes] | None:
     return (mask.size[0], mask.size[1], payload)
 
 
-def font_has_glyph(font_path: Path, char: str, size: int = _PROBE_SIZE) -> bool:
+def _loaded_font_has_glyph(font, char: str, notdef: tuple[int, int, bytes] | None) -> bool:
     if len(char) != 1:
         return False
-    path = Path(font_path)
-    if not path.exists():
-        return False
-    try:
-        font = _load_truetype(path, size)
-    except OSError:
-        return False
-
     if hasattr(font, "has_glyph"):
         try:
             if not bool(font.has_glyph(char)):
@@ -742,16 +749,34 @@ def font_has_glyph(font_path: Path, char: str, size: int = _PROBE_SIZE) -> bool:
     if fingerprint is None:
         return False
 
-    try:
-        mtime_ns = path.stat().st_mtime_ns
-    except OSError:
-        mtime_ns = 0
-    notdef = _notdef_fingerprint(str(path.resolve()), mtime_ns, size)
     if notdef is not None and fingerprint == notdef:
         return False
 
     width, height = fingerprint[0], fingerprint[1]
     return width > 1 and height > 1
+
+
+def font_has_glyph(font_path: Path, char: str, size: int = _PROBE_SIZE) -> bool:
+    if len(char) != 1:
+        return False
+    path = Path(font_path)
+    if not path.exists():
+        return False
+    try:
+        resolved = path.resolve()
+        try:
+            mtime_ns = resolved.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        font = _load_truetype_cached(str(resolved), mtime_ns, int(size), False)
+    except OSError:
+        return False
+
+    notdef = _notdef_fingerprint(str(resolved), mtime_ns, int(size))
+    return _loaded_font_has_glyph(font, char, notdef)
+
+
+_ORIGINAL_FONT_HAS_GLYPH = font_has_glyph
 
 
 def font_supports_sample(font_path: Path, require_hangul: bool = False) -> bool:
@@ -767,11 +792,27 @@ def font_supports_sample(font_path: Path, require_hangul: bool = False) -> bool:
 
 
 def missing_glyphs(text: str, font_path: Path) -> List[str]:
+    chars = [char for char in unique_chars(text) if not char.isspace()]
+    if not chars:
+        return []
+    if font_has_glyph is not _ORIGINAL_FONT_HAS_GLYPH:
+        return [char for char in chars if not font_has_glyph(font_path, char)]
+    path = Path(font_path)
+    if not path.exists():
+        return chars
+    try:
+        resolved = path.resolve()
+        try:
+            mtime_ns = resolved.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        font = _load_truetype_cached(str(resolved), mtime_ns, _PROBE_SIZE, False)
+    except OSError:
+        return chars
+    notdef = _notdef_fingerprint(str(resolved), mtime_ns, _PROBE_SIZE)
     missing: List[str] = []
-    for char in unique_chars(text):
-        if char.isspace():
-            continue
-        if not font_has_glyph(font_path, char):
+    for char in chars:
+        if not _loaded_font_has_glyph(font, char, notdef):
             missing.append(char)
     return missing
 
@@ -803,7 +844,17 @@ def _fonts_for_recommendation(
 ) -> Tuple[DiscoveredFont, ...]:
     if fonts:
         return tuple(fonts)
-    target = script or SCRIPT_UNIVERSAL
+    target = script
+    if not target:
+        scripts = text_scripts(text)
+        if "kr" in scripts:
+            target = SCRIPT_KOREAN
+        elif "jp" in scripts:
+            target = SCRIPT_JAPANESE
+        elif "sc" in scripts:
+            target = SCRIPT_CHINESE
+        else:
+            target = SCRIPT_UNIVERSAL
     return discover_fonts_for_script_cached(target, deep_scan=True)
 
 
