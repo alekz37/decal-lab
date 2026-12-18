@@ -331,14 +331,25 @@ def load_settings(engine: str | None = None) -> list[SettingProfile]:
 def write_custom_settings(
     base_setting: SettingProfile, custom_values: dict[str, str]
 ) -> SettingProfile:
+    import threading
+
     values = merged_settings_values(base_setting, custom_values)
     CUSTOM_SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
-    path = CUSTOM_SETTINGS_DIR / "custom.ini"
+    path = CUSTOM_SETTINGS_DIR / f"custom.{os.getpid()}.{threading.get_ident()}.ini"
+    tmp_path = path.with_name(f"{path.stem}.tmp.ini")
     lines = ["description = Custom UI settings"]
     for key in SETTING_KEYS:
         if key in values:
             lines.append(f"{key} = {values[key]}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        tmp_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(str(tmp_path), str(path))
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return SettingProfile(
         index=base_setting.index,
         source="custom",
@@ -496,7 +507,14 @@ def generated_jsons(
     candidates.extend(
         path for path in image_path.parent.glob("*.json") if _json_belongs_to_image(path, stem)
     )
-    return sorted(set(candidates), key=lambda p: p.stat().st_mtime, reverse=True)
+    scored: list[tuple[float, Path]] = []
+    for p in set(candidates):
+        try:
+            scored.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [p for _mtime, p in scored]
 
 
 def final_output_json(
@@ -541,16 +559,20 @@ def best_geometry_jsons(paths: Iterable[str | Path]) -> list[Path]:
     best_by_stem: dict[str, tuple[tuple[int, float], Path]] = {}
     for path in paths:
         path = Path(path)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
         base_name = re.sub(r"\.\d+$", "", path.stem)
         key = str(path.with_name(base_name).resolve()).lower()
-        score = (geometry_shape_count(path), path.stat().st_mtime)
+        score = (geometry_shape_count(path), mtime)
         current = best_by_stem.get(key)
         if current is None or score > current[0]:
             best_by_stem[key] = (score, path)
     return [
         item[1]
         for item in sorted(
-            best_by_stem.values(), key=lambda item: item[1].stat().st_mtime, reverse=True
+            best_by_stem.values(), key=lambda item: item[0][1], reverse=True
         )
     ]
 

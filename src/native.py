@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 import struct
 import sys
@@ -18,8 +19,14 @@ import win32process
 from utils import MemoryWriteError, ProcessNotFoundError
 
 ERROR_PARTIAL_COPY = 0x012B
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_VM_READ = 0x0010
+PROCESS_VM_WRITE = 0x0020
+PROCESS_VM_OPERATION = 0x0008
+PROCESS_READ_ACCESS = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+PROCESS_WRITE_ACCESS = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION
 PROCESS_ALL_ACCESS = 0x1F0FFF
+STILL_ACTIVE = 259
 SIZE_T = ctypes.c_size_t
 PSIZE_T = ctypes.POINTER(SIZE_T)
 
@@ -60,52 +67,83 @@ kernel32.WriteProcessMemory.argtypes = (
 )
 
 kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
 
 
 # ---------------------------------------------------------------------------
 # Handle management
 # ---------------------------------------------------------------------------
 
-def _get_handle(pid: int) -> wintypes.HANDLE:
-    """Return an open process handle for *pid*, caching per-thread."""
-    cache: dict[int, wintypes.HANDLE] = getattr(_thread_local, "handles", None)
+def _is_handle_alive(handle: wintypes.HANDLE) -> bool:
+    code = wintypes.DWORD(0)
+    ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    return bool(ok) and code.value == STILL_ACTIVE
+
+
+def _get_handle(pid: int, *, writable: bool = False) -> wintypes.HANDLE:
+    """Return an open live process handle for *pid*, caching per-thread."""
+    if not pid or int(pid) <= 0:
+        raise ProcessNotFoundError(f"Invalid process id: {pid}")
+    pid = int(pid)
+    cache: dict[int, tuple[wintypes.HANDLE, bool]] | None = getattr(_thread_local, "handles", None)
     if cache is None:
         cache = {}
         _thread_local.handles = cache
-    handle = cache.get(pid)
-    if handle is None:
-        try:
-            handle = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
-        except ctypes.WinError as exc:
-            raise ProcessNotFoundError(
-                f"Failed to open process {pid}: {exc}"
-            ) from exc
-        if not handle:
-            raise ProcessNotFoundError(
-                f"Failed to open process {pid}: {ctypes.WinError(ctypes.get_last_error())}"
-            )
-        cache[pid] = handle
+    entry = cache.get(pid)
+    if entry is not None:
+        handle, is_writable = entry
+        if _is_handle_alive(handle) and (is_writable or not writable):
+            return handle
+        kernel32.CloseHandle(handle)
+        cache.pop(pid, None)
+
+    access = PROCESS_WRITE_ACCESS if writable else PROCESS_READ_ACCESS
+    try:
+        handle = kernel32.OpenProcess(access, False, pid)
+    except ctypes.WinError as exc:
+        raise ProcessNotFoundError(
+            f"Failed to open process {pid}: {exc}"
+        ) from exc
+    if not handle:
+        raise ProcessNotFoundError(
+            f"Failed to open process {pid}: {ctypes.WinError(ctypes.get_last_error())}"
+        )
+    cache[pid] = (handle, writable)
     return handle
 
 
 def close_process(pid: int) -> None:
     """Close the cached handle for *pid* if one exists."""
-    cache: dict[int, wintypes.HANDLE] | None = getattr(_thread_local, "handles", None)
+    cache: dict[int, tuple[wintypes.HANDLE, bool]] | None = getattr(_thread_local, "handles", None)
     if cache is None:
         return
-    handle = cache.pop(pid, None)
-    if handle is not None:
-        kernel32.CloseHandle(handle)
+    entry = cache.pop(int(pid), None)
+    if entry is not None:
+        handle, _is_writable = entry
+        if handle:
+            kernel32.CloseHandle(handle)
 
 
 def close_all_processes() -> None:
     """Close every cached handle in the current thread."""
-    cache: dict[int, wintypes.HANDLE] | None = getattr(_thread_local, "handles", None)
+    cache: dict[int, tuple[wintypes.HANDLE, bool]] | None = getattr(_thread_local, "handles", None)
     if cache is None:
         return
-    for handle in cache.values():
-        kernel32.CloseHandle(handle)
+    for handle, _is_writable in cache.values():
+        if handle:
+            kernel32.CloseHandle(handle)
     cache.clear()
+
+
+@contextmanager
+def process_handle(pid: int, *, writable: bool = False):
+    """Scoped process handle guard that always closes *pid* on exit."""
+    handle = _get_handle(pid, writable=writable)
+    try:
+        yield handle
+    finally:
+        close_process(pid)
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +155,7 @@ def is_64bit() -> bool:
 
 
 def get_base_address(pid: int) -> int:
-    h = _get_handle(pid)
+    h = _get_handle(pid, writable=False)
     modules = win32process.EnumProcessModules(h)
     return modules[0]
 
@@ -125,7 +163,7 @@ def get_base_address(pid: int) -> int:
 def read_process_memory(pid: int, address: int, size: int) -> bytes:
     buf = (ctypes.c_char * size)()
     nread = SIZE_T()
-    h = _get_handle(pid)
+    h = _get_handle(pid, writable=False)
     try:
         kernel32.ReadProcessMemory(h, address, buf, size, ctypes.byref(nread))
     except WindowsError:
@@ -137,7 +175,7 @@ def read_process_memory(pid: int, address: int, size: int) -> bytes:
 
 def write_process_memory(pid: int, address: int, buf: bytes) -> None:
     nwritten = SIZE_T()
-    h = _get_handle(pid)
+    h = _get_handle(pid, writable=True)
     try:
         kernel32.WriteProcessMemory(h, address, buf, len(buf), ctypes.byref(nwritten))
     except ctypes.WinError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -301,12 +302,11 @@ def normalize_filter_mode(mode: str) -> str:
 
 
 def generator_json_output_base(source: str | Path, preprocess_mode: str | None = None) -> Path:
-    from preprocess.filters import filter_json_slug, normalize_preprocess_mode
-
     source = Path(source)
     paths = image_workspace(source).ensure()
     stem = workspace_json_stem(source)
-    slug = filter_json_slug(normalize_preprocess_mode(preprocess_mode))
+    mode = normalize_filter_mode(preprocess_mode or "none")
+    slug = re.sub(r"[^a-z0-9_-]+", "_", mode).strip("_") or "none"
     return paths.json_root / f"{stem}_{slug}"
 
 
@@ -333,9 +333,7 @@ def canonicalize_generator_json_outputs(
         dest = json_dir / f"{prefix}_{match.group(1)}.json"
         if path.resolve() == dest.resolve():
             continue
-        if dest.exists():
-            dest.unlink()
-        path.rename(dest)
+        os.replace(str(path), str(dest))
         renamed.append(dest)
 
     final_src = json_dir / f"{prefix}.json"
@@ -357,9 +355,7 @@ def canonicalize_generator_json_outputs(
     dest = json_dir / f"{prefix}_{layer_count}.json"
     if final_src.resolve() == dest.resolve():
         return renamed
-    if dest.exists():
-        dest.unlink()
-    final_src.rename(dest)
+    os.replace(str(final_src), str(dest))
     renamed.append(dest)
     return renamed
 
@@ -468,12 +464,25 @@ def _remove_legacy_workspace_signature(paths: WorkspacePaths) -> None:
 
 
 def write_manifest(paths: WorkspacePaths, payload: dict) -> None:
+    import threading
+
     paths.ensure()
     body = dict(payload)
     body.setdefault("workspace_id", paths.workspace_id)
     body.setdefault("kind", paths.kind)
     body["updated_at"] = datetime.now(timezone.utc).isoformat()
-    paths.manifest.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    tmp_path = paths.manifest.with_name(
+        f"{paths.manifest.stem}.{os.getpid()}.{threading.get_ident()}.tmp.json"
+    )
+    try:
+        tmp_path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+        os.replace(str(tmp_path), str(paths.manifest))
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def read_manifest(paths: WorkspacePaths) -> dict | None:
@@ -534,7 +543,7 @@ def workspace_json_stem(source: str | Path) -> str:
 def iter_workspaces(kind: WorkspaceKind | None = None) -> list[WorkspacePaths]:
     kinds: Iterable[WorkspaceKind]
     if kind is None:
-        kinds = ("image", "text_vinyl")
+        kinds = ("image", "text_vinyl", "pixel_art")
     else:
         kinds = (kind,)
     found: list[WorkspacePaths] = []
@@ -565,7 +574,7 @@ def iter_workspaces(kind: WorkspaceKind | None = None) -> list[WorkspacePaths]:
                 )
             else:
                 paths = WorkspacePaths(
-                    kind="text_vinyl",
+                    kind=item_kind,
                     workspace_id=child.name,
                     root=child,
                     manifest=child / "manifest.json",

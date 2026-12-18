@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import math
 from enum import IntEnum
 from pathlib import Path
 
+from security_policy import MAX_GEOMETRY_SHAPES, MAX_IMAGE_DIMENSION
 from utils import clamp_byte
 
 
@@ -118,6 +120,10 @@ def normalize_geometry_payload(payload):
     shapes = _extract_shapes(payload)
     if not shapes:
         raise ValueError("geometry JSON does not contain shapes")
+    if len(shapes) > MAX_GEOMETRY_SHAPES + 1:
+        raise ValueError(
+            f"geometry JSON exceeds maximum shape count ({len(shapes)} > {MAX_GEOMETRY_SHAPES + 1})"
+        )
 
     normalized = []
     for shape in shapes:
@@ -131,8 +137,17 @@ def normalize_geometry_payload(payload):
     if _looks_like_background(first):
         background = first
         drawables = normalized[1:]
+        bg_w, bg_h = float(background["data"][2]), float(background["data"][3])
+        if bg_w > MAX_IMAGE_DIMENSION or bg_h > MAX_IMAGE_DIMENSION:
+            raise ValueError(
+                f"geometry canvas dimensions exceed maximum ({bg_w}x{bg_h} > {MAX_IMAGE_DIMENSION})"
+            )
     else:
         width, height = _infer_size(payload, normalized)
+        if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+            raise ValueError(
+                f"geometry canvas dimensions exceed maximum ({width}x{height} > {MAX_IMAGE_DIMENSION})"
+            )
         background = {
             "type": ShapeType.RECTANGLE,
             "data": [0, 0, width, height],
@@ -236,6 +251,8 @@ def _normalize_data(shape, type_id):
         skew = float(values[5]) if len(values) >= 6 else 0.0
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(v) for v in (x, y, w, h, rot, skew)):
+        return None
 
     if type_id == ShapeType.RECTANGLE:
         return [round(x), round(y), max(0.0, w), max(0.0, h)]
@@ -261,11 +278,17 @@ def _normalize_color(value):
         return None
     if len(values) == 3:
         values.append(255)
+    raw_vals = values[:4]
     try:
-        nums = [float(v) for v in values[:4]]
+        nums = [float(v) for v in raw_vals]
     except (TypeError, ValueError):
         return None
-    if all(0.0 <= v <= 1.0 for v in nums):
+    if not all(math.isfinite(v) for v in nums):
+        return None
+    has_unit_float = any(
+        isinstance(raw, float) and not raw.is_integer() for raw in raw_vals
+    )
+    if has_unit_float and all(0.0 <= v <= 1.0 for v in nums):
         nums = [v * 255.0 for v in nums]
     return [clamp_byte(v) for v in nums]
 

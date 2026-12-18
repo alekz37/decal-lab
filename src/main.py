@@ -46,7 +46,7 @@ FH6_RECTANGLE_BASE_SIZE = 127.0
 def is_admin():
     try:
         return ctypes.windll.shell32.IsUserAnAdmin()
-    except:
+    except (AttributeError, OSError):
         return False
 
 def show_image(image):
@@ -114,6 +114,9 @@ def calculate_CLivery(pid, profile):
         print("Matching signature failed validation at Base+{:x}".format(preAddrA - base_addr))
         return -1
     addrA = dereference_pointer(pid, preAddrA + profile.livery_root_pointer_offset)
+    if addrA == 0:
+        print("Livery root pointer is null")
+        return -1
     print("Found livery root pointer at Base+{0:x}".format(preAddrA + profile.livery_root_pointer_offset - base_addr))
     addrB = dereference_pointer(pid, addrA + profile.editor_pointer_offset)
     if addrB == 0:
@@ -164,6 +167,9 @@ def draw_memory_shape(pid: int, profile, shape: Shape, index: int, cLiveryLayerT
     if index >= liveryCount:
         return True
     current_layer_address = dereference_pointer(pid, cLiveryLayerTable + (index * 0x8))
+    if current_layer_address == 0:
+        print("ERROR: Null layer pointer in slot " + str(index + 1))
+        return False
     pos_data = struct.pack('f', shape.x) + struct.pack('f', -shape.y)
     try:
         write_process_memory(pid, current_layer_address + profile.layer_position_offset, pos_data)
@@ -218,7 +224,7 @@ def draw_memory_shape(pid: int, profile, shape: Shape, index: int, cLiveryLayerT
             write_process_memory(pid, current_layer_address + profile.layer_shape_id_offset, shape_id_data)
         mask_flag = struct.pack('B', 1 if shape.is_mask else 0)
         write_process_memory(pid, current_layer_address + profile.layer_mask_offset, mask_flag)
-    except:
+    except (MemoryWriteError, OSError, struct.error, ValueError, TypeError, AttributeError):
         if index > 0:
             print("Detected grouped vinyl in slot " + str(index+1))
         print("ERROR: You probably forgot to ungroup one of your vinyls.")
@@ -278,166 +284,169 @@ def load_geometry(
         print("No shapes were loaded. Check your exported geometry .json")
         return
     
-    loaded = load_cv2()
-    if loaded:
-        cv2, np = loaded
-        preview = np.zeros((int(image_h), int(image_w), 3), np.uint8)
-        if bg_a > 0:
-            preview = cv2.rectangle(preview, (0,0), (int(image_w), int(image_h)), (bg_b, bg_g, bg_r), thickness=-1)
-        else:
-            preview[:, :] = (38, 38, 38)
-        for shape in shapes:
-            if shape.color.a <= 0:
-                continue
-            if shape.type_id == ROTATED_ELLIPSE:
-                preview = cv2.ellipse(preview, (shape.x, shape.y), (int(shape.h), int(shape.w)), -90 + shape.rot_deg, 0., 360, (shape.color.b, shape.color.g, shape.color.r), thickness=-1)
-            elif shape.type_id == ROTATED_RECTANGLE:
-                skew = float(getattr(shape, "skew", 0.0))
-                if abs(skew) >= 1e-4:
-                    hw, hh = float(shape.w) * 0.5, float(shape.h) * 0.5
-                    rad = math.radians(float(shape.rot_deg))
-                    c, s = math.cos(rad), math.sin(rad)
-                    pts = []
-                    for lx, ly in ((-hw + skew * hh, hh), (hw + skew * hh, hh), (hw - skew * hh, -hh), (-hw - skew * hh, -hh)):
-                        pts.append((float(shape.x) + lx * c - ly * s, float(shape.y) + lx * s + ly * c))
-                    box = np.array(pts, dtype=np.float32)
-                else:
-                    box = cv2.boxPoints(((float(shape.x), float(shape.y)), (float(shape.w), float(shape.h)), float(shape.rot_deg)))
-                preview = cv2.fillPoly(preview, [np.rint(box).astype(np.int32)], (shape.color.b, shape.color.g, shape.color.r))
-            elif shape.type_id in (
-                ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,
-                CONCAVE_CORNER, QUARTER_ARC, RADIAL_GRADIENT, LINEAR_GRADIENT,
-            ):
-                from app import _polygon_points_for_shape
-                pts = np.rint(_polygon_points_for_shape(shape.type_id, shape.x, shape.y, shape.w, shape.h, shape.rot_deg, 1.0, getattr(shape, "skew", 0.0))).astype(np.int32)
-                preview = cv2.fillPoly(preview, [pts], (shape.color.b, shape.color.g, shape.color.r))
-            elif shape.type_id == RECTANGLE:
-                x0 = int(round(shape.x - shape.w / 2))
-                y0 = int(round(shape.y - shape.h / 2))
-                x1 = int(round(shape.x + shape.w / 2))
-                y1 = int(round(shape.y + shape.h / 2))
-                preview = cv2.rectangle(preview, (x0, y0), (x1, y1), (shape.color.b, shape.color.g, shape.color.r), thickness=-1)
+    if preview_enabled:
+        loaded = load_cv2()
+        if loaded:
+            cv2, np = loaded
+            preview = np.zeros((int(image_h), int(image_w), 3), np.uint8)
+            if bg_a > 0:
+                preview = cv2.rectangle(preview, (0,0), (int(image_w), int(image_h)), (bg_b, bg_g, bg_r), thickness=-1)
+            else:
+                preview[:, :] = (38, 38, 38)
+            for shape in shapes:
+                if shape.color.a <= 0:
+                    continue
+                if shape.type_id == ROTATED_ELLIPSE:
+                    preview = cv2.ellipse(preview, (shape.x, shape.y), (int(shape.h), int(shape.w)), -90 + shape.rot_deg, 0., 360, (shape.color.b, shape.color.g, shape.color.r), thickness=-1)
+                elif shape.type_id == ROTATED_RECTANGLE:
+                    skew = float(getattr(shape, "skew", 0.0))
+                    if abs(skew) >= 1e-4:
+                        hw, hh = float(shape.w) * 0.5, float(shape.h) * 0.5
+                        rad = math.radians(float(shape.rot_deg))
+                        c, s = math.cos(rad), math.sin(rad)
+                        pts = []
+                        for lx, ly in ((-hw + skew * hh, hh), (hw + skew * hh, hh), (hw - skew * hh, -hh), (-hw - skew * hh, -hh)):
+                            pts.append((float(shape.x) + lx * c - ly * s, float(shape.y) + lx * s + ly * c))
+                        box = np.array(pts, dtype=np.float32)
+                    else:
+                        box = cv2.boxPoints(((float(shape.x), float(shape.y)), (float(shape.w), float(shape.h)), float(shape.rot_deg)))
+                    preview = cv2.fillPoly(preview, [np.rint(box).astype(np.int32)], (shape.color.b, shape.color.g, shape.color.r))
+                elif shape.type_id in (
+                    ROTATED_TRIANGLE, HALF_CIRCLE, RIGHT_TRIANGLE, QUARTER_CIRCLE,
+                    CONCAVE_CORNER, QUARTER_ARC, RADIAL_GRADIENT, LINEAR_GRADIENT,
+                ):
+                    from app import _polygon_points_for_shape
+                    pts = np.rint(_polygon_points_for_shape(shape.type_id, shape.x, shape.y, shape.w, shape.h, shape.rot_deg, 1.0, getattr(shape, "skew", 0.0))).astype(np.int32)
+                    preview = cv2.fillPoly(preview, [pts], (shape.color.b, shape.color.g, shape.color.r))
+                elif shape.type_id == RECTANGLE:
+                    x0 = int(round(shape.x - shape.w / 2))
+                    y0 = int(round(shape.y - shape.h / 2))
+                    x1 = int(round(shape.x + shape.w / 2))
+                    y1 = int(round(shape.y + shape.h / 2))
+                    preview = cv2.rectangle(preview, (x0, y0), (x1, y1), (shape.color.b, shape.color.g, shape.color.r), thickness=-1)
 
-        if preview_enabled:
             print("Here is a preview of your image, click it then press any key to start!")
             show_image(preview)
             cv2.imwrite("preview.png", preview)
-    elif preview_enabled:
-        print("Preview unavailable because OpenCV/Numpy could not be loaded. Import will continue.")
-    
+        else:
+            print("Preview unavailable because OpenCV/Numpy could not be loaded. Import will continue.")
+
     # Finding the game PID
     pid, profile = get_pid(game_key, pid_override)
     if pid == -1:
         return
 
-    if layer_count_address:
-        if layer_count_value:
-            current_livery_count = int(layer_count_value)
-            print("Manual layer count address 0x{0:x}; using template layer count {1}".format(layer_count_address, current_livery_count))
-        elif game_key == "fh6":
-            raw_count = read_process_memory(pid, layer_count_address, 2)
-            current_livery_count = int.from_bytes(raw_count, byteorder=sys.byteorder) if len(raw_count) == 2 else 0
-            print("Manual FH6 layer count address 0x{0:x} -> {1}".format(layer_count_address, current_livery_count))
+    try:
+        if layer_count_address:
+            if layer_count_value:
+                current_livery_count = int(layer_count_value)
+                print("Manual layer count address 0x{0:x}; using template layer count {1}".format(layer_count_address, current_livery_count))
+            elif game_key == "fh6":
+                raw_count = read_process_memory(pid, layer_count_address, 2)
+                current_livery_count = int.from_bytes(raw_count, byteorder=sys.byteorder) if len(raw_count) == 2 else 0
+                print("Manual FH6 layer count address 0x{0:x} -> {1}".format(layer_count_address, current_livery_count))
+            else:
+                current_livery_count = read_int(pid, layer_count_address)
+                print("Manual layer count address 0x{0:x} -> {1}".format(layer_count_address, current_livery_count))
+            if not layer_table_address:
+                table_pointer_field = layer_count_address + FH6_DISCOVERED_TABLE_POINTER_DELTA
+                layer_table_address = dereference_pointer(pid, table_pointer_field)
+                print("Manual table pointer field 0x{0:x} -> 0x{1:x}".format(table_pointer_field, layer_table_address))
+            cLiveryLayerTable = layer_table_address
         else:
-            current_livery_count = read_int(pid, layer_count_address)
-            print("Manual layer count address 0x{0:x} -> {1}".format(layer_count_address, current_livery_count))
-        if not layer_table_address:
-            table_pointer_field = layer_count_address + FH6_DISCOVERED_TABLE_POINTER_DELTA
-            layer_table_address = dereference_pointer(pid, table_pointer_field)
-            print("Manual table pointer field 0x{0:x} -> 0x{1:x}".format(table_pointer_field, layer_table_address))
-        cLiveryLayerTable = layer_table_address
-    else:
-        # Calculate the pointer chain to the cLiveryLayerTable
-        cLivery = calculate_CLivery(pid, profile)
-        if cLivery == -1:
+            # Calculate the pointer chain to the cLiveryLayerTable
+            cLivery = calculate_CLivery(pid, profile)
+            if cLivery == -1:
+                return
+            print("CLivery found at {0:x}".format(cLivery))
+            cLiveryGroup = dereference_pointer(pid, cLivery + profile.livery_group_offset)
+            if cLiveryGroup == 0:
+                print("cLiveryGroup is invalid...")
+                print("You are probably not in `Create Vinyl Group` menu...")
+                return
+            print("CLiveryGroup found at {0:x}".format(cLiveryGroup))
+            current_livery_count = read_int(pid, cLiveryGroup + profile.livery_count_offset)
+            cLiveryLayerTable = dereference_pointer(pid, cLiveryGroup + profile.layer_table_offset)
+
+        # If we have less than 100 shapes, user has likely made a mistake
+        if current_livery_count < 100:
+            print("READ THE INSTRUCTIONS")
+            print("You must load a vinyl group (ALL SPHERES) with your desired shape count (minimum 100) first!")
+            print("500, 1000, 1500, 2000 or 3000 is recommended")
+            print("Make sure to ungroup the vinyl before starting 1also!")
             return
-        print("CLivery found at {0:x}".format(cLivery))
-        cLiveryGroup = dereference_pointer(pid, cLivery + profile.livery_group_offset)
-        if cLiveryGroup == 0:
-            print("cLiveryGroup is invalid...")
-            print("You are probably not in `Create Vinyl Group` menu...")
+
+        if cLiveryLayerTable == 0:
+            print("cLiveryLayer table is invalid...")
+            print("You are probably not in `Create Vinyl Group` menu..")
             return
-        print("CLiveryGroup found at {0:x}".format(cLiveryGroup))
-        current_livery_count = read_int(pid, cLiveryGroup + profile.livery_count_offset)
-        cLiveryLayerTable = dereference_pointer(pid, cLiveryGroup + profile.layer_table_offset)
+        print("CLiveryLayer table found at {0:x}".format(cLiveryLayerTable))
 
-    # If we have less than 100 shapes, user has likely made a mistake
-    if current_livery_count < 100:
-        print("READ THE INSTRUCTIONS")
-        print("You must load a vinyl group (ALL SPHERES) with your desired shape count (minimum 100) first!")
-        print("500, 1000, 1500, 2000 or 3000 is recommended")
-        print("Make sure to ungroup the vinyl before starting 1also!")
-        return
+        # FH recalculates the saved vinyl/group bounds from mask layers. Without
+        # these boundary masks the design can look correct in the editor but save
+        # with a blank cover, paste blank onto the car, or recover only after the
+        # user manually moves the group.
+        min_x, min_y, max_x, max_y = 0.0, 0.0, float(image_w), float(image_h)
+        for sh in shapes:
+            if sh.type_id == RECTANGLE and sh.x == int(image_w // 2) and sh.y == int(image_h // 2):
+                continue
+            span = max(float(sh.w), float(sh.h)) * (1.0 + abs(float(getattr(sh, "skew", 0.0)))) + 2.0
+            min_x = min(min_x, float(sh.x) - span)
+            max_x = max(max_x, float(sh.x) + span)
+            min_y = min(min_y, float(sh.y) - span)
+            max_y = max(max_y, float(sh.y) + span)
+        pad_l = max(float(image_w // 2), math.ceil(max(0.0, -min_x)) + 4.0)
+        pad_r = max(float(image_w // 2), math.ceil(max(0.0, max_x - float(image_w))) + 4.0)
+        pad_t = max(float(image_h // 2), math.ceil(max(0.0, -min_y)) + 4.0)
+        pad_b = max(float(image_h // 2), math.ceil(max(0.0, max_y - float(image_h))) + 4.0)
+        full_w = float(image_w) + pad_l + pad_r
+        full_h = float(image_h) + pad_t + pad_b
+        cx_h = float(image_w) * 0.5 + (pad_r - pad_l) * 0.5
+        cy_v = float(image_h) * 0.5 + (pad_b - pad_t) * 0.5
+        boundary_masks = [
+            Shape(1, -pad_l * 0.5, cy_v, pad_l, full_h, 0, Color(0, 0, 0, 255), True),
+            Shape(1, float(image_w) + pad_r * 0.5, cy_v, pad_r, full_h, 0, Color(0, 0, 0, 255), True),
+            Shape(1, cx_h, -pad_t * 0.5, full_w, pad_t, 0, Color(0, 0, 0, 255), True),
+            Shape(1, cx_h, float(image_h) + pad_b * 0.5, full_w, pad_b, 0, Color(0, 0, 0, 255), True),
+        ]
+        reserved_mask_layers = len(boundary_masks)
+        drawable_capacity = max(0, min(int(current_livery_count), 3000) - reserved_mask_layers)
 
-    if cLiveryLayerTable == 0:
-        print("cLiveryLayer table is invalid...")
-        print("You are probably not in `Create Vinyl Group` menu..")
-        return
-    print("CLiveryLayer table found at {0:x}".format(cLiveryLayerTable))
+        if len(shapes) > drawable_capacity:
+            print(
+                "Geometry has {} drawable layers but FH bounds reserve {} layers; trimming to {} drawable layers.".format(
+                    len(shapes), reserved_mask_layers, drawable_capacity
+                )
+            )
+            shapes = shapes[:drawable_capacity]
 
-    # FH recalculates the saved vinyl/group bounds from mask layers. Without
-    # these boundary masks the design can look correct in the editor but save
-    # with a blank cover, paste blank onto the car, or recover only after the
-    # user manually moves the group.
-    min_x, min_y, max_x, max_y = 0.0, 0.0, float(image_w), float(image_h)
-    for sh in shapes:
-        if sh.type_id == RECTANGLE and sh.x == int(image_w // 2) and sh.y == int(image_h // 2):
-            continue
-        span = max(float(sh.w), float(sh.h)) * (1.0 + abs(float(getattr(sh, "skew", 0.0)))) + 2.0
-        min_x = min(min_x, float(sh.x) - span)
-        max_x = max(max_x, float(sh.x) + span)
-        min_y = min(min_y, float(sh.y) - span)
-        max_y = max(max_y, float(sh.y) + span)
-    pad_l = max(float(image_w // 2), math.ceil(max(0.0, -min_x)) + 4.0)
-    pad_r = max(float(image_w // 2), math.ceil(max(0.0, max_x - float(image_w))) + 4.0)
-    pad_t = max(float(image_h // 2), math.ceil(max(0.0, -min_y)) + 4.0)
-    pad_b = max(float(image_h // 2), math.ceil(max(0.0, max_y - float(image_h))) + 4.0)
-    full_w = float(image_w) + pad_l + pad_r
-    full_h = float(image_h) + pad_t + pad_b
-    cx_h = float(image_w) * 0.5 + (pad_r - pad_l) * 0.5
-    cy_v = float(image_h) * 0.5 + (pad_b - pad_t) * 0.5
-    boundary_masks = [
-        Shape(1, -pad_l * 0.5, cy_v, pad_l, full_h, 0, Color(0, 0, 0, 255), True),
-        Shape(1, float(image_w) + pad_r * 0.5, cy_v, pad_r, full_h, 0, Color(0, 0, 0, 255), True),
-        Shape(1, cx_h, -pad_t * 0.5, full_w, pad_t, 0, Color(0, 0, 0, 255), True),
-        Shape(1, cx_h, float(image_h) + pad_b * 0.5, full_w, pad_b, 0, Color(0, 0, 0, 255), True),
-    ]
-    reserved_mask_layers = len(boundary_masks)
-    drawable_capacity = max(0, min(int(current_livery_count), 3000) - reserved_mask_layers)
+        shapes.extend(boundary_masks)
 
-    if len(shapes) > drawable_capacity:
         print(
-            "Geometry has {} drawable layers but FH bounds reserve {} layers; trimming to {} drawable layers.".format(
-                len(shapes), reserved_mask_layers, drawable_capacity
+            "Drawable layers to import: {} + {} FH bounds layers / template layers: {}".format(
+                max(0, len(shapes) - reserved_mask_layers),
+                reserved_mask_layers,
+                current_livery_count,
             )
         )
-        shapes = shapes[:drawable_capacity]
 
-    shapes.extend(boundary_masks)
+        # Enumerate every template slot. Any unused slot is hidden so larger templates
+        # do not leave their original spheres visible after importing smaller JSON.
+        clear_shape = Shape(1, 0, 0, 0, 0, 0, Color(0, 0, 0, 0), False)
+        for i in range(current_livery_count):
+            shape = shapes[i] if i < len(shapes) else clear_shape
+            if i == 0 or (i + 1) % 100 == 0 or i + 1 == current_livery_count:
+                print("Writing layer {}/{}".format(i + 1, current_livery_count), flush=True)
+            if not draw_memory_shape(pid, profile, shape, i, cLiveryLayerTable, current_livery_count):
+                return
 
-    print(
-        "Drawable layers to import: {} + {} FH bounds layers / template layers: {}".format(
-            max(0, len(shapes) - reserved_mask_layers),
-            reserved_mask_layers,
-            current_livery_count,
-        )
-    )
-    
-    # Enumerate every template slot. Any unused slot is hidden so larger templates
-    # do not leave their original spheres visible after importing smaller JSON.
-    clear_shape = Shape(1, 0, 0, 0, 0, 0, Color(0, 0, 0, 0), False)
-    for i in range(current_livery_count):
-        shape = shapes[i] if i < len(shapes) else clear_shape
-        if i == 0 or (i + 1) % 100 == 0 or i + 1 == current_livery_count:
-            print("Writing layer {}/{}".format(i + 1, current_livery_count), flush=True)
-        if not draw_memory_shape(pid, profile, shape, i, cLiveryLayerTable, current_livery_count):
-            return
-    
-    print("DONE!")
+        print("DONE!")
 
-    # Show the background color as the ideal car color in HSV format
-    h,s,v = colorsys.rgb_to_hsv(bg_r / float(255), bg_g / float(255), bg_b / float(255))
-    print("The ideal background color for the car is:\n{:.2f},{:.2f},{:.2f}".format(h,s,v))
+        # Show the background color as the ideal car color in HSV format
+        h,s,v = colorsys.rgb_to_hsv(bg_r / float(255), bg_g / float(255), bg_b / float(255))
+        print("The ideal background color for the car is:\n{:.2f},{:.2f},{:.2f}".format(h,s,v))
+    finally:
+        close_process(pid)
 
 def parse_args(args):
     parser = argparse.ArgumentParser(description="Import generated geometry into Forza Horizon vinyl editor.")
@@ -465,7 +474,10 @@ def main(args):
     if parsed.diagnose:
         pid, profile = get_pid(parsed.game, parsed.pid)
         if pid != -1:
-            diagnose_livery(pid, profile)
+            try:
+                diagnose_livery(pid, profile)
+            finally:
+                close_process(pid)
         return
     if not parsed.geometry_path:
         print("You must drag in a generated geometry .json file!")

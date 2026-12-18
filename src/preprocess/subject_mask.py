@@ -8,6 +8,7 @@ import json
 import os
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,15 @@ BUNDLED_MODELS_DIR = RESOURCE_ROOT / "assets" / "models"
 SUBJECT_MASKS_DIR = DATA_ROOT / "runtime" / "subject-masks"
 U2NETP_FILENAME = "u2netp.onnx"
 DEFAULT_U2NETP_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx"
+U2NETP_SHA256 = "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"
 _MIN_MODEL_BYTES = 100 * 1024
+_MAX_MODEL_BYTES = 20 * 1024 * 1024
+_TRUSTED_MODEL_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "huggingface.co",
+    "raw.githubusercontent.com",
+})
 
 _ONNX_NET_LOCK = threading.Lock()
 _ONNX_NET_CACHE: dict[str, Any] = {}
@@ -93,6 +102,20 @@ def _meta_path_for(auto_path: Path) -> Path:
     return auto_path.with_suffix(".json")
 
 
+def _is_trusted_model_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    return parsed.hostname.lower() in _TRUSTED_MODEL_HOSTS
+
+
+class _TrustedModelRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_trusted_model_url(newurl):
+            raise urllib.error.URLError(f"Untrusted model redirect target: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _ensure_u2netp_model(
     models_dir: Path | None = None,
     *,
@@ -111,17 +134,40 @@ def _ensure_u2netp_model(
         return None
 
     url = os.environ.get("FORZA_PAINTER_U2NETP_URL", "").strip() or DEFAULT_U2NETP_URL
+    if not _is_trusted_model_url(url):
+        return None
+
     with _DOWNLOAD_LOCK:
         if target.is_file() and target.stat().st_size >= _MIN_MODEL_BYTES:
             return target
-        tmp = target.with_name(f"{target.stem}.{os.getpid()}.tmp.onnx")
+        tmp = target.with_name(f"{target.stem}.{os.getpid()}.{threading.get_ident()}.tmp.onnx")
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
-            with urllib.request.urlopen(url, timeout=15) as resp:
-                data = resp.read()
-            if len(data) < _MIN_MODEL_BYTES:
+            opener = urllib.request.build_opener(_TrustedModelRedirectHandler())
+            hasher = hashlib.sha256()
+            total = 0
+            with opener.open(url, timeout=15) as resp:
+                final_url = resp.geturl()
+                if final_url and not _is_trusted_model_url(final_url):
+                    return None
+                with tmp.open("wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _MAX_MODEL_BYTES:
+                            raise ValueError(
+                                f"ONNX model download exceeded {_MAX_MODEL_BYTES} bytes cap"
+                            )
+                        hasher.update(chunk)
+                        fh.write(chunk)
+            if total < _MIN_MODEL_BYTES:
+                tmp.unlink(missing_ok=True)
                 return None
-            tmp.write_bytes(data)
+            if hasher.hexdigest().lower() != U2NETP_SHA256:
+                tmp.unlink(missing_ok=True)
+                return None
             os.replace(str(tmp), str(target))
             return target
         except (OSError, urllib.error.URLError, ValueError):
@@ -154,8 +200,9 @@ def _detect_subject_mask_onnx(bgr: np.ndarray, model_path: Path) -> np.ndarray |
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
         normed = (resized - mean) / std
         blob = np.transpose(normed, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
-        net.setInput(blob)
-        out = net.forward()
+        with _ONNX_NET_LOCK:
+            net.setInput(blob)
+            out = net.forward()
         pred = np.squeeze(np.asarray(out, dtype=np.float32))
         if pred.ndim == 3:
             pred = pred[0]

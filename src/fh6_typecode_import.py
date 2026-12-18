@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from functools import lru_cache
 import json
+import os
 import re
 import struct
+import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
+
+from app_paths import RESOURCE_ROOT
 
 
 PROCESS_QUERY_INFORMATION = 0x0400
@@ -22,7 +27,11 @@ GROUPED_SAFE_LAYER_SIZE = 0xC0
 MIN_IMPORT_READ_SIZE = 0x7C
 CLEAR_REQUIRED_SIZE = 0x80
 ROOT = Path(__file__).resolve().parent
-FONT_REGISTRY_PATH = ROOT / "data" / "fh6_font_registry.json"
+FONT_REGISTRY_PATH = (
+    ROOT / "data" / "fh6_font_registry.json"
+    if (ROOT / "data" / "fh6_font_registry.json").exists()
+    else RESOURCE_ROOT / "data" / "fh6_font_registry.json"
+)
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.OpenProcess.restype = wintypes.HANDLE
@@ -258,6 +267,7 @@ def parse_numeric_int(value):
     return None
 
 
+@lru_cache(maxsize=1)
 def load_font_registry():
     if not FONT_REGISTRY_PATH.exists():
         return {}
@@ -722,16 +732,36 @@ def main():
     if args.limit is not None:
         shapes = shapes[: args.limit]
     table = parse_int(args.table)
+    template_count = int(args.template_count) if args.template_count is not None else None
+    if template_count is not None and template_count < 0:
+        raise ValueError(f"--template-count must be non-negative, got {template_count}")
+
+    # Validate all target indices BEFORE opening/writing game memory.
+    planned_targets = []
+    used_indices = set()
+    for target_idx, item in enumerate(shapes):
+        idx = target_idx if args.compact_supported_layers else int(item["index"])
+        if idx < 0:
+            raise ValueError(f"Target layer index {idx} is negative")
+        if template_count is not None and idx >= template_count:
+            raise ValueError(
+                f"Target layer index {idx} out of bounds for template_count={template_count}"
+            )
+        if args.clear_unused and template_count is None:
+            raise ValueError("--clear-unused requires --template-count")
+        used_indices.add(idx)
+        planned_targets.append((target_idx, idx, item))
+
     handle = open_process(args.pid, args.write)
     backup_layers = []
     report_layers = []
     failures = []
     partial_clears = []
+    staged_imports = []
+    staged_clears = []
     try:
-        used_indices = set()
-        for target_idx, item in enumerate(shapes):
-            idx = target_idx if args.compact_supported_layers else item["index"]
-            used_indices.add(idx)
+        # Phase 1: Snapshot all target layers (and unused layers to clear).
+        for target_idx, idx, item in planned_targets:
             ptr = ptr_at(handle, table, idx)
             before, before_size = read_layer_blob(handle, ptr)
             if len(before) < MIN_IMPORT_READ_SIZE:
@@ -753,6 +783,74 @@ def main():
                 "decoded": decode(before) if len(before) >= 0xB0 else decode_partial(before),
                 "partial": len(before) < FULL_LAYER_SIZE,
             })
+            staged_imports.append((target_idx, idx, item, ptr, before, before_size))
+
+        if args.clear_unused:
+            if not template_count:
+                raise ValueError("--clear-unused requires --template-count")
+            first_clear = None
+            for idx in range(template_count):
+                if idx in used_indices:
+                    continue
+                if first_clear is None:
+                    first_clear = idx
+                ptr = ptr_at(handle, table, idx)
+                before, before_size = read_layer_blob(handle, ptr)
+                partial = False
+                if len(before) != FULL_LAYER_SIZE:
+                    prefix = try_read_memory(handle, ptr, CLEAR_REQUIRED_SIZE)
+                    if len(prefix) >= CLEAR_REQUIRED_SIZE:
+                        before = prefix
+                        before_size = len(prefix)
+                        partial = True
+                    else:
+                        failure = {
+                            "phase": "clear",
+                            "index": idx,
+                            "ptr": hx(ptr),
+                            "reason": f"unreadable layer clear prefix, full read {len(before)} bytes, prefix read {len(prefix)} bytes",
+                        }
+                        failures.append(failure)
+                        if idx == first_clear or (idx + 1) % 100 == 0 or idx == template_count - 1:
+                            log(f"FAILED clear unused layer {idx + 1}/{template_count}: {failure['reason']} ptr={hx(ptr)}")
+                        continue
+                if partial:
+                    partial_clears.append({
+                        "phase": "clear",
+                        "index": idx,
+                        "ptr": hx(ptr),
+                        "reason": f"full layer read crossed unreadable memory; cleared writable prefix {len(before)} bytes",
+                    })
+                    backup_layers.append({"index": idx, "ptr": hx(ptr), "read_size": before_size, "raw_hex": before.hex(), "decoded": decode_partial(before), "partial": True})
+                else:
+                    backup_layers.append({
+                        "index": idx,
+                        "ptr": hx(ptr),
+                        "read_size": before_size,
+                        "raw_hex": before.hex(),
+                        "decoded": decode(before) if len(before) >= 0xB0 else decode_partial(before),
+                        "partial": len(before) < FULL_LAYER_SIZE,
+                    })
+                staged_clears.append((idx, ptr, partial, first_clear))
+
+        # Phase 2: Persist backup atomically BEFORE writing any layer to game memory.
+        backup = {
+            "format": "fh6_typecode_json_import_backup_v1",
+            "pid": args.pid,
+            "table": args.table,
+            "source_json": args.json,
+            "layers": backup_layers,
+        }
+        backup_path = Path(args.backup)
+        backup_tmp = backup_path.with_name(
+            f"{backup_path.stem}.{os.getpid()}.{threading.get_ident()}.tmp{backup_path.suffix or '.json'}"
+        )
+        backup_tmp.write_text(json.dumps(backup, indent=2), encoding="utf-8")
+        os.replace(str(backup_tmp), str(backup_path))
+        log(f"backup: {args.backup}")
+
+        # Phase 3: Apply writes now that the full pre-write backup is safely on disk.
+        for target_idx, idx, item, ptr, before, before_size in staged_imports:
             writes = [
                 (0x18, struct.pack("<ff", item["x"], item["y"])),
                 (0x28, struct.pack("<ff", item["sx"], item["sy"])),
@@ -785,9 +883,8 @@ def main():
                     f"({target_idx + 1}/{len(shapes)}) code={item['type_code']} "
                     f"word=0x{item['shape_word']:04x} byte={item['shape_byte']} page={item['page_byte']}"
                 )
-        if args.clear_unused:
-            if not args.template_count:
-                raise ValueError("--clear-unused requires --template-count")
+
+        if staged_clears:
             clear_writes = [
                 (0x18, struct.pack("<ff", 0.0, 0.0)),
                 (0x28, struct.pack("<ff", 0.001, 0.001)),
@@ -796,60 +893,16 @@ def main():
                 (0x74, bytes([0, 0, 0, 0])),
                 (0x78, b"\x00"),
             ]
-            first_clear = None
-            for idx in range(int(args.template_count)):
-                if idx in used_indices:
-                    continue
-                if first_clear is None:
-                    first_clear = idx
-                ptr = ptr_at(handle, table, idx)
-                before, before_size = read_layer_blob(handle, ptr)
-                partial = False
-                if len(before) != FULL_LAYER_SIZE:
-                    prefix = try_read_memory(handle, ptr, CLEAR_REQUIRED_SIZE)
-                    if len(prefix) >= CLEAR_REQUIRED_SIZE:
-                        before = prefix
-                        before_size = len(prefix)
-                        partial = True
-                    else:
-                        failure = {
-                            "phase": "clear",
-                            "index": idx,
-                            "ptr": hx(ptr),
-                            "reason": f"unreadable layer clear prefix, full read {len(before)} bytes, prefix read {len(prefix)} bytes",
-                        }
-                        failures.append(failure)
-                        if idx == first_clear or (idx + 1) % 100 == 0 or idx == int(args.template_count) - 1:
-                            log(f"FAILED clear unused layer {idx + 1}/{args.template_count}: {failure['reason']} ptr={hx(ptr)}")
-                        continue
-                if partial:
-                    partial_item = {
-                        "phase": "clear",
-                        "index": idx,
-                        "ptr": hx(ptr),
-                        "reason": f"full layer read crossed unreadable memory; cleared writable prefix {len(before)} bytes",
-                    }
-                    partial_clears.append(partial_item)
-                    backup_layers.append({"index": idx, "ptr": hx(ptr), "read_size": before_size, "raw_hex": before.hex(), "decoded": decode_partial(before), "partial": True})
-                else:
-                    backup_layers.append({
-                        "index": idx,
-                        "ptr": hx(ptr),
-                        "read_size": before_size,
-                        "raw_hex": before.hex(),
-                        "decoded": decode(before) if len(before) >= 0xB0 else decode_partial(before),
-                        "partial": len(before) < FULL_LAYER_SIZE,
-                    })
+            for idx, ptr, partial, first_clear in staged_clears:
                 for offset, raw in clear_writes:
                     write_memory(handle, ptr + offset, raw, args.write)
                 if partial:
-                    log(f"{'cleared' if args.write else 'would clear'} unreadable-tail layer {idx + 1}/{args.template_count}: writable prefix only")
-                elif idx == first_clear or (idx + 1) % 100 == 0 or idx == int(args.template_count) - 1:
-                    log(f"{'cleared' if args.write else 'would clear'} unused layer {idx + 1}/{args.template_count}")
+                    log(f"{'cleared' if args.write else 'would clear'} unreadable-tail layer {idx + 1}/{template_count}: writable prefix only")
+                elif idx == first_clear or (idx + 1) % 100 == 0 or idx == template_count - 1:
+                    log(f"{'cleared' if args.write else 'would clear'} unused layer {idx + 1}/{template_count}")
     finally:
         close_handle(handle)
 
-    backup = {"format": "fh6_typecode_json_import_backup_v1", "pid": args.pid, "table": args.table, "source_json": args.json, "layers": backup_layers}
     report = {
         "format": "fh6_typecode_json_import_report_v1",
         "pid": args.pid,
@@ -871,9 +924,7 @@ def main():
         "failures": failures,
         "layers": report_layers,
     }
-    Path(args.backup).write_text(json.dumps(backup, indent=2), encoding="utf-8")
     Path(args.report).write_text(json.dumps(report, indent=2), encoding="utf-8")
-    log(f"backup: {args.backup}")
     log(f"report: {args.report}")
     log(f"failures: {len(failures)}")
 

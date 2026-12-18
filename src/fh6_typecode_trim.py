@@ -112,6 +112,16 @@ def main():
         old_cap = struct.unpack_from("<Q", before, TABLE_CAP_OFF)[0]
         table = parse_int(args.table) if args.table else old_begin
         old_vector_count = (old_end - old_begin) // 8 if old_end >= old_begin else None
+        new_count = int(args.new_count)
+        if not (0 <= new_count <= old_u16):
+            raise ValueError(
+                f"new_count={new_count} out of valid range [0, {old_u16}]"
+            )
+        new_end = table + new_count * 8
+        if args.trim_vector_end and new_end > old_cap:
+            raise ValueError(
+                f"new_table_end={hx(new_end)} exceeds table capacity={hx(old_cap)}"
+            )
         payload = {
             "format": "fh6_trim_group_count_backup_v1",
             "pid": args.pid,
@@ -119,22 +129,21 @@ def main():
             "count_offset": hx(COUNT_OFF),
             "old_count_u16": old_u16,
             "old_count_u32_at_count_offset": old_u32,
-            "new_count": args.new_count,
+            "new_count": new_count,
             "old_table_begin": hx(old_begin),
             "old_table_end": hx(old_end),
             "old_table_capacity": hx(old_cap),
             "old_vector_count": old_vector_count,
-            "new_table_end": hx(table + int(args.new_count) * 8),
+            "new_table_end": hx(new_end),
             "header_size": HEADER_SIZE,
             "header_raw_hex": before.hex(),
         }
         Path(args.backup).write_text(json.dumps(payload, indent=2), encoding="utf-8")
         log(f"backup: {args.backup}")
-        raw = struct.pack("<H", int(args.new_count))
+        raw = struct.pack("<H", new_count)
         write_memory(handle, group + COUNT_OFF, raw, args.write)
-        log(f"{'wrote' if args.write else 'would write'} count {old_u16} -> {args.new_count} at {hx(group + COUNT_OFF)}")
+        log(f"{'wrote' if args.write else 'would write'} count {old_u16} -> {new_count} at {hx(group + COUNT_OFF)}")
         if args.trim_vector_end:
-            new_end = table + int(args.new_count) * 8
             write_memory(handle, group + TABLE_END_OFF, struct.pack("<Q", new_end), args.write)
             log(
                 f"{'wrote' if args.write else 'would write'} table end "

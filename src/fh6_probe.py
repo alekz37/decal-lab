@@ -15,7 +15,7 @@ import psutil
 
 from app_paths import ROOT, SOURCE_DIR
 from game_profiles import get_profile
-from native import dereference_pointer, get_base_address, read_int, read_process_memory
+from native import close_process, dereference_pointer, get_base_address, read_int, read_process_memory
 from utils import parse_int
 
 
@@ -1425,63 +1425,66 @@ def main():
     ]
     if sum(1 for item in snapshot_modes if item) > 1:
         parser.error("Use only one snapshot/compare mode at a time.")
-    if args.save_memory_snapshot:
-        save_memory_snapshot(args.pid, args.layer_count, args.limit_mb, args.progress_every, args.save_memory_snapshot)
-        return
-    if args.compare_memory_snapshot:
-        compare_memory_snapshot(
-            args.pid,
-            args.layer_count,
-            args.max_matches,
-            args.compare_memory_snapshot,
-            args.write_candidates,
-            args.intersect_candidates,
-        )
-        return
-    if args.save_count_snapshot:
-        save_count_snapshot(
-            args.pid,
-            args.layer_count,
-            args.limit_mb,
-            args.max_matches,
-            args.progress_every,
-            args.save_count_snapshot,
-        )
-        return
-    if args.compare_count_snapshot:
-        compare_count_snapshot(
-            args.pid,
-            args.layer_count,
-            args.limit_mb,
-            args.max_matches,
-            args.progress_every,
-            args.compare_count_snapshot,
-        )
-        return
-    if args.inspect_count:
-        inspect_count_address(args.pid, profile, args.inspect_count, args.layer_count, args.inspect_radius, args.blob_size)
-        return
-    if args.auto_locate:
-        located = auto_locate_count_table(
-            args.pid,
-            profile,
-            args.layer_count,
-            args.limit_mb,
-            args.max_matches,
-            args.progress_every,
-            args.inspect_radius,
-            args.write_session,
-            args.max_seconds,
-        )
-        if located is None:
-            sys.exit(2)
-        return
-    if args.inspect_table:
-        print(f"Process: {psutil.Process(args.pid).name()} pid={args.pid}")
-        print(f"Base: 0x{get_base_address(args.pid):x}")
-        inspect_table(args.pid, args.inspect_table, args.layer_count, args.blob_size, args.inspect_layers, args.inspect_start)
-        return
-    probe_count(args.pid, profile, args.layer_count, args.limit_mb, args.max_matches, args.max_seconds, args.progress_every)
+    try:
+        if args.save_memory_snapshot:
+            save_memory_snapshot(args.pid, args.layer_count, args.limit_mb, args.progress_every, args.save_memory_snapshot)
+            return
+        if args.compare_memory_snapshot:
+            compare_memory_snapshot(
+                args.pid,
+                args.layer_count,
+                args.max_matches,
+                args.compare_memory_snapshot,
+                args.write_candidates,
+                args.intersect_candidates,
+            )
+            return
+        if args.save_count_snapshot:
+            save_count_snapshot(
+                args.pid,
+                args.layer_count,
+                args.limit_mb,
+                args.max_matches,
+                args.progress_every,
+                args.save_count_snapshot,
+            )
+            return
+        if args.compare_count_snapshot:
+            compare_count_snapshot(
+                args.pid,
+                args.layer_count,
+                args.limit_mb,
+                args.max_matches,
+                args.progress_every,
+                args.compare_count_snapshot,
+            )
+            return
+        if args.inspect_count:
+            inspect_count_address(args.pid, profile, args.inspect_count, args.layer_count, args.inspect_radius, args.blob_size)
+            return
+        if args.auto_locate:
+            located = auto_locate_count_table(
+                args.pid,
+                profile,
+                args.layer_count,
+                args.limit_mb,
+                args.max_matches,
+                args.progress_every,
+                args.inspect_radius,
+                args.write_session,
+                args.max_seconds,
+            )
+            if located is None:
+                sys.exit(2)
+            return
+        if args.inspect_table:
+            print(f"Process: {psutil.Process(args.pid).name()} pid={args.pid}")
+            print(f"Base: 0x{get_base_address(args.pid):x}")
+            inspect_table(args.pid, args.inspect_table, args.layer_count, args.blob_size, args.inspect_layers, args.inspect_start)
+            return
+        probe_count(args.pid, profile, args.layer_count, args.limit_mb, args.max_matches, args.max_seconds, args.progress_every)
+    finally:
+        close_process(args.pid)
 
 
 if __name__ == "__main__":

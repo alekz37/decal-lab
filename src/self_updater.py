@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -43,6 +44,10 @@ _VERSIONED_EXE_RE = re.compile(
     r"^(forza-painter-fh6-enhanced-v)\d+\.\d+(?:\.\d+)?(\.exe)$",
     re.IGNORECASE,
 )
+
+_SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+_SAFE_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DEFAULT_URLOPEN = urllib.request.urlopen
 
 _PRESERVED_ROOT_ENTRIES = frozenset({
     "runtime",
@@ -85,6 +90,37 @@ def is_trusted_github_url(url: str) -> bool:
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         return False
     return parsed.hostname.lower() in TRUSTED_UPDATE_HOSTS
+
+
+class TrustedGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Enforce ``is_trusted_github_url`` on every HTTP redirect hop."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_trusted_github_url(newurl):
+            raise ValueError(f"Untrusted redirect target: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_trusted_github_url(request: urllib.request.Request, timeout: int):
+    url = request.full_url if hasattr(request, "full_url") else str(request)
+    if not is_trusted_github_url(url):
+        raise ValueError(f"Untrusted update URL: {url}")
+    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    opener = urllib.request.build_opener(TrustedGitHubRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
+def _sanitize_asset_name(name: str, fallback: str) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return fallback
+    if ".." in raw or "/" in raw or "\\" in raw or ":" in raw:
+        raise ValueError(f"Unsafe update asset name: {name!r}")
+    base = Path(raw).name
+    if base != raw or not _SAFE_ASSET_NAME_RE.fullmatch(base):
+        raise ValueError(f"Unsafe update asset name: {name!r}")
+    return base
 
 
 def detect_install_mode(root: Path = ROOT, frozen: bool | None = None) -> str:
@@ -171,7 +207,7 @@ def _fetch_json(url: str, timeout: int = UPDATE_CHECK_TIMEOUT_SECONDS) -> dict[s
             "Accept": "application/vnd.github+json",
         },
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with open_trusted_github_url(request, timeout=timeout) as response:
         if not is_trusted_github_url(response.geturl()):
             raise ValueError(f"Untrusted redirect target: {response.geturl()}")
         payload = response.read(512 * 1024)
@@ -311,11 +347,14 @@ def download_update_asset(
     *,
     expected_size: int = 0,
     expected_sha256: str = "",
+    require_sha256: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
     timeout: int = UPDATE_DOWNLOAD_TIMEOUT_SECONDS,
 ) -> Path:
     if not is_trusted_github_url(url):
         raise ValueError(f"Untrusted update download URL: {url}")
+    if require_sha256 and not expected_sha256:
+        raise ValueError("Missing required SHA-256 digest for update download.")
 
     dest_path = Path(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -334,7 +373,7 @@ def download_update_asset(
     downloaded = 0
 
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_trusted_github_url(request, timeout=timeout) as response:
             final_url = response.geturl()
             if final_url and not is_trusted_github_url(final_url):
                 raise ValueError(f"Untrusted redirect target: {final_url}")
@@ -357,6 +396,12 @@ def download_update_asset(
     if downloaded <= 0:
         part_path.unlink(missing_ok=True)
         raise ValueError("Downloaded update file was empty.")
+
+    if expected_size and int(expected_size) > 0 and downloaded != int(expected_size):
+        part_path.unlink(missing_ok=True)
+        raise ValueError(
+            f"Downloaded update size mismatch (expected {int(expected_size)} bytes, got {downloaded} bytes)."
+        )
 
     if expected_sha256:
         actual = hasher.hexdigest().lower()
@@ -388,6 +433,8 @@ def resolve_frozen_target_exe(current_exe: Path, latest_version: str) -> tuple[P
     match = _VERSIONED_EXE_RE.match(current_exe.name)
     if match and latest_version:
         clean_ver = str(latest_version).strip().lstrip("vV")
+        if not _SEMVER_RE.fullmatch(clean_ver):
+            raise ValueError(f"Invalid update version string: {latest_version!r}")
         target = current_exe.with_name(f"{match.group(1)}{clean_ver}{match.group(2)}")
         remove_old = target.name.lower() != current_exe.name.lower()
         return target, remove_old
@@ -437,17 +484,28 @@ def safe_extract_zip(
     with zipfile.ZipFile(zip_path, "r") as zf:
         total_uncompressed = 0
         for member in zf.infolist():
-            if ":" in member.filename:
+            if ":" in member.filename or member.filename.startswith(("/", "\\")):
                 raise ValueError(f"Unsafe zip path detected: {member.filename}")
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise ValueError(f"Unsafe zip symlink detected: {member.filename}")
             member_path = (dest_dir / member.filename).resolve()
             if member_path != dest_resolved and dest_resolved not in member_path.parents:
                 raise ValueError(f"Unsafe zip path detected: {member.filename}")
-            total_uncompressed += max(0, int(member.file_size))
-            if total_uncompressed > max_total_bytes:
-                raise ValueError(
-                    f"Archive uncompressed size exceeds safety limit ({max_total_bytes} bytes)."
-                )
-        zf.extractall(dest_dir)
+            if member.is_dir():
+                member_path.mkdir(parents=True, exist_ok=True)
+                continue
+            member_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member, "r") as src, open(member_path, "wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total_uncompressed += len(chunk)
+                    if total_uncompressed > max_total_bytes:
+                        raise ValueError(
+                            f"Archive uncompressed size exceeds safety limit ({max_total_bytes} bytes)."
+                        )
+                    dst.write(chunk)
 
     entries = [p for p in dest_dir.iterdir() if not p.name.startswith("__MACOSX")]
     if len(entries) == 1 and entries[0].is_dir():
@@ -867,13 +925,14 @@ def install_and_restart(
         if not info.asset_url:
             raise ValueError("No downloadable Windows EXE asset found on the latest GitHub release.")
         _emit({"status": "downloading", "percent": 0.0, "downloaded": 0, "total": info.asset_size})
-        dl_name = info.asset_name or "update.exe"
+        dl_name = _sanitize_asset_name(info.asset_name, "update.exe")
         dl_path = stage_dir / dl_name
         download_update_asset(
             info.asset_url,
             dl_path,
             expected_size=info.asset_size,
             expected_sha256=info.asset_sha256,
+            require_sha256=True,
             on_progress=_progress_cb,
         )
         _emit({"status": "installing", "percent": 100.0})
@@ -935,13 +994,16 @@ def install_and_restart(
     # portable_zip
     if not info.asset_url:
         raise ValueError("No downloadable archive found for portable update.")
+    root.mkdir(parents=True, exist_ok=True)
+    _check_directory_writable(root)
     _emit({"status": "downloading", "percent": 0.0, "downloaded": 0, "total": info.asset_size})
-    zip_path = stage_dir / (info.asset_name or "update.zip")
+    zip_path = stage_dir / _sanitize_asset_name(info.asset_name, "update.zip")
     download_update_asset(
         info.asset_url,
         zip_path,
         expected_size=info.asset_size,
         expected_sha256=info.asset_sha256,
+        require_sha256=True,
         on_progress=_progress_cb,
     )
     _emit({"status": "installing", "percent": 100.0})

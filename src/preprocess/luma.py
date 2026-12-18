@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import cv2
 import numpy as np
 from pathlib import Path
@@ -14,7 +15,11 @@ def luma_band(image_path: str | Path, output_path: str | Path | None = None) -> 
     Returns the path to the preprocessed output file.
     """
     image_path = Path(image_path)
-    bgra = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
+    try:
+        raw = np.fromfile(str(image_path), dtype=np.uint8)
+    except OSError:
+        raw = np.empty(0, dtype=np.uint8)
+    bgra = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED) if raw.size > 0 else None
     if bgra is None:
         raise PreprocessError(f"failed to read image: {image_path}")
 
@@ -26,18 +31,18 @@ def luma_band(image_path: str | Path, output_path: str | Path | None = None) -> 
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Atomic write: write to a temp file first, then rename.
-    # This avoids leaving a partially-written file if the process crashes mid-write.
-    tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
-    ok = cv2.imwrite(str(tmp_path), result)
+    # Atomic write: encode in memory, write to a PID/TID-unique temp file, then replace.
+    # Avoids cv2.imwrite Unicode path failures on Windows and temp-file races.
+    ext = output_path.suffix or ".png"
+    ok, encoded = cv2.imencode(ext, result)
     if not ok:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise PreprocessError(f"failed to write preprocessed image: {output_path}")
+        raise PreprocessError(f"failed to encode preprocessed image: {output_path}")
 
+    tmp_path = output_path.with_name(
+        f"{output_path.stem}.{os.getpid()}.{threading.get_ident()}.tmp{ext}"
+    )
     try:
+        tmp_path.write_bytes(encoded.tobytes())
         os.replace(str(tmp_path), str(output_path))
     except OSError as exc:
         try:

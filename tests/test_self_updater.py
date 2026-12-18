@@ -256,6 +256,7 @@ def test_safe_extract_zip_blocks_zip_slip_and_installs_frozen_and_portable(tmp_p
         latest="2.1.0",
         asset_name="forza-painter-fh6-enhanced-v2.1.0.exe",
         asset_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/download/v2.1.0/app.exe",
+        asset_sha256=hashlib.sha256(exe_bytes).hexdigest(),
         install_mode="frozen_exe",
         can_auto_install=True,
     )
@@ -308,6 +309,7 @@ def test_safe_extract_zip_blocks_zip_slip_and_installs_frozen_and_portable(tmp_p
         latest="2.1.0",
         asset_name="update.zip",
         asset_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/download/v2.1.0/update.zip",
+        asset_sha256=hashlib.sha256(good_zip_bytes.getvalue()).hexdigest(),
         install_mode="portable_zip",
         can_auto_install=True,
     )
@@ -402,6 +404,7 @@ def test_frozen_updater_ps1_bom_non_ascii_and_execution(tmp_path, monkeypatch):
         latest="2.0.3",
         asset_name="forza-painter-fh6-enhanced-v2.0.3.exe",
         asset_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/download/v2.0.3/app.exe",
+        asset_sha256=hashlib.sha256(new_bytes).hexdigest(),
         install_mode="frozen_exe",
         can_auto_install=True,
     )

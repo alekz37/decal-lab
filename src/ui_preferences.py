@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any, Dict
 
@@ -90,10 +92,17 @@ def load_ui_preferences() -> Dict[str, Any]:
 
 
 def save_ui_preferences(prefs: Dict[str, Any]) -> None:
+    tmp_path = PREFERENCES_PATH.with_name(
+        f"{PREFERENCES_PATH.stem}.{os.getpid()}.{threading.get_ident()}.tmp.json"
+    )
     try:
         PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
         merged = _default_preferences()
         merged.update(prefs)
-        PREFERENCES_PATH.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        tmp_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        os.replace(str(tmp_path), str(PREFERENCES_PATH))
     except OSError:
-        pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass

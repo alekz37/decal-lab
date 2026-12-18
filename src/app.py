@@ -139,6 +139,10 @@ def parse_version_source(source):
 
 
 def fetch_text_url(url, timeout=UPDATE_CHECK_TIMEOUT_SECONDS):
+    from self_updater import is_trusted_github_url, open_trusted_github_url
+
+    if not is_trusted_github_url(url):
+        raise ValueError(f"Untrusted URL: {url}")
     request = urllib.request.Request(
         url,
         headers={
@@ -146,7 +150,10 @@ def fetch_text_url(url, timeout=UPDATE_CHECK_TIMEOUT_SECONDS):
             "Accept": "text/plain,*/*",
         },
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with open_trusted_github_url(request, timeout=timeout) as response:
+        final_url = response.geturl()
+        if final_url and not is_trusted_github_url(final_url):
+            raise ValueError(f"Untrusted redirect target: {final_url}")
         data = response.read(256 * 1024)
     return data.decode("utf-8", errors="replace")
 
@@ -521,11 +528,9 @@ def _typecode_preview_shapes(path):
     return _typecode_preview_shapes_from_payload(payload)
 
 
-def typecode_canvas_bounds(payload):
-    """Return preview-space bounds ``(min_x, min_y, width, height, coord_kind)`` for a typecode payload."""
+def _typecode_bounds_from_shapes(shapes, payload):
     from pixel_art_geometry import is_scaled_trace_payload
 
-    shapes = _typecode_preview_shapes_from_payload(payload)
     if not shapes:
         return None
     non_boundary = [item for item in shapes if item.get("mask_role") != "boundary"]
@@ -542,6 +547,12 @@ def typecode_canvas_bounds(payload):
     image_h = max(1, int(math.ceil(max_y - min_y)))
     coord_kind = "scaled_trace" if is_scaled_trace_payload(payload) else "live_fh6"
     return min_x, min_y, image_w, image_h, coord_kind
+
+
+def typecode_canvas_bounds(payload):
+    """Return preview-space bounds ``(min_x, min_y, width, height, coord_kind)`` for a typecode payload."""
+    shapes = _typecode_preview_shapes_from_payload(payload)
+    return _typecode_bounds_from_shapes(shapes, payload)
 
 
 def typecode_preview_type_code(shape):
@@ -648,15 +659,14 @@ def _rotated_points(cx, cy, width, height, degrees):
     return points
 
 
-def render_typecode_json(path, max_size=None):
+def _render_typecode_payload(payload, max_size=None):
     loaded = load_pillow()
     if not loaded:
         return None
     Image, ImageDraw = loaded
     try:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
         shapes = _typecode_preview_shapes_from_payload(payload)
-        bounds = typecode_canvas_bounds(payload)
+        bounds = _typecode_bounds_from_shapes(shapes, payload)
         if not shapes or not bounds:
             return None
         min_x, min_y, image_w, image_h, _coord_kind = bounds
@@ -702,14 +712,30 @@ def render_typecode_json(path, max_size=None):
         return None
 
 
+def render_typecode_json(path, max_size=None):
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return _render_typecode_payload(payload, max_size)
+
+
 def render_geometry_json(path, max_size=None):
-    typecode_preview = render_typecode_json(path, max_size)
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    typecode_preview = _render_typecode_payload(payload, max_size)
     if typecode_preview:
         return typecode_preview
-    rgba_preview = render_geometry_json_rgba(path, max_size)
+    try:
+        data = normalize_geometry_payload(payload)
+    except Exception:
+        return None
+    rgba_preview = render_geometry_json_rgba(path, max_size, _data=data)
     if rgba_preview:
         return rgba_preview
-    pillow_preview = render_geometry_json_pillow(path, max_size)
+    pillow_preview = render_geometry_json_pillow(path, max_size, _data=data)
     if pillow_preview:
         return pillow_preview
     loaded = load_cv2()
@@ -717,7 +743,6 @@ def render_geometry_json(path, max_size=None):
         return None
     cv2, np = loaded
     try:
-        data = load_normalized_geometry(path)
         shapes = data["shapes"]
         image_w, image_h = [int(v) for v in shapes[0]["data"][2:]]
         bg_r, bg_g, bg_b, bg_a = [int(v) for v in shapes[0]["color"]]
@@ -780,7 +805,7 @@ def render_geometry_json(path, max_size=None):
         return None
 
 
-def render_geometry_json_rgba(path, max_size=None):
+def render_geometry_json_rgba(path, max_size=None, _data=None):
     """Render geometry JSON with accurate per-pixel alpha blending and gradients."""
     loaded = load_pillow()
     if not loaded:
@@ -796,7 +821,7 @@ def render_geometry_json_rgba(path, max_size=None):
     except Exception:
         return None
     try:
-        data = load_normalized_geometry(path)
+        data = _data if _data is not None else load_normalized_geometry(path)
         shapes = data["shapes"]
         image_w, image_h = [int(v) for v in shapes[0]["data"][2:]]
         bg_r, bg_g, bg_b, bg_a = [int(v) for v in shapes[0]["color"]]
@@ -844,13 +869,13 @@ def render_geometry_json_rgba(path, max_size=None):
         return None
 
 
-def render_geometry_json_pillow(path, max_size=None):
+def render_geometry_json_pillow(path, max_size=None, _data=None):
     loaded = load_pillow()
     if not loaded:
         return None
     Image, ImageDraw = loaded
     try:
-        data = load_normalized_geometry(path)
+        data = _data if _data is not None else load_normalized_geometry(path)
         shapes = data["shapes"]
         image_w, image_h = [int(v) for v in shapes[0]["data"][2:]]
         bg_r, bg_g, bg_b, bg_a = [int(v) for v in shapes[0]["color"]]
