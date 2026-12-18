@@ -1,6 +1,13 @@
 // Batched rasterization, Multi-Scale Di Zenzo Color Structure Tensor,
 // progressive perceptual weights, contribution visibility, and post-pass color polish.
 
+#ifndef RED_WG_SIZE
+#define RED_WG_SIZE 256
+#endif
+
+#define TILE_CULL_BATCH 256
+#define TILE_CULL_WORDS 8
+
 __kernel void init_target_and_canvas(
     __global const uchar *target_rgba,
     __global float4 *target_lab,
@@ -286,14 +293,14 @@ __kernel void reduce_pixel_weight_sums(
 ) {
     int lid = get_local_id(0);
     int gid = get_group_id(0);
-    int stride = get_num_groups(0) * 256;
+    int stride = get_num_groups(0) * RED_WG_SIZE;
 
-    __local float l_sum[256];
-    __local float l_cnt[256];
+    __local float l_sum[RED_WG_SIZE];
+    __local float l_cnt[RED_WG_SIZE];
 
     float acc_sum = 0.0f;
     float acc_cnt = 0.0f;
-    for (int i = gid * 256 + lid; i < total_pixels; i += stride) {
+    for (int i = gid * RED_WG_SIZE + lid; i < total_pixels; i += stride) {
         float w = target_lab[i].w;
         if (w > 0.0f) {
             acc_sum += w;
@@ -304,7 +311,7 @@ __kernel void reduce_pixel_weight_sums(
     l_cnt[lid] = acc_cnt;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = 128; off > 0; off >>= 1) {
+    for (int off = RED_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             l_sum[lid] += l_sum[lid + off];
             l_cnt[lid] += l_cnt[lid + off];
@@ -523,7 +530,7 @@ __kernel void downsample_canvas_preview(
 }
 
 // Compute per-layer transmittance-weighted visible contribution (quantized * 256)
-// and visible pixel count (stride=2 for >4x speed with negligible variance).
+// and visible pixel count with row-strip chunking and cooperative workgroup tile culling.
 __kernel void compute_layer_visibility(
     __global const uchar *target_alpha,
     __global const GpuShape *shapes,
@@ -533,51 +540,107 @@ __kernel void compute_layer_visibility(
     __global uint *vis_pixels,
     int img_w,
     int img_h,
-    int step_px
+    int step_px,
+    int y0,
+    int y1
 ) {
-    int px = get_global_id(0) * step_px;
-    int py = get_global_id(1) * step_px;
-    if (px >= img_w || py >= img_h) return;
-    int idx = py * img_w + px;
-    if (target_alpha[idx] < 128) return;
+    int gx = get_global_id(0);
+    int gy = get_global_id(1);
+    int ldx = get_local_id(0);
+    int ldy = get_local_id(1);
+    int lsx = (int)get_local_size(0);
+    int lsy = (int)get_local_size(1);
+    int lid = ldy * lsx + ldx;
+    int lsize = lsx * lsy;
+
+    int px = gx * step_px;
+    int py = y0 + gy * step_px;
+    int y_lim = min(y1, img_h);
+    bool active = (px < img_w && py < y_lim);
+    if (active) {
+        int idx = py * img_w + px;
+        if (target_alpha[idx] < 128) {
+            active = false;
+        }
+    }
+
+    int tbx0 = ((int)get_group_id(0) * lsx) * step_px;
+    int tbx1 = min(img_w - 1, tbx0 + (lsx - 1) * step_px);
+    int tby0 = y0 + ((int)get_group_id(1) * lsy) * step_px;
+    int tby1 = min(y_lim - 1, tby0 + (lsy - 1) * step_px);
+
+    __local uint l_mask[TILE_CULL_WORDS];
+    __local int l_any_active;
 
     float trans = 1.0f;
-    for (int s_i = num_shapes - 1; s_i >= 0; --s_i) {
-        GpuShape sh = shapes[s_i];
-        if (sh.a == 0) continue;
-        if (px < sh.bx0 || px > sh.bx1 || py < sh.by0 || py > sh.by1) continue;
+    for (int batch_hi = num_shapes - 1; batch_hi >= 0; batch_hi -= TILE_CULL_BATCH) {
+        if (lid == 0) l_any_active = 0;
+        if (lid < TILE_CULL_WORDS) l_mask[lid] = 0u;
+        barrier(CLK_LOCAL_MEM_FENCE);
 
-        float mask = 0.0f;
-        if (sh.shape_type == 1) {
-            float hw = 0.5f * (float)sh.w;
-            float hh = 0.5f * (float)sh.h;
-            float fpx = (float)px;
-            float fpy = (float)py;
-            bool hit = (fpx >= (float)sh.x - hw) && (fpx <= (float)sh.x + hw)
-                    && (fpy >= (float)sh.y - hh) && (fpy <= (float)sh.y + hh);
-            mask = hit ? 1.0f : 0.0f;
-        } else {
-            float4 pc = shape_precomp[s_i];
-            float sk = supports_skew(sh.shape_type) ? sh.skew : 0.0f;
-            mask = shape_mask_fh6(sh.shape_type, px, py, sh.x, sh.y, pc.z, pc.w, pc.x, pc.y, sk);
-        }
+        if (active) atomic_or(&l_any_active, 1);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (l_any_active == 0) break;
 
-        if (mask > 0.0f) {
-            float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
-            float contrib_f = trans * eff_a;
-            uint q = max(1u, (uint)round(contrib_f * 256.0f));
-            atomic_add(&vis_contrib[s_i], q);
-            atomic_inc(&vis_pixels[s_i]);
-            trans *= (1.0f - eff_a);
-            if (trans <= 0.004f) {
-                break;
+        for (int j = lid; j < TILE_CULL_BATCH; j += lsize) {
+            int s_i = batch_hi - j;
+            if (s_i >= 0) {
+                GpuShape sh = shapes[s_i];
+                if (sh.a != 0 && !(sh.bx1 < tbx0 || sh.bx0 > tbx1 || sh.by1 < tby0 || sh.by0 > tby1)) {
+                    atomic_or(&l_mask[j >> 5], 1u << (j & 31));
+                }
             }
         }
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        if (active) {
+            for (int w = 0; w < TILE_CULL_WORDS && active; ++w) {
+                uint bits = l_mask[w];
+                while (bits != 0u) {
+                    uint lsb = bits & (uint)(-(int)bits);
+                    int bit = 31 - clz(lsb);
+                    bits ^= lsb;
+                    int s_i = batch_hi - ((w << 5) | bit);
+                    GpuShape sh = shapes[s_i];
+                    if (px < sh.bx0 || px > sh.bx1 || py < sh.by0 || py > sh.by1) continue;
+
+                    float mask = 0.0f;
+                    if (sh.shape_type == 1) {
+                        float hw = 0.5f * (float)sh.w;
+                        float hh = 0.5f * (float)sh.h;
+                        float fpx = (float)px;
+                        float fpy = (float)py;
+                        bool hit = (fpx >= (float)sh.x - hw) && (fpx <= (float)sh.x + hw)
+                                && (fpy >= (float)sh.y - hh) && (fpy <= (float)sh.y + hh);
+                        mask = hit ? 1.0f : 0.0f;
+                    } else {
+                        float4 pc = shape_precomp[s_i];
+                        float sk = supports_skew(sh.shape_type) ? sh.skew : 0.0f;
+                        mask = shape_mask_fh6(sh.shape_type, px, py, sh.x, sh.y, pc.z, pc.w, pc.x, pc.y, sk);
+                    }
+
+                    if (mask > 0.0f) {
+                        float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
+                        float contrib_f = trans * eff_a;
+                        uint q = max(1u, (uint)round(contrib_f * 256.0f));
+                        atomic_add(&vis_contrib[s_i], q);
+                        atomic_inc(&vis_pixels[s_i]);
+                        trans *= (1.0f - eff_a);
+                        if (trans <= 0.004f) {
+                            active = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
 
 // Compute top-4 contributing layers per pixel and their exact linear derivatives
-// w_eff = trans_above * eff_a for multi-layer post-pass color polish and error-delta pruning.
+// w_eff = trans_above * eff_a for multi-layer post-pass color polish and error-delta pruning,
+// using row-strip chunking and cooperative workgroup tile culling.
 __kernel void compute_top_contributors_map(
     __global const uchar *target_alpha,
     __global const GpuShape *shapes,
@@ -586,57 +649,114 @@ __kernel void compute_top_contributors_map(
     __global ushort4 *top_idx,
     __global uchar4 *top_weight,
     int img_w,
-    int img_h
+    int img_h,
+    int y0,
+    int y1
 ) {
-    int px = get_global_id(0);
-    int py = get_global_id(1);
-    if (px >= img_w || py >= img_h) return;
-    int idx = py * img_w + px;
-    if (target_alpha[idx] < 128) {
+    int gx = get_global_id(0);
+    int gy = get_global_id(1);
+    int ldx = get_local_id(0);
+    int ldy = get_local_id(1);
+    int lsx = (int)get_local_size(0);
+    int lsy = (int)get_local_size(1);
+    int lid = ldy * lsx + ldx;
+    int lsize = lsx * lsy;
+
+    int px = gx;
+    int py = y0 + gy;
+    int y_lim = min(y1, img_h);
+    bool in_bounds = (px < img_w && py < y_lim);
+    int idx = in_bounds ? (py * img_w + px) : 0;
+    bool active = in_bounds;
+    if (in_bounds && target_alpha[idx] < 128) {
         top_idx[idx] = (ushort4)(65535, 65535, 65535, 65535);
         top_weight[idx] = (uchar4)(0, 0, 0, 0);
-        return;
+        active = false;
     }
 
     ushort idx4[4] = {65535, 65535, 65535, 65535};
     uchar w4[4] = {0, 0, 0, 0};
     int slot = 0;
     float trans = 1.0f;
-    for (int s_i = num_shapes - 1; s_i >= 0 && s_i < 65535; --s_i) {
-        GpuShape sh = shapes[s_i];
-        if (sh.a == 0) continue;
-        if (px < sh.bx0 || px > sh.bx1 || py < sh.by0 || py > sh.by1) continue;
 
-        float mask = 0.0f;
-        if (sh.shape_type == 1) {
-            float hw = 0.5f * (float)sh.w;
-            float hh = 0.5f * (float)sh.h;
-            float fpx = (float)px;
-            float fpy = (float)py;
-            mask = ((fpx >= (float)sh.x - hw) && (fpx <= (float)sh.x + hw)
-                 && (fpy >= (float)sh.y - hh) && (fpy <= (float)sh.y + hh)) ? 1.0f : 0.0f;
-        } else {
-            float4 pc = shape_precomp[s_i];
-            float sk = supports_skew(sh.shape_type) ? sh.skew : 0.0f;
-            mask = shape_mask_fh6(sh.shape_type, px, py, sh.x, sh.y, pc.z, pc.w, pc.x, pc.y, sk);
-        }
+    int tbx0 = (int)get_group_id(0) * lsx;
+    int tbx1 = min(img_w - 1, tbx0 + (lsx - 1));
+    int tby0 = y0 + (int)get_group_id(1) * lsy;
+    int tby1 = min(y_lim - 1, tby0 + (lsy - 1));
 
-        if (mask > 0.0f) {
-            float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
-            float w_eff = trans * eff_a;
-            if (slot == 0 || (w_eff >= 0.03f && slot < 4)) {
-                idx4[slot] = (ushort)s_i;
-                w4[slot] = (uchar)clamp(round(w_eff * 255.0f), 0.0f, 255.0f);
-                slot++;
-            }
-            trans *= (1.0f - eff_a);
-            if (trans <= 0.02f || slot >= 4) {
-                break;
+    __local uint l_mask[TILE_CULL_WORDS];
+    __local int l_any_active;
+
+    int start_idx = min(num_shapes - 1, 65534);
+    for (int batch_hi = start_idx; batch_hi >= 0; batch_hi -= TILE_CULL_BATCH) {
+        if (lid == 0) l_any_active = 0;
+        if (lid < TILE_CULL_WORDS) l_mask[lid] = 0u;
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        if (active) atomic_or(&l_any_active, 1);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (l_any_active == 0) break;
+
+        for (int j = lid; j < TILE_CULL_BATCH; j += lsize) {
+            int s_i = batch_hi - j;
+            if (s_i >= 0) {
+                GpuShape sh = shapes[s_i];
+                if (sh.a != 0 && !(sh.bx1 < tbx0 || sh.bx0 > tbx1 || sh.by1 < tby0 || sh.by0 > tby1)) {
+                    atomic_or(&l_mask[j >> 5], 1u << (j & 31));
+                }
             }
         }
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        if (active) {
+            for (int w = 0; w < TILE_CULL_WORDS && active; ++w) {
+                uint bits = l_mask[w];
+                while (bits != 0u) {
+                    uint lsb = bits & (uint)(-(int)bits);
+                    int bit = 31 - clz(lsb);
+                    bits ^= lsb;
+                    int s_i = batch_hi - ((w << 5) | bit);
+                    GpuShape sh = shapes[s_i];
+                    if (px < sh.bx0 || px > sh.bx1 || py < sh.by0 || py > sh.by1) continue;
+
+                    float mask = 0.0f;
+                    if (sh.shape_type == 1) {
+                        float hw = 0.5f * (float)sh.w;
+                        float hh = 0.5f * (float)sh.h;
+                        float fpx = (float)px;
+                        float fpy = (float)py;
+                        mask = ((fpx >= (float)sh.x - hw) && (fpx <= (float)sh.x + hw)
+                             && (fpy >= (float)sh.y - hh) && (fpy <= (float)sh.y + hh)) ? 1.0f : 0.0f;
+                    } else {
+                        float4 pc = shape_precomp[s_i];
+                        float sk = supports_skew(sh.shape_type) ? sh.skew : 0.0f;
+                        mask = shape_mask_fh6(sh.shape_type, px, py, sh.x, sh.y, pc.z, pc.w, pc.x, pc.y, sk);
+                    }
+
+                    if (mask > 0.0f) {
+                        float eff_a = ((float)sh.a * (1.0f / 255.0f)) * mask;
+                        float w_eff = trans * eff_a;
+                        if (slot == 0 || (w_eff >= 0.03f && slot < 4)) {
+                            idx4[slot] = (ushort)s_i;
+                            w4[slot] = (uchar)clamp(round(w_eff * 255.0f), 0.0f, 255.0f);
+                            slot++;
+                        }
+                        trans *= (1.0f - eff_a);
+                        if (trans <= 0.02f || slot >= 4) {
+                            active = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    top_idx[idx] = (ushort4)(idx4[0], idx4[1], idx4[2], idx4[3]);
-    top_weight[idx] = (uchar4)(w4[0], w4[1], w4[2], w4[3]);
+
+    if (in_bounds && target_alpha[idx] >= 128) {
+        top_idx[idx] = (ushort4)(idx4[0], idx4[1], idx4[2], idx4[3]);
+        top_weight[idx] = (uchar4)(w4[0], w4[1], w4[2], w4[3]);
+    }
 }
 
 inline float lookup_top_weight(ushort4 ti, uchar4 tw, int s_i) {
@@ -808,11 +928,11 @@ __kernel void reduce_total_canvas_error(
 ) {
     int lid = get_local_id(0);
     int gid = get_group_id(0);
-    int stride = get_num_groups(0) * 256;
+    int stride = get_num_groups(0) * RED_WG_SIZE;
 
-    __local float l_sum[256];
+    __local float l_sum[RED_WG_SIZE];
     float acc = 0.0f;
-    for (int i = gid * 256 + lid; i < total_pixels; i += stride) {
+    for (int i = gid * RED_WG_SIZE + lid; i < total_pixels; i += stride) {
         if (target_lab[i].w > 0.0f) {
             acc += canvas_lab[i].w;
         }
@@ -820,7 +940,7 @@ __kernel void reduce_total_canvas_error(
     l_sum[lid] = acc;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = 128; off > 0; off >>= 1) {
+    for (int off = RED_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             l_sum[lid] += l_sum[lid + off];
         }

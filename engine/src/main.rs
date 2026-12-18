@@ -985,32 +985,6 @@ fn run_single_job(
                 effective_gradients,
                 effective_skew,
             )?;
-            let verify_indices: Vec<usize> = picked
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, s)| {
-                    let area = ((s.bx1 - s.bx0 + 1).max(1) as i64) * ((s.by1 - s.by0 + 1).max(1) as i64);
-                    if area > 32768 {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if !verify_indices.is_empty() {
-                let mut verify_shapes: Vec<GpuShape> = verify_indices.iter().map(|&i| picked[i]).collect();
-                session.verify_exact_stride1(
-                    &mut verify_shapes,
-                    settings.force_opaque_shapes,
-                    settings.posterize_levels,
-                    shape_mode_i32,
-                    effective_gradients,
-                    effective_skew,
-                )?;
-                for (idx, vsh) in verify_indices.into_iter().zip(verify_shapes.into_iter()) {
-                    picked[idx] = vsh;
-                }
-            }
             for (p, orig) in picked.iter_mut().zip(pre_hc.iter()) {
                 if !(p.a > 0 && p.delta.is_finite() && p.delta < orig.delta) {
                     *p = *orig;
@@ -1134,6 +1108,10 @@ fn run_single_job(
     }
 
     checkpoint_worker.finish()?;
+    if saved_checkpoints.contains(&cur_layer) && cur_layer == stop_at {
+        let final_ckpt = PathBuf::from(format!("{}.{}.json", out_prefix.display(), cur_layer));
+        save_geometry_atomic(&final_ckpt, &shapes)?;
+    }
     let final_json = PathBuf::from(format!("{}.json", out_prefix.display()));
     save_geometry_atomic(&final_json, &shapes)?;
 

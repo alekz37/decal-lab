@@ -551,17 +551,24 @@ impl ClContext {
     }
 
     pub fn alloc_rw_copy<T>(&self, data: &[T]) -> Result<ClBuffer<'_>, String> {
-        let bytes = std::mem::size_of_val(data).max(4);
+        let raw_bytes = std::mem::size_of_val(data);
+        let (bytes, needs_stage) = copy_buffer_layout(raw_bytes);
+        let mut padded: [u8; 4];
         let mut err: cl_int = 0;
-        let flags = if data.is_empty() {
-            CL_MEM_READ_WRITE
+        let (flags, host_ptr) = if raw_bytes == 0 {
+            (CL_MEM_READ_WRITE, ptr::null_mut())
+        } else if needs_stage {
+            let src = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, raw_bytes) };
+            padded = stage_small_copy(src);
+            (
+                CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                padded.as_mut_ptr() as *mut c_void,
+            )
         } else {
-            CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR
-        };
-        let host_ptr = if data.is_empty() {
-            ptr::null_mut()
-        } else {
-            data.as_ptr() as *mut c_void
+            (
+                CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                data.as_ptr() as *mut c_void,
+            )
         };
         let mem = unsafe { (self.api.clCreateBuffer)(self.context, flags, bytes, host_ptr, &mut err) };
         if err != CL_SUCCESS || mem.is_null() {
@@ -575,17 +582,24 @@ impl ClContext {
     }
 
     pub fn alloc_ro_copy<T>(&self, data: &[T]) -> Result<ClBuffer<'_>, String> {
-        let bytes = std::mem::size_of_val(data).max(4);
+        let raw_bytes = std::mem::size_of_val(data);
+        let (bytes, needs_stage) = copy_buffer_layout(raw_bytes);
+        let mut padded: [u8; 4];
         let mut err: cl_int = 0;
-        let flags = if data.is_empty() {
-            CL_MEM_READ_ONLY
+        let (flags, host_ptr) = if raw_bytes == 0 {
+            (CL_MEM_READ_ONLY, ptr::null_mut())
+        } else if needs_stage {
+            let src = unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, raw_bytes) };
+            padded = stage_small_copy(src);
+            (
+                CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                padded.as_mut_ptr() as *mut c_void,
+            )
         } else {
-            CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR
-        };
-        let host_ptr = if data.is_empty() {
-            ptr::null_mut()
-        } else {
-            data.as_ptr() as *mut c_void
+            (
+                CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
+                data.as_ptr() as *mut c_void,
+            )
         };
         let mem = unsafe { (self.api.clCreateBuffer)(self.context, flags, bytes, host_ptr, &mut err) };
         if err != CL_SUCCESS || mem.is_null() {
@@ -946,5 +960,52 @@ impl Drop for ClKernel<'_> {
                 (self.ctx.api.clReleaseKernel)(self.kernel);
             }
         }
+    }
+}
+
+/// Stages a 1..=3 byte slice into a zero-padded 4-byte stack buffer so OpenCL
+/// `clCreateBuffer(..., size=4, CL_MEM_COPY_HOST_PTR, ...)` never reads past
+/// the end of the caller's slice.
+#[inline]
+fn stage_small_copy(src: &[u8]) -> [u8; 4] {
+    let mut padded = [0u8; 4];
+    let n = src.len().min(4);
+    padded[..n].copy_from_slice(&src[..n]);
+    padded
+}
+
+/// Computes the OpenCL buffer allocation size and whether staging is needed.
+#[inline]
+fn copy_buffer_layout(raw_bytes: usize) -> (usize, bool) {
+    if raw_bytes == 0 {
+        (4, false)
+    } else if raw_bytes < 4 {
+        (4, true)
+    } else {
+        (raw_bytes, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_small_copy_pads_1_to_3_bytes_with_zeros() {
+        assert_eq!(stage_small_copy(&[]), [0, 0, 0, 0]);
+        assert_eq!(stage_small_copy(&[0xAB]), [0xAB, 0, 0, 0]);
+        assert_eq!(stage_small_copy(&[1, 2]), [1, 2, 0, 0]);
+        assert_eq!(stage_small_copy(&[3, 4, 5]), [3, 4, 5, 0]);
+        assert_eq!(stage_small_copy(&[6, 7, 8, 9]), [6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn copy_buffer_layout_handles_empty_small_and_normal_slices() {
+        assert_eq!(copy_buffer_layout(0), (4, false));
+        assert_eq!(copy_buffer_layout(1), (4, true));
+        assert_eq!(copy_buffer_layout(2), (4, true));
+        assert_eq!(copy_buffer_layout(3), (4, true));
+        assert_eq!(copy_buffer_layout(4), (4, false));
+        assert_eq!(copy_buffer_layout(64), (64, false));
     }
 }
