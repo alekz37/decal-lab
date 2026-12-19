@@ -1,16 +1,17 @@
-//! Native Rust Subject Focus auto-detail resolver and pure-Rust foreground saliency detector.
-//!
-//! Parity with `src/preprocess/subject_auto.py` and core mask/overlay APIs of
-//! `src/preprocess/subject_mask.py` (zero OpenCV / zero Python required).
+//! Native Rust Subject Focus: `u2netp.onnx` neural-network segmentation via pure-Rust
+//! `tract-onnx` (zero Python, zero external DLLs) with deterministic auto-detail resolution
+//! and Python-parity composited preview overlay.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use image::{DynamicImage, GrayImage, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use tract_onnx::prelude::*;
 
 pub const ENGINE_SUBJECT_MIN: f64 = 0.50;
 pub const ENGINE_SUBJECT_MAX: f64 = 4.00;
@@ -21,6 +22,16 @@ pub const AUTO_SUBJECT_MIN: f64 = 1.00;
 pub const AUTO_SUBJECT_MAX: f64 = 3.50;
 pub const AUTO_BG_MIN: f64 = 0.20;
 pub const AUTO_BG_MAX: f64 = 1.00;
+
+pub const U2NETP_FILENAME: &str = "u2netp.onnx";
+const U2NETP_INPUT_SIZE: u32 = 320;
+const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
+const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
+const PREVIEW_MAX_DIM: u32 = 1536;
+
+type CachedPlan = std::sync::Arc<TypedRunnableModel>;
+
+static ONNX_MODEL: OnceLock<Mutex<Option<(PathBuf, CachedPlan)>>> = OnceLock::new();
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi)
@@ -194,12 +205,139 @@ pub fn mask_coverage(mask: &GrayImage) -> f64 {
     fg as f64 / total as f64
 }
 
-/// High-quality pure-Rust foreground saliency detector using:
-/// 1. Alpha-channel shortcut when the image has meaningful transparency.
-/// 2. Working-resolution downsample (max 512 px) for 10-50x faster detection on large photos.
-/// 3. Robust per-channel median border background prototype (resistant to subjects touching edges)
-///    with redmean perceptual distance + gradient energy + soft center prior.
-/// 4. Separable box blur smoothing (2 passes), flat-image guard, and Otsu thresholding.
+fn load_u2netp_plan(model_path: &Path) -> Result<CachedPlan, String> {
+    let model = tract_onnx::onnx()
+        .model_for_path(model_path)
+        .map_err(|e| format!("Failed to load ONNX model '{}': {e}", model_path.display()))?
+        .with_input_fact(
+            0,
+            f32::fact([1, 3, U2NETP_INPUT_SIZE as usize, U2NETP_INPUT_SIZE as usize]).into(),
+        )
+        .map_err(|e| format!("Failed to set ONNX input fact: {e}"))?
+        .into_optimized()
+        .map_err(|e| format!("Failed to optimize ONNX model: {e}"))?
+        .into_runnable()
+        .map_err(|e| format!("Failed to build runnable ONNX plan: {e}"))?;
+    Ok(model)
+}
+
+/// Run `u2netp.onnx` salient-object segmentation matching Python's `_detect_subject_mask_onnx`
+/// (`320x320` bilinear resize, ImageNet mean/std normalization, min-max scaling, bilinear upsample).
+pub fn detect_subject_mask_onnx(img: &DynamicImage, model_path: &Path) -> Result<GrayImage, String> {
+    let rgba = img.to_rgba8();
+    let (orig_w, orig_h) = rgba.dimensions();
+    if orig_w == 0 || orig_h == 0 {
+        return Err("Image has zero dimensions".to_string());
+    }
+
+    // Resize RGB to 320x320 using bilinear (Triangle) interpolation.
+    let resized = image::imageops::resize(
+        &rgba,
+        U2NETP_INPUT_SIZE,
+        U2NETP_INPUT_SIZE,
+        image::imageops::FilterType::Triangle,
+    );
+
+    let sz = U2NETP_INPUT_SIZE as usize;
+    let plane = sz * sz;
+    let mut nchw = vec![0.0f32; 3 * plane];
+    for y in 0..sz {
+        for x in 0..sz {
+            let px = resized.get_pixel(x as u32, y as u32);
+            let idx = y * sz + x;
+            nchw[idx] = (px[0] as f32 / 255.0 - IMAGENET_MEAN[0]) / IMAGENET_STD[0];
+            nchw[plane + idx] = (px[1] as f32 / 255.0 - IMAGENET_MEAN[1]) / IMAGENET_STD[1];
+            nchw[2 * plane + idx] = (px[2] as f32 / 255.0 - IMAGENET_MEAN[2]) / IMAGENET_STD[2];
+        }
+    }
+
+    let input: Tensor = tract_ndarray::Array4::from_shape_vec((1, 3, sz, sz), nchw)
+        .map_err(|e| format!("Failed to construct input tensor: {e}"))?
+        .into();
+
+    let cell = ONNX_MODEL.get_or_init(|| Mutex::new(None));
+    let mut guard = cell
+        .lock()
+        .map_err(|_| "ONNX model mutex poisoned".to_string())?;
+    let need_load = match guard.as_ref() {
+        Some((p, _)) => p != model_path,
+        None => true,
+    };
+    if need_load {
+        let plan = load_u2netp_plan(model_path)?;
+        *guard = Some((model_path.to_path_buf(), plan));
+    }
+    let plan = &guard.as_ref().unwrap().1;
+
+    let outputs = plan
+        .run(tvec!(input.into()))
+        .map_err(|e| format!("u2netp.onnx inference failed: {e}"))?;
+    let out_tensor = outputs
+        .first()
+        .ok_or_else(|| "u2netp.onnx returned no outputs".to_string())?;
+    let plain = out_tensor
+        .try_as_plain_ram()
+        .map_err(|e| format!("u2netp.onnx output tensor is not plain RAM: {e}"))?;
+    let slice = plain
+        .as_slice::<f32>()
+        .map_err(|e| format!("u2netp.onnx output tensor is not f32: {e}"))?;
+
+    if slice.len() < plane {
+        return Err(format!(
+            "u2netp.onnx output too small: {} < {}",
+            slice.len(),
+            plane
+        ));
+    }
+    let pred = &slice[..plane];
+
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for &v in pred {
+        if v.is_finite() {
+            if v < lo {
+                lo = v;
+            }
+            if v > hi {
+                hi = v;
+            }
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() || (hi - lo) < 1e-6 {
+        return Err("u2netp.onnx produced a degenerate output map".to_string());
+    }
+
+    let inv_span = 1.0 / (hi - lo);
+    let mut mask_small = GrayImage::new(U2NETP_INPUT_SIZE, U2NETP_INPUT_SIZE);
+    for y in 0..sz {
+        for x in 0..sz {
+            let norm = ((pred[y * sz + x] - lo) * inv_span).clamp(0.0, 1.0);
+            let v = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
+            mask_small.put_pixel(x as u32, y as u32, Luma([v]));
+        }
+    }
+
+    let mut mask = if (orig_w, orig_h) != (U2NETP_INPUT_SIZE, U2NETP_INPUT_SIZE) {
+        image::imageops::resize(&mask_small, orig_w, orig_h, image::imageops::FilterType::Triangle)
+    } else {
+        mask_small
+    };
+
+    // Respect source alpha channel if the image has real transparency.
+    let total = (orig_w as usize) * (orig_h as usize);
+    let transparent = rgba.pixels().filter(|p| p[3] < 220).count();
+    if transparent > total / 20 && transparent < total * 19 / 20 {
+        for (x, y, px) in rgba.enumerate_pixels() {
+            let a = px[3] as f32 / 255.0;
+            let m = mask.get_pixel(x, y)[0] as f32;
+            mask.put_pixel(x, y, Luma([(m * a).round().clamp(0.0, 255.0) as u8]));
+        }
+    }
+
+    Ok(mask)
+}
+
+/// Fallback pure-Rust foreground saliency detector used ONLY when `u2netp.onnx` is unavailable.
 pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
     let rgba_full = img.to_rgba8();
     let (fw, fh) = rgba_full.dimensions();
@@ -207,7 +345,6 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
         return GrayImage::new(fw.max(1), fh.max(1));
     }
 
-    // 1. Check if alpha channel already separates subject from transparent background.
     let mut transparent = 0usize;
     let total_full = (fw as usize) * (fh as usize);
     for px in rgba_full.pixels() {
@@ -218,15 +355,14 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
     if transparent > total_full / 20 && transparent < total_full * 19 / 20 {
         let mut mask = GrayImage::new(fw, fh);
         for (x, y, px) in rgba_full.enumerate_pixels() {
-            mask.put_pixel(x, y, image::Luma([px[3]]));
+            mask.put_pixel(x, y, Luma([px[3]]));
         }
         return mask;
     }
 
-    // 2. Downsample large images to max 512px working buffer for speed and cleaner smoothing.
     let max_dim = fw.max(fh);
-    let rgba = if max_dim > 512 {
-        let scale = 512.0 / max_dim as f32;
+    let rgba = if max_dim > 320 {
+        let scale = 320.0 / max_dim as f32;
         let nw = (fw as f32 * scale).round().max(1.0) as u32;
         let nh = (fh as f32 * scale).round().max(1.0) as u32;
         image::imageops::resize(&rgba_full, nw, nh, image::imageops::FilterType::Triangle)
@@ -236,12 +372,10 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
     let (w, h) = rgba.dimensions();
     let total = (w as usize) * (h as usize);
 
-    // 3. Sample border strips and use per-channel median so a subject touching edges won't skew bg.
     let border = (w.min(h) / 16).clamp(1, 16);
     let mut rs: Vec<u8> = Vec::new();
     let mut gs: Vec<u8> = Vec::new();
     let mut bs: Vec<u8> = Vec::new();
-    let mut bg_samples: Vec<[f32; 3]> = Vec::new();
     for y in 0..h {
         for x in 0..w {
             if x < border || x >= w - border || y < border || y >= h - border {
@@ -249,7 +383,6 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
                 rs.push(p[0]);
                 gs.push(p[1]);
                 bs.push(p[2]);
-                bg_samples.push([p[0] as f32, p[1] as f32, p[2] as f32]);
             }
         }
     }
@@ -263,81 +396,28 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
         [0.0, 0.0, 0.0]
     };
 
-    // Robust trimmed RMS distance (ignore top 25% outlier border pixels).
-    let bg_var = if !bg_samples.is_empty() {
-        let mut dists: Vec<f32> = bg_samples
-            .iter()
-            .map(|&s| color_dist_sq(s, bg_mean).sqrt())
-            .collect();
-        dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let keep = (dists.len() * 3 / 4).max(1);
-        let mean_d = dists[..keep].iter().copied().sum::<f32>() / keep as f32;
-        mean_d.max(24.0)
-    } else {
-        36.0
-    };
-
-    // 4. Per-pixel saliency combining border color contrast, edge energy, and soft center prior.
     let mut sal = vec![0.0f32; total];
-    let cx = w as f32 * 0.5;
-    let cy = h as f32 * 0.5;
-    let rx = (w as f32 * 0.5).max(1.0);
-    let ry = (h as f32 * 0.5).max(1.0);
-
     for y in 0..h {
-        let ny = (y as f32 - cy) / ry;
         for x in 0..w {
-            let nx = (x as f32 - cx) / rx;
-            let center_prior = (1.0 - 0.50 * (nx * nx + ny * ny).min(1.8)).clamp(0.18, 1.0);
-
             let p = rgba.get_pixel(x, y);
             let c = [p[0] as f32, p[1] as f32, p[2] as f32];
-            let dist = color_dist_sq(c, bg_mean).sqrt() / (bg_var * 2.2);
-
-            let grad = if x > 0 && x + 1 < w && y > 0 && y + 1 < h {
-                let pl = rgba.get_pixel(x - 1, y);
-                let pr = rgba.get_pixel(x + 1, y);
-                let pu = rgba.get_pixel(x, y - 1);
-                let pd = rgba.get_pixel(x, y + 1);
-                let gx = ((pr[0] as f32 - pl[0] as f32).abs()
-                    + (pr[1] as f32 - pl[1] as f32).abs()
-                    + (pr[2] as f32 - pl[2] as f32).abs())
-                    / (3.0 * 255.0);
-                let gy = ((pd[0] as f32 - pu[0] as f32).abs()
-                    + (pd[1] as f32 - pu[1] as f32).abs()
-                    + (pd[2] as f32 - pu[2] as f32).abs())
-                    / (3.0 * 255.0);
-                (gx + gy).min(1.0)
-            } else {
-                0.0
-            };
-
-            let score = (dist.clamp(0.0, 1.5) * 0.78 + grad * 0.45) * center_prior;
-            sal[(y * w + x) as usize] = score;
+            sal[(y * w + x) as usize] = color_dist_sq(c, bg_mean).sqrt();
         }
     }
+    let radius = (w.min(h) / 64).clamp(1, 4) as usize;
+    let smoothed = box_blur_f32(&box_blur_f32(&sal, w as usize, h as usize, radius), w as usize, h as usize, radius);
 
-    // 5. Two separable box-blur passes approximate a Gaussian smoothing kernel cleanly.
-    let radius = (w.min(h) / 64).clamp(1, 5) as usize;
-    let smoothed1 = box_blur_f32(&sal, w as usize, h as usize, radius);
-    let smoothed = box_blur_f32(&smoothed1, w as usize, h as usize, radius);
-
-    // 6. Flat-image guard so solid backgrounds do not produce blotchy noise masks.
     let mut max_s = 0.0f32;
     for &v in &smoothed {
         if v > max_s {
             max_s = v;
         }
     }
-    if max_s < 0.03 {
-        return GrayImage::from_pixel(fw, fh, image::Luma([255]));
+    if max_s < 8.0 {
+        return GrayImage::from_pixel(fw, fh, Luma([255]));
     }
-
     let scale = 255.0 / max_s;
-    let u8_map: Vec<u8> = smoothed
-        .iter()
-        .map(|&v| (v * scale).round().clamp(0.0, 255.0) as u8)
-        .collect();
+    let u8_map: Vec<u8> = smoothed.iter().map(|&v| (v * scale).round().clamp(0.0, 255.0) as u8).collect();
     let thresh = otsu_threshold(&u8_map).clamp(48, 200) as f32;
 
     let mut mask_small = GrayImage::new(w, h);
@@ -345,10 +425,9 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
         for x in 0..w {
             let v = u8_map[(y * w + x) as usize] as f32;
             let soft = ((v - (thresh - 18.0)) / 36.0).clamp(0.0, 1.0);
-            mask_small.put_pixel(x, y, image::Luma([(soft * 255.0).round() as u8]));
+            mask_small.put_pixel(x, y, Luma([(soft * 255.0).round() as u8]));
         }
     }
-
     if (w, h) != (fw, fh) {
         image::imageops::resize(&mask_small, fw, fh, image::imageops::FilterType::Triangle)
     } else {
@@ -360,7 +439,6 @@ fn color_dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dr = a[0] - b[0];
     let dg = a[1] - b[1];
     let db = a[2] - b[2];
-    // Perceptual redmean-weighted RGB distance.
     let r_mean = (a[0] + b[0]) * 0.5;
     (2.0 + r_mean / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - r_mean) / 256.0) * db * db
 }
@@ -436,38 +514,115 @@ fn otsu_threshold(data: &[u8]) -> u8 {
     best_t
 }
 
-/// Encode a grayscale mask as a `data:image/png;base64,...` URL.
+fn resize_for_preview(img: &RgbaImage, max_dim: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let biggest = w.max(h);
+    if biggest <= max_dim {
+        return img.clone();
+    }
+    let scale = max_dim as f32 / biggest as f32;
+    let nw = (w as f32 * scale).round().max(1.0) as u32;
+    let nh = (h as f32 * scale).round().max(1.0) as u32;
+    image::imageops::resize(img, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+/// Encode a grayscale mask as a `data:image/png;base64,...` URL (capped at `PREVIEW_MAX_DIM`).
 pub fn encode_mask_data_url(mask: &GrayImage) -> Result<String, String> {
+    let (w, h) = mask.dimensions();
+    let out = if w.max(h) > PREVIEW_MAX_DIM {
+        let scale = PREVIEW_MAX_DIM as f32 / w.max(h) as f32;
+        let nw = (w as f32 * scale).round().max(1.0) as u32;
+        let nh = (h as f32 * scale).round().max(1.0) as u32;
+        image::imageops::resize(mask, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        mask.clone()
+    };
     let mut buf = Cursor::new(Vec::new());
-    DynamicImage::ImageLuma8(mask.clone())
+    DynamicImage::ImageLuma8(out)
         .write_to(&mut buf, ImageFormat::Png)
         .map_err(|e| format!("Failed to encode mask PNG: {e}"))?;
     Ok(format!("data:image/png;base64,{}", B64.encode(buf.into_inner())))
 }
 
-/// Render a semi-transparent cyan/coral overlay highlighting the detected subject.
-pub fn encode_overlay_data_url(mask: &GrayImage) -> Result<String, String> {
-    let (w, h) = mask.dimensions();
-    let mut rgba = RgbaImage::new(w, h);
-    for (x, y, p) in mask.enumerate_pixels() {
-        let m = p[0];
-        if m >= 128 {
-            rgba.put_pixel(x, y, Rgba([56, 189, 248, 86]));
-        } else {
-            rgba.put_pixel(x, y, Rgba([0, 0, 0, 110]));
+/// Build a composited subject preview overlay matching Python's `_build_overlay_data_url`:
+/// dimmed background + slightly boosted subject + crisp cyan-gold contour edge.
+/// (The Generate tab replaces `preview_texture` with this texture when overlay is enabled.)
+pub fn encode_composited_overlay_data_url(
+    source_img: &DynamicImage,
+    mask: &GrayImage,
+) -> Result<String, String> {
+    let small_src = resize_for_preview(&source_img.to_rgba8(), PREVIEW_MAX_DIM);
+    let (sw, sh) = small_src.dimensions();
+    let small_mask = if mask.dimensions() != (sw, sh) {
+        image::imageops::resize(mask, sw, sh, image::imageops::FilterType::Triangle)
+    } else {
+        mask.clone()
+    };
+
+    let mut comp = RgbaImage::new(sw, sh);
+    for y in 0..sh {
+        for x in 0..sw {
+            let p = small_src.get_pixel(x, y);
+            let r = p[0] as f32;
+            let g = p[1] as f32;
+            let b = p[2] as f32;
+
+            // Python parity: BGR [28, 16, 14] -> RGB [14, 16, 28]; BGR [0, 8, 14] -> RGB [14, 8, 0]
+            let bg_r = r * 0.35 + 14.0 * 0.65;
+            let bg_g = g * 0.35 + 16.0 * 0.65;
+            let bg_b = b * 0.35 + 28.0 * 0.65;
+
+            let fg_r = (r * 1.04 + 14.0).clamp(0.0, 255.0);
+            let fg_g = (g * 1.04 + 8.0).clamp(0.0, 255.0);
+            let fg_b = (b * 1.04).clamp(0.0, 255.0);
+
+            let m = small_mask.get_pixel(x, y)[0] as f32 / 255.0;
+            let out_r = (bg_r * (1.0 - m) + fg_r * m).round().clamp(0.0, 255.0) as u8;
+            let out_g = (bg_g * (1.0 - m) + fg_g * m).round().clamp(0.0, 255.0) as u8;
+            let out_b = (bg_b * (1.0 - m) + fg_b * m).round().clamp(0.0, 255.0) as u8;
+            comp.put_pixel(x, y, Rgba([out_r, out_g, out_b, 255]));
         }
     }
+
+    // Draw 3x3 morphological-gradient contour in cyan-gold (BGR [255, 200, 70] -> RGB [70, 200, 255]).
+    let bin: Vec<bool> = small_mask.as_raw().iter().map(|&v| v >= 128).collect();
+    let w_usize = sw as usize;
+    let h_usize = sh as usize;
+    for y in 0..h_usize {
+        for x in 0..w_usize {
+            let mut min_b = true;
+            let mut max_b = false;
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h_usize - 1);
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w_usize - 1);
+            for yy in y0..=y1 {
+                for xx in x0..=x1 {
+                    let v = bin[yy * w_usize + xx];
+                    if v {
+                        max_b = true;
+                    } else {
+                        min_b = false;
+                    }
+                }
+            }
+            if max_b && !min_b {
+                comp.put_pixel(x as u32, y as u32, Rgba([70, 200, 255, 255]));
+            }
+        }
+    }
+
     let mut buf = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(rgba)
+    DynamicImage::ImageRgba8(comp)
         .write_to(&mut buf, ImageFormat::Png)
         .map_err(|e| format!("Failed to encode overlay PNG: {e}"))?;
     Ok(format!("data:image/png;base64,{}", B64.encode(buf.into_inner())))
 }
 
+/// Versioned mask cache path so older heuristic CV masks are never mistaken for `u2netp.onnx` masks.
 fn mask_cache_path(cache_dir: &Path, image_path: &Path) -> PathBuf {
-    // Use full path hash so two images with the same filename in different folders never collide.
     let id = crate::workspace::image_workspace_id(image_path);
-    cache_dir.join(format!("{id}.mask.png"))
+    cache_dir.join(format!("{id}.onnx_v2.mask.png"))
 }
 
 fn is_cache_fresh(cache_path: &Path, source_path: &Path) -> bool {
@@ -480,16 +635,18 @@ fn is_cache_fresh(cache_path: &Path, source_path: &Path) -> bool {
     }
 }
 
-/// Detect or load a cached subject mask for `image_path` and return a JSON payload
-/// matching `LiquidGlassController.detect_subject_mask`.
+/// Detect or load a cached subject mask using `u2netp.onnx` (falling back to CV only if model missing).
 pub fn detect_subject_mask_json(
     cache_dir: &Path,
     image_path: &Path,
+    model_path: Option<&Path>,
     force_redetect: bool,
 ) -> Result<Value, String> {
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
     let cache_path = mask_cache_path(cache_dir, image_path);
+    let source_img = image::open(image_path)
+        .map_err(|e| format!("Failed to open '{}': {e}", image_path.display()))?;
 
     let cached = if !force_redetect && is_cache_fresh(&cache_path, image_path) {
         image::open(&cache_path).ok().map(|i| i.to_luma8())
@@ -497,14 +654,24 @@ pub fn detect_subject_mask_json(
         None
     };
 
-    let mask = match cached {
-        Some(m) => m,
+    let (mask, method) = match cached {
+        Some(m) => (m, if model_path.is_some() { "onnx" } else { "cv" }),
         None => {
-            let img = image::open(image_path)
-                .map_err(|e| format!("Failed to open '{}': {e}", image_path.display()))?;
-            let detected = detect_subject_mask_native(&img);
-            let _ = detected.save_with_format(&cache_path, ImageFormat::Png);
-            detected
+            if let Some(mp) = model_path.filter(|p| p.is_file()) {
+                match detect_subject_mask_onnx(&source_img, mp) {
+                    Ok(m) => {
+                        let _ = m.save_with_format(&cache_path, ImageFormat::Png);
+                        (m, "onnx")
+                    }
+                    Err(_) => {
+                        let m = detect_subject_mask_native(&source_img);
+                        (m, "cv")
+                    }
+                }
+            } else {
+                let m = detect_subject_mask_native(&source_img);
+                (m, "cv")
+            }
         }
     };
 
@@ -513,15 +680,15 @@ pub fn detect_subject_mask_json(
         "ok": true,
         "path": image_path.to_string_lossy(),
         "mask_path": cache_path.to_string_lossy(),
-        "method": "cv",
+        "method": method,
         "edited": false,
         "coverage": cov,
         "mask_data_url": encode_mask_data_url(&mask)?,
-        "overlay_data_url": encode_overlay_data_url(&mask)?,
+        "overlay_data_url": encode_composited_overlay_data_url(&source_img, &mask)?,
     }))
 }
 
-/// Persist user-edited subject mask PNG data URL into the hashed cache and return updated metadata.
+/// Persist user-edited subject mask PNG data URL into the versioned hashed cache.
 pub fn save_subject_mask_edits_json(
     cache_dir: &Path,
     image_path: &Path,
@@ -529,6 +696,8 @@ pub fn save_subject_mask_edits_json(
 ) -> Result<Value, String> {
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
+    let source_img = image::open(image_path)
+        .map_err(|e| format!("Failed to open '{}': {e}", image_path.display()))?;
     let png_bytes = crate::draw::decode_png_data_url(mask_data_url)?;
     let mask = image::load_from_memory(&png_bytes)
         .map_err(|e| format!("Failed to decode edited mask PNG: {e}"))?
@@ -541,11 +710,11 @@ pub fn save_subject_mask_edits_json(
         "ok": true,
         "path": image_path.to_string_lossy(),
         "mask_path": cache_path.to_string_lossy(),
-        "method": "cv",
+        "method": "onnx",
         "edited": true,
         "coverage": cov,
         "mask_data_url": encode_mask_data_url(&mask)?,
-        "overlay_data_url": encode_overlay_data_url(&mask)?,
+        "overlay_data_url": encode_composited_overlay_data_url(&source_img, &mask)?,
     }))
 }
 
@@ -567,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_centered_subject_against_uniform_background() {
+    fn detects_centered_subject_fallback() {
         let mut img = RgbaImage::from_pixel(64, 64, Rgba([20, 20, 20, 255]));
         for y in 20..44 {
             for x in 20..44 {
@@ -579,5 +748,23 @@ mod tests {
         assert!(cov > 0.05 && cov < 0.65, "unexpected coverage: {cov}");
         assert!(mask.get_pixel(32, 32)[0] > 200);
         assert!(mask.get_pixel(2, 2)[0] < 60);
+    }
+
+    #[test]
+    fn runs_real_u2netp_onnx_when_present() {
+        let model = Path::new("../runtime/models/u2netp.onnx");
+        if !model.is_file() {
+            return;
+        }
+        let mut img = RgbaImage::from_pixel(128, 128, Rgba([210, 210, 210, 255]));
+        for y in 32..96 {
+            for x in 40..88 {
+                img.put_pixel(x, y, Rgba([20, 40, 200, 255]));
+            }
+        }
+        let mask = detect_subject_mask_onnx(&DynamicImage::ImageRgba8(img), model).unwrap();
+        assert_eq!(mask.dimensions(), (128, 128));
+        assert!(mask.get_pixel(64, 64)[0] > 128);
+        assert!(mask.get_pixel(4, 4)[0] < 128);
     }
 }

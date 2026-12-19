@@ -17,6 +17,7 @@ const NATIVE_ID_BASE: u64 = 1;
 pub struct NativeDispatcher {
     paths: AppPaths,
     engine_exe: PathBuf,
+    u2netp_model: PathBuf,
     tx: Sender<BackendMsg>,
     rx: Receiver<BackendMsg>,
     next_id: u64,
@@ -29,10 +30,12 @@ pub struct NativeDispatcher {
 impl NativeDispatcher {
     pub fn new(paths: AppPaths) -> Self {
         let engine_exe = embedded_assets::ensure_engine_exe(&paths);
+        let u2netp_model = embedded_assets::ensure_u2netp_model(&paths);
         let (tx, rx) = mpsc::channel();
         Self {
             paths,
             engine_exe,
+            u2netp_model,
             tx,
             rx,
             next_id: NATIVE_ID_BASE,
@@ -323,12 +326,14 @@ impl NativeDispatcher {
                 let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
                 let force = args.get(1).and_then(Value::as_bool).unwrap_or(false);
                 let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                let model_path = self.u2netp_model.clone();
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
                     match forza_painter_core::subject::detect_subject_mask_json(
                         &cache_dir,
                         Path::new(&path_str),
+                        Some(&model_path),
                         force,
                     ) {
                         Ok(val) => {
@@ -354,12 +359,14 @@ impl NativeDispatcher {
             "reset_subject_mask" => {
                 let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
                 let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                let model_path = self.u2netp_model.clone();
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
                     match forza_painter_core::subject::detect_subject_mask_json(
                         &cache_dir,
                         Path::new(&path_str),
+                        Some(&model_path),
                         true,
                     ) {
                         Ok(val) => {

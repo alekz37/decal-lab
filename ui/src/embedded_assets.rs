@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const EMBEDDED_ENGINE_EXE: &[u8] = include_bytes!("../../bin/forza-painter-engine.exe");
+pub const EMBEDDED_U2NETP_ONNX: &[u8] = include_bytes!("../../runtime/models/u2netp.onnx");
 
 pub const EMBEDDED_PRESETS: &[(&str, &str)] = &[
     (
@@ -121,6 +122,40 @@ pub fn ensure_engine_exe(paths: &AppPaths) -> PathBuf {
         }
         let tmp = extracted.with_extension(format!("exe.{}.tmp", std::process::id()));
         if fs::write(&tmp, EMBEDDED_ENGINE_EXE).is_ok() {
+            let _ = fs::rename(&tmp, &extracted);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    extracted
+}
+
+/// Return the path to `u2netp.onnx`, extracting the embedded model into
+/// `%LOCALAPPDATA%\ForzaPainterFH6\runtime\models\` if not already present.
+pub fn ensure_u2netp_model(paths: &AppPaths) -> PathBuf {
+    let local = paths
+        .resource_root
+        .join("runtime")
+        .join("models")
+        .join("u2netp.onnx");
+    if local.is_file() {
+        return local;
+    }
+
+    let extracted = paths
+        .data_root
+        .join("runtime")
+        .join("models")
+        .join("u2netp.onnx");
+    let up_to_date = fs::metadata(&extracted)
+        .map(|m| m.len() == EMBEDDED_U2NETP_ONNX.len() as u64)
+        .unwrap_or(false);
+    if !up_to_date {
+        if let Some(parent) = extracted.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = extracted.with_extension(format!("onnx.{}.tmp", std::process::id()));
+        if fs::write(&tmp, EMBEDDED_U2NETP_ONNX).is_ok() {
             let _ = fs::rename(&tmp, &extracted);
         } else {
             let _ = fs::remove_file(&tmp);
