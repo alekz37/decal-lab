@@ -1,16 +1,10 @@
-__pycache__/
-*.py[cod]
-*$py.class
-
 __unfinished__/
-.venv/
 .vscode/
 .idea/
 
 preview.png
 *.log
 
-webui-data/
 runtime/
 dist/
 build/
