@@ -1,33 +1,50 @@
-//! Native-first hybrid dispatcher for Phase 1.
-//!
-//! Handles stateless and self-contained UI actions directly in Rust (`forza-painter-core`)
-//! with zero Python round-trip, while unmigrated Phase 2-6 calls continue falling back to
-//! `RpcClient` without breaking state synchronization.
+//! 100% native Rust backend dispatcher (zero Python runtime required).
 
+use crate::embedded_assets;
 use crate::rpc::BackendMsg;
 use forza_painter_core::paths::AppPaths;
+use forza_painter_core::runner::RunnerEvent;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 
-const NATIVE_ID_BASE: u64 = 1_000_000_000;
+const NATIVE_ID_BASE: u64 = 1;
 
 pub struct NativeDispatcher {
     paths: AppPaths,
+    engine_exe: PathBuf,
     tx: Sender<BackendMsg>,
     rx: Receiver<BackendMsg>,
     next_id: u64,
+    images: Vec<PathBuf>,
+    json_files: Vec<PathBuf>,
+    cancel_flag: Arc<AtomicBool>,
+    generation_running: Arc<AtomicBool>,
 }
 
 impl NativeDispatcher {
     pub fn new(paths: AppPaths) -> Self {
+        let engine_exe = embedded_assets::ensure_engine_exe(&paths);
         let (tx, rx) = mpsc::channel();
         Self {
             paths,
+            engine_exe,
             tx,
             rx,
             next_id: NATIVE_ID_BASE,
+            images: Vec::new(),
+            json_files: Vec::new(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            generation_running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn engine_exe(&self) -> &Path {
+        &self.engine_exe
     }
 
     pub fn try_recv(&self) -> Option<BackendMsg> {
@@ -68,55 +85,131 @@ impl NativeDispatcher {
         ctx.request_repaint();
     }
 
-    /// Attempt to handle `method` natively in Rust.
-    /// Returns `Some(id)` if handled natively (response queued on `self.rx`),
-    /// or `None` if the caller should fall back to `RpcClient`.
-    pub fn try_handle(&mut self, method: &str, args: &Value, ctx: &egui::Context) -> Option<u64> {
+    fn serialized_images(&self) -> Value {
+        let arr: Vec<Value> = self
+            .images
+            .iter()
+            .map(|p| {
+                json!({
+                    "path": p.to_string_lossy(),
+                    "name": p.file_name().and_then(|s| s.to_str()).unwrap_or("image"),
+                })
+            })
+            .collect();
+        json!({ "images": arr })
+    }
+
+    fn serialized_json_files(&self) -> Value {
+        let arr: Vec<Value> = self
+            .json_files
+            .iter()
+            .map(|p| {
+                json!({
+                    "path": p.to_string_lossy(),
+                    "name": p.file_name().and_then(|s| s.to_str()).unwrap_or("vinyl.json"),
+                    "layers": forza_painter_core::geometry::drawable_shape_count(p),
+                })
+            })
+            .collect();
+        json!({ "json_files": arr })
+    }
+
+    fn serialized_settings(&self) -> Vec<Value> {
+        embedded_assets::load_bundled_presets(&self.paths)
+            .into_iter()
+            .map(|p| p.to_json_value())
+            .collect()
+    }
+
+    fn build_initial_state(&self) -> Value {
+        let prefs = forza_painter_core::prefs::load_ui_preferences(&self.paths.preferences_path());
+        let procs: Vec<Value> = forza_painter_core::system::list_game_processes()
+            .into_iter()
+            .map(|p| json!({ "pid": p.pid, "profile": p.profile, "label": p.label }))
+            .collect();
+        // Leave GPU list empty on the initial synchronous frame so OpenCL ICD loading never
+        // blocks window startup; `start_background_checks` populates it asynchronously.
+        let settings = self.serialized_settings();
+        json!({
+            "version": forza_painter_core::updater::APP_VERSION,
+            "lang": if prefs.ui_language.is_empty() { "en" } else { &prefs.ui_language },
+            "languages": [{"name": "English", "code": "en"}],
+            "is_admin": forza_painter_core::system::is_admin(),
+            "release_url": "https://github.com/forza-painter/forza-painter-fh6/releases",
+            "generator_available": self.engine_exe.is_file(),
+            "generation_running": self.generation_running.load(Ordering::Relaxed),
+            "parallel_jobs": prefs.generator_parallel_jobs.max(1),
+            "max_parallel_jobs": 4,
+            "selected_gpu_key": prefs.generator_gpu_device,
+            "subject_focus_enabled": prefs.subject_focus_enabled,
+            "subject_detail_mode": prefs.subject_detail_mode,
+            "ui_theme": prefs.ui_theme,
+            "settings": settings,
+            "game_profiles": ["fh6", "fh5"],
+            "selected_game": "fh6",
+            "gpu_devices": [],
+            "processes": procs,
+            "images": self.serialized_images()["images"],
+            "json_files": self.serialized_json_files()["json_files"],
+            "logs": [format!("[native] Ready — standalone Rust runtime (engine: {})", self.engine_exe.display())],
+        })
+    }
+
+    pub fn handle(&mut self, method: &str, args: &Value, ctx: &egui::Context) -> u64 {
+        let id = self.alloc_id();
         match method {
+            "get_initial_state" => {
+                let state = self.build_initial_state();
+                self.respond_ok(id, state, ctx);
+            }
+            "start_background_checks" => {
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                thread::spawn(move || {
+                    let devices: Vec<Value> = forza_painter_core::gpu::list_gpu_devices(true)
+                        .into_iter()
+                        .map(|d| d.to_json_value())
+                        .collect();
+                    let _ = tx.send(BackendMsg::Event {
+                        event: "gpu_devices_updated".to_string(),
+                        payload: json!({
+                            "gpu_devices": devices,
+                            "gpu_scan_done": true,
+                        }),
+                    });
+                    ctx_bg.request_repaint();
+                });
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
             "open_url" => {
-                let id = self.alloc_id();
                 let url = args.get(0).and_then(Value::as_str).unwrap_or("");
                 match forza_painter_core::system::open_url(url) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
             }
             "open_output_folder" => {
-                let id = self.alloc_id();
                 match forza_painter_core::system::open_folder(&self.paths.output_dir()) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
             }
             "open_preset_folder" => {
-                let id = self.alloc_id();
                 match forza_painter_core::system::open_folder(&self.paths.user_settings_dir()) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
             }
             "refresh_processes" => {
-                let id = self.alloc_id();
                 let procs: Vec<Value> = forza_painter_core::system::list_game_processes()
                     .into_iter()
-                    .map(|p| {
-                        json!({
-                            "pid": p.pid,
-                            "profile": p.profile,
-                            "label": p.label,
-                        })
-                    })
+                    .map(|p| json!({ "pid": p.pid, "profile": p.profile, "label": p.label }))
                     .collect();
                 let is_admin = forza_painter_core::system::is_admin();
                 self.emit("processes_updated", json!({ "processes": procs }), ctx);
                 self.respond_ok(id, json!({ "ok": true, "is_admin": is_admin }), ctx);
-                Some(id)
             }
             "refresh_gpu_devices" => {
-                let id = self.alloc_id();
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
@@ -134,10 +227,8 @@ impl NativeDispatcher {
                     ctx_bg.request_repaint();
                 });
                 self.respond_ok(id, json!({ "started": true }), ctx);
-                Some(id)
             }
             "set_ui_theme" => {
-                let id = self.alloc_id();
                 let raw = args.get(0).and_then(Value::as_str).unwrap_or("glass");
                 let theme = if raw.trim().eq_ignore_ascii_case("oled") {
                     "oled"
@@ -151,10 +242,47 @@ impl NativeDispatcher {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true, "ui_theme": theme }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
+            }
+            "set_glass_mode" => {
+                let raw = args.get(0).and_then(Value::as_str).unwrap_or("full");
+                let mode = if raw.trim().eq_ignore_ascii_case("eco") {
+                    "eco"
+                } else {
+                    "full"
+                };
+                let prefs_path = self.paths.preferences_path();
+                let mut prefs = forza_painter_core::prefs::load_ui_preferences(&prefs_path);
+                prefs.ui_glass_mode = mode.to_string();
+                match forza_painter_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
+                    Ok(()) => self.respond_ok(id, json!({ "ok": true, "glass_mode": mode }), ctx),
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "set_language" => {
+                let code = args.get(0).and_then(Value::as_str).unwrap_or("en");
+                let prefs_path = self.paths.preferences_path();
+                let mut prefs = forza_painter_core::prefs::load_ui_preferences(&prefs_path);
+                prefs.ui_language = code.to_string();
+                let _ = forza_painter_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                self.respond_ok(id, json!({ "ok": true, "lang": code }), ctx);
+            }
+            "set_gpu_device" => {
+                let key = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let prefs_path = self.paths.preferences_path();
+                let mut prefs = forza_painter_core::prefs::load_ui_preferences(&prefs_path);
+                prefs.generator_gpu_device = key.to_string();
+                let _ = forza_painter_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                self.respond_ok(id, json!({ "ok": true, "selected_gpu_key": key }), ctx);
+            }
+            "set_parallel_jobs" => {
+                let jobs = args.get(0).and_then(Value::as_i64).unwrap_or(1).clamp(1, 4) as i32;
+                let prefs_path = self.paths.preferences_path();
+                let mut prefs = forza_painter_core::prefs::load_ui_preferences(&prefs_path);
+                prefs.generator_parallel_jobs = jobs;
+                let _ = forza_painter_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                self.respond_ok(id, json!({ "ok": true, "parallel_jobs": jobs }), ctx);
             }
             "set_subject_focus_prefs" => {
-                let id = self.alloc_id();
                 let enabled = args.get(0).and_then(Value::as_bool).unwrap_or(false);
                 let raw_mode = args.get(1).and_then(Value::as_str).unwrap_or("auto");
                 let mode = if raw_mode.trim().eq_ignore_ascii_case("manual") {
@@ -178,52 +306,144 @@ impl NativeDispatcher {
                     ),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
             }
             "compute_auto_subject_detail_api" => {
-                let id = self.alloc_id();
                 let empty = serde_json::Map::new();
-                let settings = args
-                    .get(0)
-                    .and_then(Value::as_object)
-                    .unwrap_or(&empty);
+                let settings = args.get(0).and_then(Value::as_object).unwrap_or(&empty);
                 let cov = args.get(1).and_then(Value::as_f64);
                 let (fg, bg, ratio) =
                     forza_painter_core::subject::compute_auto_subject_detail(settings, cov);
                 self.respond_ok(
                     id,
-                    json!({
-                        "subject_detail": fg,
-                        "bg_detail": bg,
-                        "ratio": ratio,
-                    }),
+                    json!({ "subject_detail": fg, "bg_detail": bg, "ratio": ratio }),
                     ctx,
                 );
-                Some(id)
             }
-            "set_glass_mode" => {
-                let id = self.alloc_id();
-                let raw = args.get(0).and_then(Value::as_str).unwrap_or("full");
-                let mode = if raw.trim().eq_ignore_ascii_case("eco") {
-                    "eco"
-                } else {
-                    "full"
-                };
-                let prefs_path = self.paths.preferences_path();
-                let mut prefs = forza_painter_core::prefs::load_ui_preferences(&prefs_path);
-                prefs.ui_glass_mode = mode.to_string();
-                match forza_painter_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
-                    Ok(()) => self.respond_ok(id, json!({ "ok": true, "glass_mode": mode }), ctx),
+            "detect_subject_mask" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+                let force = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+                let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                thread::spawn(move || {
+                    match forza_painter_core::subject::detect_subject_mask_json(
+                        &cache_dir,
+                        Path::new(&path_str),
+                        force,
+                    ) {
+                        Ok(val) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: true,
+                                result: val,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: false,
+                                result: Value::Null,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                    ctx_bg.request_repaint();
+                });
+            }
+            "reset_subject_mask" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+                let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                thread::spawn(move || {
+                    match forza_painter_core::subject::detect_subject_mask_json(
+                        &cache_dir,
+                        Path::new(&path_str),
+                        true,
+                    ) {
+                        Ok(val) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: true,
+                                result: val,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: false,
+                                result: Value::Null,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                    ctx_bg.request_repaint();
+                });
+            }
+            "save_subject_mask_edits" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+                let mask_url = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+                let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                match forza_painter_core::subject::save_subject_mask_edits_json(
+                    &cache_dir,
+                    Path::new(&path_str),
+                    &mask_url,
+                ) {
+                    Ok(val) => self.respond_ok(id, val, ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
+            }
+            "add_image_paths" => {
+                if let Some(arr) = args.get(0).and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            let p = PathBuf::from(s);
+                            if p.is_file() && !self.images.contains(&p) {
+                                self.images.push(p);
+                            }
+                        }
+                    }
+                }
+                let payload = self.serialized_images();
+                self.emit("images_updated", payload.clone(), ctx);
+                self.respond_ok(id, payload, ctx);
+            }
+            "remove_image" => {
+                if let Some(target) = args.get(0).and_then(Value::as_str) {
+                    let t = Path::new(target);
+                    self.images.retain(|p| p != t);
+                }
+                let payload = self.serialized_images();
+                self.emit("images_updated", payload.clone(), ctx);
+                self.respond_ok(id, payload, ctx);
+            }
+            "add_json_paths" => {
+                if let Some(arr) = args.get(0).and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            let p = PathBuf::from(s);
+                            if p.is_file() && !self.json_files.contains(&p) {
+                                self.json_files.push(p);
+                            }
+                        }
+                    }
+                }
+                let payload = self.serialized_json_files();
+                self.emit("json_files_updated", payload.clone(), ctx);
+                self.respond_ok(id, payload, ctx);
+            }
+            "remove_json" => {
+                if let Some(target) = args.get(0).and_then(Value::as_str) {
+                    let t = Path::new(target);
+                    self.json_files.retain(|p| p != t);
+                }
+                let payload = self.serialized_json_files();
+                self.emit("json_files_updated", payload.clone(), ctx);
+                self.respond_ok(id, payload, ctx);
             }
             "save_drawing_png" => {
-                let ask_path = args.get(3).and_then(Value::as_bool).unwrap_or(false);
-                if ask_path {
-                    return None;
-                }
-                let id = self.alloc_id();
                 let data_url = args.get(0).and_then(Value::as_str).unwrap_or("");
                 let filename = args.get(1).and_then(Value::as_str);
                 let add_to_generate = args.get(2).and_then(Value::as_bool).unwrap_or(false);
@@ -239,22 +459,249 @@ impl NativeDispatcher {
                             .and_then(|s| s.to_str())
                             .unwrap_or("drawing.png")
                             .to_string();
+                        if add_to_generate && !self.images.contains(&out_path) {
+                            self.images.push(out_path.clone());
+                            self.emit("images_updated", self.serialized_images(), ctx);
+                        }
+                        let mut resp = json!({
+                            "ok": true,
+                            "path": out_path.to_string_lossy(),
+                            "name": name,
+                        });
+                        if add_to_generate {
+                            resp["images"] = self.serialized_images()["images"].clone();
+                        }
+                        self.respond_ok(id, resp, ctx);
+                    }
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "crop_image" => {
+                let path_s = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let x = args.get(1).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u32;
+                let y = args.get(2).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u32;
+                let w = args.get(3).and_then(Value::as_f64).unwrap_or(1.0).max(1.0) as u32;
+                let h = args.get(4).and_then(Value::as_f64).unwrap_or(1.0).max(1.0) as u32;
+                match forza_painter_core::preprocess::crop_image_file(Path::new(path_s), x, y, w, h) {
+                    Ok(out_path) => {
+                        if !self.images.contains(&out_path) {
+                            self.images.push(out_path.clone());
+                        }
+                        let imgs = self.serialized_images();
+                        self.emit("images_updated", imgs.clone(), ctx);
                         self.respond_ok(
                             id,
                             json!({
                                 "ok": true,
-                                "path": out_path.to_string_lossy(),
-                                "name": name,
-                                "add_to_generate": add_to_generate,
+                                "output_path": out_path.to_string_lossy(),
+                                "images": imgs["images"],
                             }),
                             ctx,
                         );
                     }
                     Err(e) => self.respond_err(id, e, ctx),
                 }
-                Some(id)
             }
-            _ => None,
+            "crop_json" => {
+                let path_s = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let x = args.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                let y = args.get(2).and_then(Value::as_f64).unwrap_or(0.0);
+                let w = args.get(3).and_then(Value::as_f64).unwrap_or(1.0);
+                let h = args.get(4).and_then(Value::as_f64).unwrap_or(1.0);
+                let mode = args.get(5).and_then(Value::as_str).unwrap_or("mask_edge");
+                match forza_painter_core::geometry::crop_geometry_json_file(
+                    Path::new(path_s),
+                    x,
+                    y,
+                    w,
+                    h,
+                    mode,
+                    None,
+                ) {
+                    Ok(res) => {
+                        if !self.json_files.contains(&res.output_path) {
+                            self.json_files.push(res.output_path.clone());
+                        }
+                        let jf = self.serialized_json_files();
+                        self.emit("json_files_updated", jf.clone(), ctx);
+                        let mut val = serde_json::to_value(&res).unwrap_or_else(|_| json!({}));
+                        val["ok"] = json!(true);
+                        val["json_files"] = jf["json_files"].clone();
+                        self.respond_ok(id, val, ctx);
+                    }
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "save_custom_preset" => {
+                let name_raw = args.get(0).and_then(Value::as_str).unwrap_or("user-preset");
+                let clean = forza_painter_core::workspace::safe_stem(name_raw, 48);
+                let out_path = self.paths.user_settings_dir().join(format!("{clean}.ini"));
+                let mut map: HashMap<String, String> = HashMap::new();
+                if let Some(obj) = args.get(2).and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        let s = match v {
+                            Value::String(s) => s.clone(),
+                            _ => v.to_string(),
+                        };
+                        map.insert(k.clone(), s);
+                    }
+                }
+                match forza_painter_core::presets::write_ini_atomic(&out_path, &map) {
+                    Ok(()) => {
+                        let settings = self.serialized_settings();
+                        self.respond_ok(
+                            id,
+                            json!({ "ok": true, "settings": settings }),
+                            ctx,
+                        );
+                    }
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "text_estimate_layers" => {
+                let txt = args
+                    .get(0)
+                    .and_then(|v| v.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let est = forza_painter_core::text::estimate_text_layers(txt, 14);
+                self.respond_ok(
+                    id,
+                    json!({
+                        "ok": !est.over_fh6_limit,
+                        "total": est.estimated_layers,
+                        "drawable": est.estimated_layers,
+                    }),
+                    ctx,
+                );
+            }
+            "start_generate" => {
+                let Some(first_img) = self.images.first().cloned() else {
+                    self.respond_err(id, "Add an image before generating.".to_string(), ctx);
+                    return id;
+                };
+                if self.generation_running.swap(true, Ordering::SeqCst) {
+                    self.respond_err(id, "Generation is already running.".to_string(), ctx);
+                    return id;
+                }
+                self.cancel_flag.store(false, Ordering::SeqCst);
+
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let tmp_ini = self.paths.data_root.join("runtime").join("settings").join("_active_run.ini");
+                let mut ini_map = HashMap::new();
+                if let Some(obj) = payload.get("custom_values").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        let s = match v {
+                            Value::String(s) => s.clone(),
+                            _ => v.to_string(),
+                        };
+                        if !s.trim().is_empty() {
+                            ini_map.insert(k.clone(), s);
+                        }
+                    }
+                }
+                if ini_map.is_empty() {
+                    if let Some(p) = embedded_assets::load_bundled_presets(&self.paths)
+                        .into_iter()
+                        .find(|p| p.label.to_ascii_lowercase().contains("balanced"))
+                    {
+                        ini_map = p.values;
+                    }
+                }
+                let _ = forza_painter_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
+
+                let out_base = forza_painter_core::workspace::generator_json_output_base(
+                    &self.paths.output_dir(),
+                    &first_img,
+                    ini_map.get("preprocessMode").map(String::as_str),
+                );
+                let preview_path = forza_painter_core::workspace::generator_live_preview_path(
+                    &self.paths.output_dir(),
+                    &first_img,
+                );
+                let (ev_tx, ev_rx) = mpsc::channel();
+                let cancel = Arc::clone(&self.cancel_flag);
+                let running = Arc::clone(&self.generation_running);
+                let engine_exe = self.engine_exe.clone();
+                let tx_ui = self.tx.clone();
+                let ctx_bg = ctx.clone();
+
+                let _ = forza_painter_core::runner::spawn_engine(
+                    engine_exe,
+                    first_img,
+                    tmp_ini,
+                    out_base.clone(),
+                    preview_path,
+                    cancel,
+                    ev_tx,
+                );
+
+                self.emit(
+                    "status",
+                    json!({ "label": "Running", "state": "running", "generation_running": true }),
+                    ctx,
+                );
+                thread::spawn(move || {
+                    for ev in ev_rx {
+                        match ev {
+                            RunnerEvent::Log(line) => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "log".to_string(),
+                                    payload: json!({ "line": line }),
+                                });
+                            }
+                            RunnerEvent::Progress { percent, text } => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "progress".to_string(),
+                                    payload: json!({ "percent": percent, "text": text }),
+                                });
+                            }
+                            RunnerEvent::Preview(path) => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "preview_updated".to_string(),
+                                    payload: json!({ "path": path.to_string_lossy() }),
+                                });
+                            }
+                            RunnerEvent::Finished { ok, message } => {
+                                running.store(false, Ordering::SeqCst);
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "status".to_string(),
+                                    payload: json!({
+                                        "label": message,
+                                        "state": if ok { "done" } else { "failed" },
+                                        "generation_running": false,
+                                    }),
+                                });
+                                let out_json = out_base.with_extension("json");
+                                if ok && out_json.is_file() {
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "log".to_string(),
+                                        payload: json!({ "line": format!("[output] {}", out_json.display()) }),
+                                    });
+                                }
+                            }
+                        }
+                        ctx_bg.request_repaint();
+                    }
+                    running.store(false, Ordering::SeqCst);
+                });
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+            }
+            "stop_generate" => {
+                self.cancel_flag.store(true, Ordering::SeqCst);
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
+            _ => {
+                self.respond_ok(
+                    id,
+                    json!({
+                        "ok": false,
+                        "error": format!("'{method}' is not yet ported in the standalone Rust binary."),
+                    }),
+                    ctx,
+                );
+            }
         }
+        id
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod embedded_assets;
 mod image_util;
 mod json_renderer;
 mod modals;

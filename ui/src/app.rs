@@ -5,7 +5,7 @@ use crate::modals::save_preset::{self, SavePresetModal, SavePresetResult};
 use crate::modals::subject::{self, SubjectAction, SubjectModal};
 use crate::modals::update::{self, UpdateAction, UpdateModal};
 use crate::native_dispatch::NativeDispatcher;
-use crate::rpc::{BackendMsg, RpcClient};
+use crate::rpc::BackendMsg;
 use crate::tabs::draw::{self, DrawAction, DrawState};
 use crate::tabs::export::{self, ExportAction, ExportState};
 use crate::tabs::generate::{
@@ -40,7 +40,6 @@ struct PendingRpc {
 }
 
 pub struct ForzaPainterApp {
-    rpc: Option<RpcClient>,
     native: NativeDispatcher,
     egui_ctx: egui::Context,
     img_decoder: AsyncImageDecoder,
@@ -138,19 +137,12 @@ impl ForzaPainterApp {
         )
         .map(|(t, _)| t);
 
-        let (rpc, bridge_status) = if standalone {
-            (None, "Native Rust core".to_string())
-        } else {
-            match RpcClient::spawn(cc.egui_ctx.clone()) {
-                Ok(client) => (Some(client), "Connected".to_string()),
-                Err(err) => (None, format!("Bridge error: {err}")),
-            }
-        };
-
         let app_paths = forza_painter_core::paths::AppPaths::resolve();
+        let native = NativeDispatcher::new(app_paths);
+        let engine_available = native.engine_exe().is_file();
+        let bridge_status = "Native Rust".to_string();
         let mut app = Self {
-            rpc,
-            native: NativeDispatcher::new(app_paths),
+            native,
             egui_ctx: cc.egui_ctx.clone(),
             img_decoder,
             bridge_status,
@@ -161,7 +153,7 @@ impl ForzaPainterApp {
             oled_mode: true,
             icon_texture,
             active_tab: ActiveTab::Generate,
-            version: "2.1.0".to_string(),
+            version: forza_painter_core::updater::APP_VERSION.to_string(),
             lang: "en".to_string(),
             languages: vec![("English".to_string(), "en".to_string())],
             is_admin: forza_painter_core::system::is_admin(),
@@ -170,7 +162,7 @@ impl ForzaPainterApp {
                 .map(|p| p.label)
                 .collect(),
             selected_process_idx: 0,
-            generator_available: true,
+            generator_available: engine_available,
             generation_running: false,
             release_url: String::new(),
             gen_state: GenerateState::default(),
@@ -192,35 +184,9 @@ impl ForzaPainterApp {
             logs: Vec::new(),
         };
 
-        if !standalone {
-            app.call("get_initial_state", json!([]));
-            app.call("start_background_checks", json!([]));
-        } else {
-            // Native Rust preset loading (zero Python required)
-            let native_profiles =
-                forza_painter_core::presets::load_settings(Path::new("config/settings"));
-            if !native_profiles.is_empty() {
-                app.gen_state.settings = native_profiles
-                    .into_iter()
-                    .map(|p| SettingProfile {
-                        label: p.label,
-                        description: p.description,
-                        values: p.values,
-                    })
-                    .collect();
-                if let Some(idx) = app
-                    .gen_state
-                    .settings
-                    .iter()
-                    .position(|p| p.label.to_ascii_lowercase().contains("balanced"))
-                {
-                    app.gen_state.selected_profile_idx = idx;
-                }
-                app.gen_state.sync_custom_from_profile();
-            }
-            app.generator_available = Path::new("bin/forza-painter-engine.exe").is_file();
-            app.push_log("[native] Loaded presets via forza-painter-core (zero Python).".to_string());
-        }
+        let _ = standalone;
+        app.call("get_initial_state", json!([]));
+        app.call("start_background_checks", json!([]));
 
         app
     }
@@ -275,45 +241,25 @@ impl ForzaPainterApp {
             }
             _ => None,
         };
-        if let Some(id) = self.native.try_handle(method, &args, &self.egui_ctx) {
-            self.pending.insert(
-                id,
-                PendingRpc {
-                    method: method.to_string(),
-                    preview_slot,
-                    target_path,
-                },
-            );
-            return;
-        }
-        let res = match self.rpc.as_mut() {
-            Some(rpc) => rpc.call(method, args),
-            None => return,
-        };
-        match res {
-            Ok(id) => {
-                self.pending.insert(
-                    id,
-                    PendingRpc {
-                        method: method.to_string(),
-                        preview_slot,
-                        target_path,
-                    },
-                );
-            }
-            Err(e) => self.on_bridge_lost(format!("write failed: {e}")),
-        }
+        let id = self.native.handle(method, &args, &self.egui_ctx);
+        self.pending.insert(
+            id,
+            PendingRpc {
+                method: method.to_string(),
+                preview_slot,
+                target_path,
+            },
+        );
     }
 
     fn call_preview(&mut self, slot: ImageSlot, kind: &str, path: &str, force: bool) {
         self.send_rpc("get_preview", json!([kind, path, force]), Some(slot));
     }
 
-    /// The Python bridge is gone: drop pending requests and release every optimistic busy flag.
+    /// Drop pending requests and release every optimistic busy flag.
     fn on_bridge_lost(&mut self, reason: String) {
         self.bridge_status = format!("Disconnected: {reason}");
-        self.push_log(format!("[bridge] disconnected: {reason}"));
-        self.rpc = None;
+        self.push_log(format!("[backend] disconnected: {reason}"));
         self.pending.clear();
         self.export_state.exporting = false;
         self.region_state.running = false;
@@ -382,10 +328,7 @@ impl ForzaPainterApp {
         loop {
             let msg = match self.native.try_recv() {
                 Some(m) => m,
-                None => match self.rpc.as_ref().and_then(RpcClient::try_recv) {
-                    Some(m) => m,
-                    None => break,
-                },
+                None => break,
             };
             match msg {
                 BackendMsg::Response {
@@ -1245,7 +1188,7 @@ impl ForzaPainterApp {
                         continue;
                     }
                     if self.img_decoder.is_latest(slot, gen) {
-                        if self.rpc.is_some() {
+                        if true {
                             self.call_preview(slot, "json", &path, false);
                         } else if slot == ImageSlot::CropJsonPreview {
                             self.crop_modal.loading = false;
@@ -1433,7 +1376,7 @@ impl ForzaPainterApp {
     }
 
     fn refresh_processes_now(&mut self) {
-        if self.rpc.is_some() {
+        if true {
             self.call("refresh_processes", json!([]));
         } else {
             self.processes = forza_painter_core::system::list_game_processes()
@@ -1468,7 +1411,7 @@ impl ForzaPainterApp {
         if !images.is_empty() {
             if self.active_tab == ActiveTab::Region {
                 if let Some(first) = images.first() {
-                    if self.rpc.is_some() {
+                    if true {
                         self.call("region_set_image", json!([first]));
                     } else if let Some((tex, orig)) =
                         image_util::load_texture_from_path(ctx, "region_img_tex", Path::new(first), 1200)
@@ -1481,14 +1424,14 @@ impl ForzaPainterApp {
                         self.region_state.closed = false;
                     }
                 }
-            } else if self.rpc.is_some() {
+            } else if true {
                 self.call("add_image_paths", json!([images]));
             } else {
                 self.add_local_images(images, ctx);
             }
         }
         if !jsons.is_empty() {
-            if self.rpc.is_some() {
+            if true {
                 self.call("add_json_paths", json!([jsons]));
                 self.active_tab = ActiveTab::Import;
             } else {
@@ -1897,7 +1840,7 @@ impl eframe::App for ForzaPainterApp {
                         &self.theme,
                         &mut self.gen_state,
                         self.generation_running,
-                        self.rpc.is_some(),
+                        true,
                         &mut actions,
                     );
                     for act in actions {
@@ -1905,7 +1848,7 @@ impl eframe::App for ForzaPainterApp {
                             GenerateAction::Call { method, args } => self.call(method, args),
                             GenerateAction::SelectImage(p) => self.select_image(p, ctx),
                             GenerateAction::AddLocalImages(paths) => {
-                                if self.rpc.is_some() {
+                                if true {
                                     self.call("add_image_paths", json!([paths]));
                                 } else {
                                     self.add_local_images(paths, ctx);
@@ -1922,7 +1865,7 @@ impl eframe::App for ForzaPainterApp {
                             GenerateAction::OpenSubjectModal(p) => {
                                 let img_tex = image_util::load_texture_from_path(ctx, "subj_src_tex", Path::new(&p), 1024).map(|(t, _)| t);
                                 self.subject_modal.open_for_image(p.clone(), img_tex);
-                                if self.rpc.is_some() {
+                                if true {
                                     self.call("detect_subject_mask", json!([p, false]));
                                 } else {
                                     self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
@@ -2122,7 +2065,7 @@ impl eframe::App for ForzaPainterApp {
         match subject::draw(ctx, &self.theme, &mut self.subject_modal) {
             SubjectAction::None => {}
             SubjectAction::Redetect(p) => {
-                if self.rpc.is_some() {
+                if true {
                     self.subject_modal.set_loading(true);
                     self.call("detect_subject_mask", json!([p, true]));
                 } else {
@@ -2130,7 +2073,7 @@ impl eframe::App for ForzaPainterApp {
                 }
             }
             SubjectAction::Reset(p) => {
-                if self.rpc.is_some() {
+                if true {
                     self.subject_modal.set_loading(true);
                     self.call("reset_subject_mask", json!([p]));
                 } else {
@@ -2142,7 +2085,7 @@ impl eframe::App for ForzaPainterApp {
                 mask_data_url,
                 feather_px,
             } => {
-                if self.rpc.is_some() {
+                if true {
                     self.call(
                         "save_subject_mask_edits",
                         json!([path, mask_data_url, feather_px]),

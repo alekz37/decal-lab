@@ -196,67 +196,88 @@ pub fn mask_coverage(mask: &GrayImage) -> f64 {
 
 /// High-quality pure-Rust foreground saliency detector using:
 /// 1. Alpha-channel shortcut when the image has meaningful transparency.
-/// 2. Border color clustering (median/mean background prototype across 4 edges)
-///    in perceptual weighted RGB space + local gradient magnitude boost +
-///    soft center prior, followed by separable box blur smoothing and Otsu thresholding.
+/// 2. Working-resolution downsample (max 512 px) for 10-50x faster detection on large photos.
+/// 3. Robust per-channel median border background prototype (resistant to subjects touching edges)
+///    with redmean perceptual distance + gradient energy + soft center prior.
+/// 4. Separable box blur smoothing (2 passes), flat-image guard, and Otsu thresholding.
 pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    if w == 0 || h == 0 {
-        return GrayImage::new(w.max(1), h.max(1));
+    let rgba_full = img.to_rgba8();
+    let (fw, fh) = rgba_full.dimensions();
+    if fw == 0 || fh == 0 {
+        return GrayImage::new(fw.max(1), fh.max(1));
     }
 
     // 1. Check if alpha channel already separates subject from transparent background.
     let mut transparent = 0usize;
-    let total = (w as usize) * (h as usize);
-    for px in rgba.pixels() {
+    let total_full = (fw as usize) * (fh as usize);
+    for px in rgba_full.pixels() {
         if px[3] < 220 {
             transparent += 1;
         }
     }
-    if transparent > total / 20 && transparent < total * 19 / 20 {
-        let mut mask = GrayImage::new(w, h);
-        for (x, y, px) in rgba.enumerate_pixels() {
+    if transparent > total_full / 20 && transparent < total_full * 19 / 20 {
+        let mut mask = GrayImage::new(fw, fh);
+        for (x, y, px) in rgba_full.enumerate_pixels() {
             mask.put_pixel(x, y, image::Luma([px[3]]));
         }
         return mask;
     }
 
-    // 2. Sample border strips to estimate background color distribution.
-    let border = (w.min(h) / 16).clamp(2, 24);
+    // 2. Downsample large images to max 512px working buffer for speed and cleaner smoothing.
+    let max_dim = fw.max(fh);
+    let rgba = if max_dim > 512 {
+        let scale = 512.0 / max_dim as f32;
+        let nw = (fw as f32 * scale).round().max(1.0) as u32;
+        let nh = (fh as f32 * scale).round().max(1.0) as u32;
+        image::imageops::resize(&rgba_full, nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        rgba_full
+    };
+    let (w, h) = rgba.dimensions();
+    let total = (w as usize) * (h as usize);
+
+    // 3. Sample border strips and use per-channel median so a subject touching edges won't skew bg.
+    let border = (w.min(h) / 16).clamp(1, 16);
+    let mut rs: Vec<u8> = Vec::new();
+    let mut gs: Vec<u8> = Vec::new();
+    let mut bs: Vec<u8> = Vec::new();
     let mut bg_samples: Vec<[f32; 3]> = Vec::new();
     for y in 0..h {
         for x in 0..w {
             if x < border || x >= w - border || y < border || y >= h - border {
                 let p = rgba.get_pixel(x, y);
+                rs.push(p[0]);
+                gs.push(p[1]);
+                bs.push(p[2]);
                 bg_samples.push([p[0] as f32, p[1] as f32, p[2] as f32]);
             }
         }
     }
-    let mut bg_mean = [0.0f32; 3];
-    if !bg_samples.is_empty() {
-        for s in &bg_samples {
-            bg_mean[0] += s[0];
-            bg_mean[1] += s[1];
-            bg_mean[2] += s[2];
-        }
-        let inv = 1.0 / bg_samples.len() as f32;
-        bg_mean[0] *= inv;
-        bg_mean[1] *= inv;
-        bg_mean[2] *= inv;
-    }
-    let mut bg_var = 0.0f32;
-    if !bg_samples.is_empty() {
-        for s in &bg_samples {
-            let d = color_dist_sq(*s, bg_mean);
-            bg_var += d;
-        }
-        bg_var = (bg_var / bg_samples.len() as f32).sqrt().max(18.0);
+    let bg_mean = if !rs.is_empty() {
+        rs.sort_unstable();
+        gs.sort_unstable();
+        bs.sort_unstable();
+        let mid = rs.len() / 2;
+        [rs[mid] as f32, gs[mid] as f32, bs[mid] as f32]
     } else {
-        bg_var = 36.0;
-    }
+        [0.0, 0.0, 0.0]
+    };
 
-    // 3. Per-pixel saliency combining border color contrast, edge energy, and soft center prior.
+    // Robust trimmed RMS distance (ignore top 25% outlier border pixels).
+    let bg_var = if !bg_samples.is_empty() {
+        let mut dists: Vec<f32> = bg_samples
+            .iter()
+            .map(|&s| color_dist_sq(s, bg_mean).sqrt())
+            .collect();
+        dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let keep = (dists.len() * 3 / 4).max(1);
+        let mean_d = dists[..keep].iter().copied().sum::<f32>() / keep as f32;
+        mean_d.max(24.0)
+    } else {
+        36.0
+    };
+
+    // 4. Per-pixel saliency combining border color contrast, edge energy, and soft center prior.
     let mut sal = vec![0.0f32; total];
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
@@ -267,7 +288,7 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
         let ny = (y as f32 - cy) / ry;
         for x in 0..w {
             let nx = (x as f32 - cx) / rx;
-            let center_prior = (1.0 - 0.55 * (nx * nx + ny * ny).min(1.8)).clamp(0.15, 1.0);
+            let center_prior = (1.0 - 0.50 * (nx * nx + ny * ny).min(1.8)).clamp(0.18, 1.0);
 
             let p = rgba.get_pixel(x, y);
             let c = [p[0] as f32, p[1] as f32, p[2] as f32];
@@ -296,33 +317,43 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
         }
     }
 
-    // 4. Smooth saliency map (two separable box passes).
+    // 5. Two separable box-blur passes approximate a Gaussian smoothing kernel cleanly.
     let radius = (w.min(h) / 64).clamp(1, 5) as usize;
-    let smoothed = box_blur_f32(&sal, w as usize, h as usize, radius);
+    let smoothed1 = box_blur_f32(&sal, w as usize, h as usize, radius);
+    let smoothed = box_blur_f32(&smoothed1, w as usize, h as usize, radius);
 
-    // 5. Normalize to 0..255 and apply Otsu threshold with gentle feathering.
+    // 6. Flat-image guard so solid backgrounds do not produce blotchy noise masks.
     let mut max_s = 0.0f32;
     for &v in &smoothed {
         if v > max_s {
             max_s = v;
         }
     }
-    let scale = if max_s > 1e-5 { 255.0 / max_s } else { 0.0 };
+    if max_s < 0.03 {
+        return GrayImage::from_pixel(fw, fh, image::Luma([255]));
+    }
+
+    let scale = 255.0 / max_s;
     let u8_map: Vec<u8> = smoothed
         .iter()
         .map(|&v| (v * scale).round().clamp(0.0, 255.0) as u8)
         .collect();
     let thresh = otsu_threshold(&u8_map).clamp(48, 200) as f32;
 
-    let mut mask = GrayImage::new(w, h);
+    let mut mask_small = GrayImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
             let v = u8_map[(y * w + x) as usize] as f32;
             let soft = ((v - (thresh - 18.0)) / 36.0).clamp(0.0, 1.0);
-            mask.put_pixel(x, y, image::Luma([(soft * 255.0).round() as u8]));
+            mask_small.put_pixel(x, y, image::Luma([(soft * 255.0).round() as u8]));
         }
     }
-    mask
+
+    if (w, h) != (fw, fh) {
+        image::imageops::resize(&mask_small, fw, fh, image::imageops::FilterType::Triangle)
+    } else {
+        mask_small
+    }
 }
 
 fn color_dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -433,6 +464,22 @@ pub fn encode_overlay_data_url(mask: &GrayImage) -> Result<String, String> {
     Ok(format!("data:image/png;base64,{}", B64.encode(buf.into_inner())))
 }
 
+fn mask_cache_path(cache_dir: &Path, image_path: &Path) -> PathBuf {
+    // Use full path hash so two images with the same filename in different folders never collide.
+    let id = crate::workspace::image_workspace_id(image_path);
+    cache_dir.join(format!("{id}.mask.png"))
+}
+
+fn is_cache_fresh(cache_path: &Path, source_path: &Path) -> bool {
+    let (Ok(cm), Ok(sm)) = (fs::metadata(cache_path), fs::metadata(source_path)) else {
+        return false;
+    };
+    match (cm.modified(), sm.modified()) {
+        (Ok(ct), Ok(st)) => ct >= st,
+        _ => false,
+    }
+}
+
 /// Detect or load a cached subject mask for `image_path` and return a JSON payload
 /// matching `LiquidGlassController.detect_subject_mask`.
 pub fn detect_subject_mask_json(
@@ -442,13 +489,9 @@ pub fn detect_subject_mask_json(
 ) -> Result<Value, String> {
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
-    let stem = image_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("image");
-    let cache_path: PathBuf = cache_dir.join(format!("{stem}.mask.png"));
+    let cache_path = mask_cache_path(cache_dir, image_path);
 
-    let cached = if !force_redetect && cache_path.is_file() {
+    let cached = if !force_redetect && is_cache_fresh(&cache_path, image_path) {
         image::open(&cache_path).ok().map(|i| i.to_luma8())
     } else {
         None
@@ -472,6 +515,34 @@ pub fn detect_subject_mask_json(
         "mask_path": cache_path.to_string_lossy(),
         "method": "cv",
         "edited": false,
+        "coverage": cov,
+        "mask_data_url": encode_mask_data_url(&mask)?,
+        "overlay_data_url": encode_overlay_data_url(&mask)?,
+    }))
+}
+
+/// Persist user-edited subject mask PNG data URL into the hashed cache and return updated metadata.
+pub fn save_subject_mask_edits_json(
+    cache_dir: &Path,
+    image_path: &Path,
+    mask_data_url: &str,
+) -> Result<Value, String> {
+    fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
+    let png_bytes = crate::draw::decode_png_data_url(mask_data_url)?;
+    let mask = image::load_from_memory(&png_bytes)
+        .map_err(|e| format!("Failed to decode edited mask PNG: {e}"))?
+        .to_luma8();
+    let cache_path = mask_cache_path(cache_dir, image_path);
+    mask.save_with_format(&cache_path, ImageFormat::Png)
+        .map_err(|e| format!("Failed to save edited mask '{}': {e}", cache_path.display()))?;
+    let cov = mask_coverage(&mask);
+    Ok(json!({
+        "ok": true,
+        "path": image_path.to_string_lossy(),
+        "mask_path": cache_path.to_string_lossy(),
+        "method": "cv",
+        "edited": true,
         "coverage": cov,
         "mask_data_url": encode_mask_data_url(&mask)?,
         "overlay_data_url": encode_overlay_data_url(&mask)?,
