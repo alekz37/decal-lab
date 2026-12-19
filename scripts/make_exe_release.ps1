@@ -50,8 +50,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $EngineDir = Join-Path $Root "engine"
-$EngineTargetExe = Join-Path $EngineDir "target\release\forza-painter-turbo.exe"
-$BinTurboExe = Join-Path $Root "bin\forza-painter-turbo.exe"
+$EngineTargetExe = Join-Path $Root "target\release\forza-painter-engine.exe"
+$BinEngineExe = Join-Path $Root "bin\forza-painter-engine.exe"
 
 if (!(Test-Path $EngineDir)) {
     throw "Missing Rust engine directory: $EngineDir"
@@ -67,9 +67,9 @@ try {
     Pop-Location
 }
 if (!(Test-Path $EngineTargetExe)) {
-    throw "Expected built turbo engine not found: $EngineTargetExe"
+    throw "Expected built generator engine not found: $EngineTargetExe"
 }
-Copy-Item -LiteralPath $EngineTargetExe -Destination $BinTurboExe -Force
+Copy-Item -LiteralPath $EngineTargetExe -Destination $BinEngineExe -Force
 
 if (Test-Path $BuildRoot) {
     Remove-Item -LiteralPath $BuildRoot -Recurse -Force

@@ -37,8 +37,8 @@ class TestMakeReleaseScript:
         assert exit_check_pos != -1, "make_release.ps1 must check $LASTEXITCODE after cargo build"
         sync_pos = content.find("Copy-Item", cargo_pos)
         assert sync_pos != -1, "make_release.ps1 must copy built turbo exe into bin/"
-        assert "forza-painter-turbo.exe" in content
-        assert "Copy-Item -LiteralPath $EngineTargetExe -Destination $BinTurboExe -Force" in content[cargo_pos:]
+        assert "forza-painter-engine.exe" in content
+        assert "Copy-Item -LiteralPath $EngineTargetExe -Destination $BinEngineExe -Force" in content[cargo_pos:]
         compress_pos = content.find("Compress-Archive")
         assert compress_pos != -1
         assert cargo_pos < sync_pos < compress_pos
@@ -63,8 +63,8 @@ class TestMakeExeReleaseScript:
         assert exit_check_pos != -1, "make_exe_release.ps1 must check $LASTEXITCODE after cargo build"
         sync_pos = content.find("Copy-Item", cargo_pos)
         assert sync_pos != -1, "make_exe_release.ps1 must copy built turbo exe into bin/"
-        assert "forza-painter-turbo.exe" in content
-        assert "Copy-Item -LiteralPath $EngineTargetExe -Destination $BinTurboExe -Force" in content[cargo_pos:]
+        assert "forza-painter-engine.exe" in content
+        assert "Copy-Item -LiteralPath $EngineTargetExe -Destination $BinEngineExe -Force" in content[cargo_pos:]
         pyinstaller_pos = content.find("PyInstaller")
         assert pyinstaller_pos != -1
         assert cargo_pos < sync_pos < pyinstaller_pos

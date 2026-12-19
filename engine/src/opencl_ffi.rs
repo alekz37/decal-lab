@@ -490,7 +490,7 @@ impl ClContext {
         mix_bytes(&mut h, self.device.driver_version.as_bytes());
         mix_bytes(&mut h, &self.device.compute_units.to_le_bytes());
         std::env::temp_dir()
-            .join("forza-painter-turbo-ocl-cache")
+            .join("forza-painter-engine-ocl-cache")
             .join(format!("ocl_{h:016x}.bin"))
     }
 

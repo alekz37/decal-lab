@@ -34,7 +34,6 @@ class SelectionController:
         self.outputs = []
         self.json_files = []
         self.lang = "en"
-        self.selected_engine_key = "turbo"
         self.outputs_lock = threading.Lock()
         self.shutdown_event = threading.Event()
         self.logs = []

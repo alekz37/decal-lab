@@ -14,7 +14,7 @@ from app_paths import ROOT
 from geometry_json import ROTATED_ELLIPSE, ROTATED_RECTANGLE
 
 
-TURBO_EXE = ROOT / "bin" / "forza-painter-turbo.exe"
+TURBO_EXE = ROOT / "bin" / "forza-painter-engine.exe"
 
 
 def _make_transparent_png(path: Path) -> None:

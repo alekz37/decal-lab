@@ -18,11 +18,11 @@ from preprocess.subject_auto import (  # noqa: E402
 
 
 def test_auto_detail_adapts_across_all_bundled_turbo_presets():
-    turbo_profiles = gb.load_settings(engine=gb.GENERATOR_ENGINE_TURBO)
-    assert len(turbo_profiles) >= 6
+    profiles = gb.load_settings()
+    assert len(profiles) >= 6
 
     results = {}
-    for prof in turbo_profiles:
+    for prof in profiles:
         res = compute_auto_subject_detail(prof.values, mask_coverage=0.35)
         assert 1.00 <= res["subject_detail"] <= 3.50
         assert 0.20 <= res["bg_detail"] <= 1.00
@@ -73,7 +73,7 @@ def test_auto_detail_adapts_to_extreme_subject_coverage():
     assert tiny["bg_detail"] >= medium["bg_detail"]
 
 
-def test_build_generator_command_emits_subject_flags_only_for_turbo(tmp_path):
+def test_build_generator_command_emits_subject_flags(tmp_path):
     img = tmp_path / "car.png"
     img.write_bytes(b"png")
     mask = tmp_path / "car.auto.png"
@@ -85,30 +85,16 @@ def test_build_generator_command_emits_subject_flags_only_for_turbo(tmp_path):
         label="1. balanced",
     )
 
-    turbo_cmd = gb.build_generator_command(
+    cmd = gb.build_generator_command(
         img,
         setting,
-        engine=gb.GENERATOR_ENGINE_TURBO,
         subject_mask_path=mask,
         subject_detail=2.15,
         bg_detail=0.45,
     )
-    if gb.turbo_generator_available():
-        assert "-subject-mask" in turbo_cmd
-        assert str(mask) in turbo_cmd
-        assert "-subject-detail" in turbo_cmd
-        assert "2.15" in turbo_cmd
-        assert "-bg-detail" in turbo_cmd
-        assert "0.45" in turbo_cmd
-
-    legacy_cmd = gb.build_generator_command(
-        img,
-        setting,
-        engine=gb.GENERATOR_ENGINE_LEGACY,
-        subject_mask_path=mask,
-        subject_detail=2.15,
-        bg_detail=0.45,
-    )
-    assert "-subject-mask" not in legacy_cmd
-    assert "-subject-detail" not in legacy_cmd
-    assert "-bg-detail" not in legacy_cmd
+    assert "-subject-mask" in cmd
+    assert str(mask) in cmd
+    assert "-subject-detail" in cmd
+    assert "2.15" in cmd
+    assert "-bg-detail" in cmd
+    assert "0.45" in cmd

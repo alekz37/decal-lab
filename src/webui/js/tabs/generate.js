@@ -64,7 +64,6 @@ export class GenerateTab {
       imageList: document.getElementById("gen-image-list"),
       profileSelect: document.getElementById("gen-profile-select"),
       profileDesc: document.getElementById("gen-profile-desc"),
-      engineSeg: document.getElementById("gen-engine-seg"),
       gpuSelect: document.getElementById("gen-gpu-select"),
       gpuRefreshBtn: document.getElementById("gen-gpu-refresh-btn"),
       gpuHint: document.getElementById("gen-gpu-hint"),
@@ -284,7 +283,6 @@ export class GenerateTab {
       this.app.state && this.app.state.subject_detail_mode === "manual" ? "manual" : "auto";
     this.renderImages();
     this.renderProfiles();
-    this.renderEngines();
     this.renderGpuOptions();
     this.renderParallelOptions();
     this._syncTurboOnlyFields();
@@ -363,7 +361,7 @@ export class GenerateTab {
       this._basePreviewDataUrl = res.data_url;
       this._refreshSubjectPreview();
     }
-    if (this.subjectFocusEnabled && this.app.state.selected_engine === "turbo") {
+    if (this.subjectFocusEnabled) {
       await this._ensureSubjectMask(false);
     }
   }
@@ -468,20 +466,17 @@ export class GenerateTab {
 
   _updatePresetSummary(norm) {
     if (!this.els.presetSummary || !norm) return;
-    const isTurbo = this.app.state.selected_engine === "turbo";
     const kSamples = Number(norm.randomSamples || 0);
     const samplesText = kSamples >= 1000 ? `${Math.round(kSamples / 1000)}k` : String(kSamples);
     const parts = [
       `${norm.stopAt} L`,
       `${norm.maxResolution}px`,
       `${samplesText} samples`,
+      norm.shapeMode,
+      norm.batchK === "0" ? "Batch K Auto" : `Batch K ${norm.batchK}`,
     ];
-    if (isTurbo) {
-      parts.push(norm.shapeMode);
-      parts.push(norm.batchK === "0" ? "Batch K Auto" : `Batch K ${norm.batchK}`);
-      if (Number(norm.perceptualWeight) > 0) {
-        parts.push(`Edge ${norm.perceptualWeight}`);
-      }
+    if (Number(norm.perceptualWeight) > 0) {
+      parts.push(`Edge ${norm.perceptualWeight}`);
     }
     this.els.presetSummary.textContent = parts.join(" · ");
   }
@@ -512,7 +507,6 @@ export class GenerateTab {
   _updateCustomDiffUI() {
     if (!this._baseProfileValues) return;
     const base = this._baseProfileValues;
-    const isTurbo = this.app.state.selected_engine === "turbo";
     const checks = [
       [this.els.stopAt, this.els.stopAt.value.trim() !== base.stopAt],
       [this.els.maxRes, this.els.maxRes.value.trim() !== base.maxResolution],
@@ -522,21 +516,19 @@ export class GenerateTab {
       [this.els.preprocess, this.els.preprocess.value !== base.preprocessMode],
       [this.els.forceOpaque, (this.els.forceOpaque && this.els.forceOpaque.checked ? "true" : "false") !== base.forceOpaqueShapes],
     ];
-    if (isTurbo) {
-      if (this.els.shapeMode) checks.push([this.els.shapeMode, this.els.shapeMode.value !== base.shapeMode]);
-      if (this.els.batchK) checks.push([this.els.batchK, this.els.batchK.value !== base.batchK]);
-      if (this.els.perceptualWeight) {
-        checks.push([
-          this.els.perceptualWeight,
-          Math.abs(Number(this.els.perceptualWeight.value || 0) - Number(base.perceptualWeight || 0)) > 0.005,
-        ]);
-      }
-      if (this.els.enableGradients) {
-        checks.push([this.els.enableGradients, (this.els.enableGradients.checked ? "true" : "false") !== base.enableGradients]);
-      }
-      if (this.els.enableSkew) {
-        checks.push([this.els.enableSkew, (this.els.enableSkew.checked ? "true" : "false") !== base.enableSkew]);
-      }
+    if (this.els.shapeMode) checks.push([this.els.shapeMode, this.els.shapeMode.value !== base.shapeMode]);
+    if (this.els.batchK) checks.push([this.els.batchK, this.els.batchK.value !== base.batchK]);
+    if (this.els.perceptualWeight) {
+      checks.push([
+        this.els.perceptualWeight,
+        Math.abs(Number(this.els.perceptualWeight.value || 0) - Number(base.perceptualWeight || 0)) > 0.005,
+      ]);
+    }
+    if (this.els.enableGradients) {
+      checks.push([this.els.enableGradients, (this.els.enableGradients.checked ? "true" : "false") !== base.enableGradients]);
+    }
+    if (this.els.enableSkew) {
+      checks.push([this.els.enableSkew, (this.els.enableSkew.checked ? "true" : "false") !== base.enableSkew]);
     }
 
     let modCount = 0;
@@ -564,16 +556,15 @@ export class GenerateTab {
   }
 
   _syncTurboOnlyFields() {
-    const isTurbo = this.app.state.selected_engine === "turbo";
     for (const field of this.els.turboOnlyFields || []) {
-      field.style.display = isTurbo ? "" : "none";
+      field.style.display = "";
     }
     if (this._baseProfileValues) {
       this._updatePresetSummary(this._baseProfileValues);
       this._updateCustomDiffUI();
     }
     this._syncSubjectFocusUI();
-    if (isTurbo && this.subjectFocusEnabled && this.selectedImagePath && !this.subjectMaskInfo) {
+    if (this.subjectFocusEnabled && this.selectedImagePath && !this.subjectMaskInfo) {
       this._ensureSubjectMask(false);
     }
   }
@@ -592,32 +583,6 @@ export class GenerateTab {
     this.els.profileDesc.textContent = item ? item.description : "";
     if (item) {
       this._populateCustomFromProfile(item);
-    }
-  }
-
-  renderEngines() {
-    const { engineSeg } = this.els;
-    engineSeg.innerHTML = "";
-    for (const eng of this.app.state.engines || []) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `segmented-btn${eng.key === this.app.state.selected_engine ? " active" : ""}`;
-      btn.textContent = eng.label;
-      btn.disabled = !eng.available;
-      btn.addEventListener("click", async () => {
-        const res = await callApi("set_engine", eng.key);
-        this.app.state.selected_engine = res.selected_engine;
-        if (Array.isArray(res.settings)) {
-          this.app.state.settings = res.settings;
-          this.app.state.selected_profile_label = res.selected_profile_label || "";
-          this.renderProfiles();
-          if (this.app.regionTab) this.app.regionTab.renderProfiles();
-        }
-        this.renderEngines();
-        this._syncTurboOnlyFields();
-        this.app.updateEngineBadge();
-      });
-      engineSeg.appendChild(btn);
     }
   }
 
@@ -714,8 +679,7 @@ export class GenerateTab {
 
   _syncSubjectFocusUI() {
     const { els } = this;
-    const isTurbo = this.app.state.selected_engine === "turbo";
-    const active = isTurbo && this.subjectFocusEnabled;
+    const active = this.subjectFocusEnabled;
 
     if (els.subjectFocusToggle) els.subjectFocusToggle.checked = this.subjectFocusEnabled;
     if (els.subjectBody) els.subjectBody.classList.toggle("open", active);
@@ -756,9 +720,7 @@ export class GenerateTab {
 
   _refreshSubjectPreview() {
     if (!this.selectedImagePath || this.app.state.generation_running) return;
-    const isTurbo = this.app.state.selected_engine === "turbo";
     const showOverlay =
-      isTurbo &&
       this.subjectFocusEnabled &&
       this.els.subjectOverlayToggle &&
       this.els.subjectOverlayToggle.checked &&
@@ -836,26 +798,23 @@ export class GenerateTab {
       preprocessMode: this.els.preprocess.value,
       forceOpaqueShapes: this.els.forceOpaque && this.els.forceOpaque.checked ? "true" : "false",
     };
-    if (this.app.state.selected_engine === "turbo") {
-      if (this.els.shapeMode) vals.shapeMode = this.els.shapeMode.value;
-      if (this.els.batchK) vals.batchK = this.els.batchK.value;
-      if (this.els.perceptualWeight) {
-        vals.perceptualWeight = Number(this.els.perceptualWeight.value || 0).toFixed(2);
-      }
-      if (this.els.enableGradients) vals.enableGradients = this.els.enableGradients.checked ? "true" : "false";
-      if (this.els.enableSkew) vals.enableSkew = this.els.enableSkew.checked ? "true" : "false";
+    if (this.els.shapeMode) vals.shapeMode = this.els.shapeMode.value;
+    if (this.els.batchK) vals.batchK = this.els.batchK.value;
+    if (this.els.perceptualWeight) {
+      vals.perceptualWeight = Number(this.els.perceptualWeight.value || 0).toFixed(2);
     }
+    if (this.els.enableGradients) vals.enableGradients = this.els.enableGradients.checked ? "true" : "false";
+    if (this.els.enableSkew) vals.enableSkew = this.els.enableSkew.checked ? "true" : "false";
     return vals;
   }
 
   async startGenerate() {
-    const isTurbo = this.app.state.selected_engine === "turbo";
     const res = await callApi("start_generate", {
       profile_label: this.els.profileSelect.value,
       use_custom: this.els.customToggle.checked,
       custom_values: this._customValues(),
       subject_focus: {
-        enabled: isTurbo && this.subjectFocusEnabled,
+        enabled: this.subjectFocusEnabled,
         mode: this.subjectDetailMode,
         subject_detail: this.subjectDetail,
         bg_detail: this.bgDetail,

@@ -130,7 +130,7 @@ def test_ingame_preview_data_includes_triangle_and_half_circle(tmp_path):
     assert res["shapes"][1] == [32, 0, 255, 128, 220, 120.0, 130.0, 70.0, 36.0, 140.0]
 
 
-@pytest.mark.skipif(not gb.TURBO_GENERATOR_EXE.exists(), reason="Turbo binary not built")
+@pytest.mark.skipif(not gb.GENERATOR_EXE.exists(), reason="Turbo binary not built")
 def test_gate1_pixel_parity_triangle_and_half_circle(tmp_path):
     width, height = 256, 256
     target_png = tmp_path / "target.png"
@@ -147,7 +147,7 @@ def test_gate1_pixel_parity_triangle_and_half_circle(tmp_path):
 
     proc = subprocess.run(
         [
-            str(gb.TURBO_GENERATOR_EXE),
+            str(gb.GENERATOR_EXE),
             str(target_png),
             "-resume",
             str(resume_json),
@@ -182,7 +182,7 @@ def test_gate1_pixel_parity_triangle_and_half_circle(tmp_path):
     assert psnr_gpu_fh6 >= 25.0, f"GPU vs FH6 mesh PSNR too low: {psnr_gpu_fh6:.2f} dB"
 
 
-@pytest.mark.skipif(not gb.TURBO_GENERATOR_EXE.exists(), reason="Turbo binary not built")
+@pytest.mark.skipif(not gb.GENERATOR_EXE.exists(), reason="Turbo binary not built")
 @pytest.mark.parametrize(
     "shape_mode,expected_types",
     [
@@ -231,7 +231,7 @@ def test_turbo_generates_new_primitives_end_to_end(tmp_path, shape_mode, expecte
 
     proc = subprocess.run(
         [
-            str(gb.TURBO_GENERATOR_EXE),
+            str(gb.GENERATOR_EXE),
             str(img_path),
             "-settings",
             str(ini_path),
@@ -259,7 +259,7 @@ def test_turbo_generates_new_primitives_end_to_end(tmp_path, shape_mode, expecte
         assert emitted_types == expected_types
 
 
-@pytest.mark.skipif(not gb.TURBO_GENERATOR_EXE.exists(), reason="Turbo binary not built")
+@pytest.mark.skipif(not gb.GENERATOR_EXE.exists(), reason="Turbo binary not built")
 def test_gate1_pixel_parity_all_v4_primitives_and_skew(tmp_path):
     width, height = 256, 256
     target_png = tmp_path / "target_v4.png"
@@ -288,7 +288,7 @@ def test_gate1_pixel_parity_all_v4_primitives_and_skew(tmp_path):
         rj.write_text(json.dumps({"shapes": shapes}), encoding="utf-8")
         gp = tmp_path / f"g_{idx}.png"
         proc = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(target_png), "-resume", str(rj), "-preview", str(gp), "-render-only"],
+            [str(gb.GENERATOR_EXE), str(target_png), "-resume", str(rj), "-preview", str(gp), "-render-only"],
             capture_output=True, text=True, timeout=30, check=False,
         )
         assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -322,7 +322,7 @@ def test_gate1_pixel_parity_all_v4_primitives_and_skew(tmp_path):
     rj_g.write_text(json.dumps({"shapes": grad_shapes}), encoding="utf-8")
     gp_g = tmp_path / "g_grad.png"
     proc_g = subprocess.run(
-        [str(gb.TURBO_GENERATOR_EXE), str(target_grad_png), "-resume", str(rj_g), "-preview", str(gp_g), "-render-only"],
+        [str(gb.GENERATOR_EXE), str(target_grad_png), "-resume", str(rj_g), "-preview", str(gp_g), "-render-only"],
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert proc_g.returncode == 0, proc_g.stderr or proc_g.stdout

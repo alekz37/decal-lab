@@ -1,4 +1,4 @@
-"""Contract & integration tests for the native GPU engine (forza-painter-turbo.exe)."""
+"""Contract & integration tests for the native GPU engine (forza-painter-engine.exe)."""
 
 from __future__ import annotations
 
@@ -37,21 +37,16 @@ class TestBackendEngineResolution:
         cmd_default = gb.build_generator_command(img, setting)
         assert cmd_default[0] == str(gb.GENERATOR_EXE)
 
-    def test_resolve_turbo_and_fallback_when_missing(self, monkeypatch, tmp_path):
-        fake_turbo = tmp_path / "forza-painter-turbo.exe"
-        monkeypatch.setattr(gb, "TURBO_GENERATOR_EXE", fake_turbo)
+    def test_resolve_generator_exe_returns_native_engine(self, monkeypatch, tmp_path):
+        fake_engine = tmp_path / "forza-painter-engine.exe"
+        monkeypatch.setattr(gb, "GENERATOR_EXE", fake_engine)
 
-        # Missing binary -> graceful fallback to legacy
-        assert gb.turbo_generator_available() is False
-        assert gb.resolve_generator_exe("turbo") == gb.GENERATOR_EXE
-        assert gb.resolve_generator_exe("legacy") == gb.GENERATOR_EXE
-        assert gb.resolve_generator_exe(None) == gb.GENERATOR_EXE
+        assert gb.generator_available() is False
+        assert gb.resolve_generator_exe() == fake_engine
 
-        # Present binary -> selects turbo when requested
-        fake_turbo.write_bytes(b"MZ")
-        assert gb.turbo_generator_available() is True
-        assert gb.resolve_generator_exe("turbo") == fake_turbo
-        assert gb.resolve_generator_exe("legacy") == gb.GENERATOR_EXE
+        fake_engine.write_bytes(b"MZ")
+        assert gb.generator_available() is True
+        assert gb.resolve_generator_exe() == fake_engine
 
         setting = gb.SettingProfile(
             index=1,
@@ -59,26 +54,20 @@ class TestBackendEngineResolution:
             path=tmp_path / "balanced.ini",
             label="1. balanced",
         )
-        cmd_turbo = gb.build_generator_command(tmp_path / "a.png", setting, engine="turbo")
-        assert cmd_turbo[0] == str(fake_turbo)
+        cmd = gb.build_generator_command(tmp_path / "a.png", setting)
+        assert cmd[0] == str(fake_engine)
 
 
 class TestEnginePreferences:
-    def test_persists_and_validates_generator_engine(self, monkeypatch, tmp_path):
+    def test_ui_preferences_load_without_legacy_engine_key(self, monkeypatch, tmp_path):
         pref_file = tmp_path / "ui_preferences.json"
         monkeypatch.setattr(prefs_mod, "PREFERENCES_PATH", pref_file)
 
         loaded = prefs_mod.load_ui_preferences()
-        assert loaded["generator_engine"] == "turbo"
-
-        prefs_mod.save_ui_preferences({"generator_engine": "legacy"})
-        assert prefs_mod.load_ui_preferences()["generator_engine"] == "legacy"
-
-        pref_file.write_text(json.dumps({"generator_engine": "invalid-engine"}), encoding="utf-8")
-        assert prefs_mod.load_ui_preferences()["generator_engine"] == "turbo"
+        assert "generator_engine" not in loaded
 
 
-@pytest.mark.skipif(not gb.TURBO_GENERATOR_EXE.is_file(), reason="forza-painter-turbo.exe not built")
+@pytest.mark.skipif(not gb.GENERATOR_EXE.is_file(), reason="forza-painter-turbo.exe not built")
 class TestTurboBinaryContracts:
     def test_cli_checkpoints_json_and_stdout_contract(self, tmp_path):
         img = np.zeros((256, 256, 3), dtype=np.uint8)
@@ -106,7 +95,7 @@ class TestTurboBinaryContracts:
 
         proc = subprocess.run(
             [
-                str(gb.TURBO_GENERATOR_EXE),
+                str(gb.GENERATOR_EXE),
                 str(img_path),
                 "-settings", str(ini_path),
                 "-output", str(out_prefix),
@@ -183,7 +172,7 @@ class TestTurboBinaryContracts:
         out_prefix = tmp_path / "resumed_out"
         proc = subprocess.run(
             [
-                str(gb.TURBO_GENERATOR_EXE),
+                str(gb.GENERATOR_EXE),
                 str(img_path),
                 "-settings", str(ini_path),
                 "-resume", str(resume_path),
@@ -225,7 +214,7 @@ class TestTurboBinaryContracts:
         out_prefix = tmp_path / "resumed_cull_out"
         proc = subprocess.run(
             [
-                str(gb.TURBO_GENERATOR_EXE),
+                str(gb.GENERATOR_EXE),
                 str(img_path),
                 "-settings", str(ini_path),
                 "-resume", str(resume_path),
@@ -283,7 +272,7 @@ class TestTurboBinaryContracts:
         try:
             proc = subprocess.run(
                 [
-                    str(gb.TURBO_GENERATOR_EXE),
+                    str(gb.GENERATOR_EXE),
                     str(img_path),
                     "-settings", str(ini_path),
                     "-output", str(out_prefix),
@@ -321,7 +310,7 @@ class TestTurboBinaryContracts:
 
         proc = subprocess.run(
             [
-                str(gb.TURBO_GENERATOR_EXE),
+                str(gb.GENERATOR_EXE),
                 str(target_path),
                 "-settings", str(ini_path),
                 "-resume", str(resume_path),
@@ -357,7 +346,7 @@ class TestTurboBinaryContracts:
 
         proc = subprocess.run(
             [
-                str(gb.TURBO_GENERATOR_EXE),
+                str(gb.GENERATOR_EXE),
                 str(target_path),
                 "-settings", str(ini_path),
                 "-resume", str(resume_path),
@@ -411,7 +400,7 @@ class TestTurboBinaryContracts:
         # 1. ellipses mode -> strictly type 16
         out_ell = tmp_path / "out_ell"
         p_ell = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ell), "-shape-mode", "ellipses", "-seed", "11"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ell), "-shape-mode", "ellipses", "-seed", "11"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_ell.returncode == 0, p_ell.stderr
@@ -421,7 +410,7 @@ class TestTurboBinaryContracts:
         # 2. rectangles mode -> strictly type 2
         out_rect = tmp_path / "out_rect"
         p_rect = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_rect), "-shape-mode", "rectangles", "-seed", "11"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_rect), "-shape-mode", "rectangles", "-seed", "11"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_rect.returncode == 0, p_rect.stderr
@@ -431,7 +420,7 @@ class TestTurboBinaryContracts:
         # 3. default (dynamic) -> mixes primitives and preserves mixed resume prefix
         out_dyn = tmp_path / "out_dyn"
         p_dyn = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_dyn), "-seed", "11"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_dyn), "-seed", "11"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_dyn.returncode == 0, p_dyn.stderr
@@ -446,7 +435,7 @@ class TestTurboBinaryContracts:
         )
         out_res = tmp_path / "out_res"
         p_res = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_resume), "-resume", str(out_dyn.with_suffix(".json")), "-output", str(out_res), "-seed", "12"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_resume), "-resume", str(out_dyn.with_suffix(".json")), "-output", str(out_res), "-seed", "12"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_res.returncode == 0, p_res.stderr
@@ -470,21 +459,13 @@ class TestTurboBinaryContracts:
 
 
 class TestEngineScopedPresets:
-    def test_turbo_and_legacy_presets_are_strictly_scoped(self):
-        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
-        legacy_profiles = gb.load_settings(gb.GENERATOR_ENGINE_LEGACY)
-
-        turbo_names = {p.path.name.lower() for p in turbo_profiles}
-        legacy_names = {p.path.name.lower() for p in legacy_profiles}
-
-        assert len(turbo_profiles) == 6
-        assert len(legacy_profiles) == 7
-        assert turbo_names.isdisjoint(legacy_names)
-        assert legacy_names == gb.BUNDLED_LEGACY_PRESET_FILENAMES
-        assert all(p.path.parent == gb.BUNDLED_TURBO_SETTINGS_DIR for p in turbo_profiles)
+    def test_bundled_presets_are_loaded_from_settings_dir(self):
+        profiles = gb.load_settings()
+        assert len(profiles) == 6
+        assert all(p.path.parent == gb.BUNDLED_SETTINGS_DIR for p in profiles)
 
     def test_merged_settings_disables_progressive_when_custom_random_differs(self):
-        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
+        turbo_profiles = gb.load_settings()
         balanced = next(p for p in turbo_profiles if "balanced" in p.path.stem.lower())
         assert balanced.values.get("enableProgressiveSampling") == "true"
 
@@ -502,7 +483,7 @@ class TestEngineScopedPresets:
         assert overridden["enableProgressiveSampling"] == "false"
 
     def test_write_custom_settings_persists_turbo_and_opaque_overrides(self, monkeypatch, tmp_path):
-        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
+        turbo_profiles = gb.load_settings()
         balanced = next(p for p in turbo_profiles if "balanced" in p.path.stem.lower())
         monkeypatch.setattr(gb, "CUSTOM_SETTINGS_DIR", tmp_path / "custom")
         monkeypatch.setattr(gb, "USER_SETTINGS_DIR", tmp_path / "user")
@@ -537,7 +518,7 @@ class TestEngineScopedPresets:
         assert parsed_user["forceOpaqueShapes"] == "true"
 
     def test_turbo_presets_have_monotonic_progression_and_v4_keys(self):
-        turbo_profiles = gb.load_settings(gb.GENERATOR_ENGINE_TURBO)
+        turbo_profiles = gb.load_settings()
         assert len(turbo_profiles) == 6
 
         stop_ats = [int(p.values["stopAt"]) for p in turbo_profiles]
@@ -573,7 +554,7 @@ class TestEngineScopedPresets:
 
         out_ini = tmp_path / "out_ini"
         p_ini = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ini), "-seed", "5"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ini), "-seed", "5"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_ini.returncode == 0, p_ini.stderr
@@ -581,7 +562,7 @@ class TestEngineScopedPresets:
 
         out_cli = tmp_path / "out_cli"
         p_cli = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_cli), "-batch-k", "3", "-seed", "5"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_cli), "-batch-k", "3", "-seed", "5"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_cli.returncode == 0, p_cli.stderr
@@ -602,7 +583,7 @@ class TestEngineScopedPresets:
 
         out_ini = tmp_path / "out_pw_ini"
         p_ini = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ini), "-seed", "19"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_ini), "-seed", "19"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_ini.returncode == 0, p_ini.stderr
@@ -612,7 +593,7 @@ class TestEngineScopedPresets:
 
         out_cli = tmp_path / "out_pw_cli"
         p_cli = subprocess.run(
-            [str(gb.TURBO_GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_cli), "-perceptual-weight", "1.20", "-seed", "19"],
+            [str(gb.GENERATOR_EXE), str(img_path), "-settings", str(ini_path), "-output", str(out_cli), "-perceptual-weight", "1.20", "-seed", "19"],
             capture_output=True, text=True, timeout=60,
         )
         assert p_cli.returncode == 0, p_cli.stderr

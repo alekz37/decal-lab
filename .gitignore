@@ -25,5 +25,6 @@ out/
 guided-memory-*.jsonl
 
 # Rust build artifacts & ephemeral Graphify AST cache
+target/
 engine/target/
 graphify-out/cache/

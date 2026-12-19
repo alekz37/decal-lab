@@ -105,12 +105,6 @@
                 </div>
                 <div id="gen-profile-desc" class="hint-text"></div>
 
-                <div class="field">
-                  <label data-i18n="generator_engine">GPU engine</label>
-                  <div id="gen-engine-seg" class="segmented"></div>
-                  <span class="muted-text" data-i18n="generator_engine_hint"></span>
-                </div>
-
                 <div class="form-row">
                   <div class="field" style="flex: 1;">
                     <label for="gen-gpu-select" data-i18n="gpu_device">Graphics card</label>
@@ -131,8 +125,8 @@
                 </div>
               </div>
 
-              <!-- Card 2b: Turbo Subject Focus -->
-              <div id="gen-subject-card" class="glass-surface glass-card" data-turbo-only="true">
+              <!-- Card 2b: Subject Focus -->
+              <div id="gen-subject-card" class="glass-surface glass-card">
                 <div class="card-header" style="gap: 8px; flex-wrap: wrap;">
                   <label class="ios-switch">
                     <input id="gen-subject-focus-toggle" type="checkbox" />
@@ -1061,7 +1055,7 @@
           <div id="progress-fill" class="progress-fill"></div>
         </div>
         <span id="progress-text" class="progress-readout"></span>
-        <span id="engine-badge" class="engine-label mono">Turbo GPU</span>
+        <span id="engine-badge" class="engine-label mono">OpenCL GPU</span>
         <button id="oled-theme-btn" class="oled-toggle-btn" type="button" data-i18n-title="oled_theme_toggle" title="OLED Theme" aria-label="OLED Theme" aria-pressed="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />

@@ -38,8 +38,8 @@ pub struct CliArgs {
 }
 
 pub fn print_usage() {
-    println!("Version: forza-painter-turbo v0.4.0");
-    println!("Usage: forza-painter-turbo.exe <image> [OPTIONS]");
+    println!("Version: forza-painter-engine v0.4.0");
+    println!("Usage: forza-painter-engine.exe <image> [OPTIONS]");
     println!("  -backend string          GPU backend: opencl (default \"opencl\")");
     println!("  -output string           Output path prefix (default: input image path)");
     println!("  -preview string          Optional preview PNG output path");
@@ -118,7 +118,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     return Ok(None);
                 }
                 "version" => {
-                    println!("Version: forza-painter-turbo v0.4.0");
+                    println!("Version: forza-painter-engine v0.4.0");
                     return Ok(None);
                 }
                 "render-only" => {

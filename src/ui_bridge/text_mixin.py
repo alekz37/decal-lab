@@ -321,6 +321,20 @@ class TextVinylMixin:
             return {"ok": False, "error": str(exc)}
 
     def _parse_text_options(self, payload: dict[str, Any]) -> dict[str, Any]:
+        preset_id = str(payload.get("preset") or "").strip()
+        if preset_id:
+            try:
+                p = get_preset(preset_id)
+                base = {
+                    "shape_mode": p.shape_mode,
+                    "cell_size": p.cell_size,
+                    "fit_layer_budget": p.fit_layer_budget,
+                    "extra_shapes": p.extra_shapes,
+                    "max_drawable_layers": p.max_drawable_layers or DEFAULT_MAX_DRAWABLE_LAYERS,
+                }
+                payload = {**base, **{k: v for k, v in payload.items() if v not in (None, "")}}
+            except Exception:
+                pass
         try:
             max_layers = int(payload.get("max_drawable_layers") or DEFAULT_MAX_DRAWABLE_LAYERS)
         except (TypeError, ValueError):

@@ -212,13 +212,30 @@ class RegionPaintMixin:
                 return {"ok": False, "error": msg}
 
             shapes = list(payload.get("shapes") or [])
+            points = payload.get("points")
+            if not shapes and isinstance(points, list) and len(points) >= 3:
+                # Native UI sends a polygon in normalized (0..1) image coordinates.
+                ww = max(1, int(state.working_width))
+                wh = max(1, int(state.working_height))
+                normalized = bool(payload.get("normalized", True))
+                flat: list[float] = []
+                for pt in points:
+                    try:
+                        px, py = float(pt[0]), float(pt[1])
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if normalized:
+                        px, py = px * ww, py * wh
+                    flat.extend([px, py])
+                if len(flat) >= 6:
+                    shapes = [{"tool": "polygon", "coords": flat, "exclude": False}]
             if not shapes:
                 msg = tr(self.lang, "region_no_mask")
                 self._log_line(msg)
                 return {"ok": False, "error": msg}
 
             try:
-                region_layers = int(payload.get("region_layers") or 300)
+                region_layers = int(payload.get("region_layers") or payload.get("layers") or 300)
             except (TypeError, ValueError):
                 region_layers = 300
             if region_layers <= 0:
@@ -414,7 +431,7 @@ class RegionPaintMixin:
                 settings_path=str(setting["path"]),
                 first_layers=first_layers,
                 output_dir=str(output_dir),
-                exe_path=str(resolve_generator_exe(self.selected_engine_key)),
+                exe_path=str(resolve_generator_exe()),
                 total_budget=total_budget,
                 on_progress=lambda msg: self._log_line(f"[Region] {msg}"),
             )
@@ -480,7 +497,7 @@ class RegionPaintMixin:
                 output_dir=str(output_dir),
                 region_layers=region_layers,
                 selection_mask=mask,
-                exe_path=str(resolve_generator_exe(self.selected_engine_key)),
+                exe_path=str(resolve_generator_exe()),
                 on_progress=lambda msg: self._log_line(f"[Region] {msg}"),
             )
             if "error" in prep:
@@ -559,7 +576,7 @@ class RegionPaintMixin:
             with self._region_lock:
                 self.region_running = False
 
-    def region_save_result_json(self) -> dict[str, Any]:
+    def region_save_result_json(self, output_path: str | None = None) -> dict[str, Any]:
         if not self.region_output_dir or not self.region_output_dir.exists():
             return {"ok": False, "error": tr(self.lang, "region_no_first_pass")}
         default_name = (
@@ -567,7 +584,7 @@ class RegionPaintMixin:
             if self.region_image_path
             else "region_paint.json"
         )
-        chosen = self._file_dialog_save(
+        chosen = (output_path or "").strip() or self._file_dialog_save(
             str(self.region_output_dir),
             default_name,
             ("Geometry JSON (*.json)", "All files (*.*)"),

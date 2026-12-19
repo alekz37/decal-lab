@@ -28,7 +28,7 @@ class TestLiquidGlassController:
         assert state["glass_mode"] == "full"
         assert state["lang"] == "en"
         assert isinstance(state["settings"], list)
-        assert isinstance(state["engines"], list) and len(state["engines"]) == 2
+        assert isinstance(state["generator_available"], bool)
         assert "generate_tab" in state["translations"]
         assert "import_tab" in state["translations"]
         assert len(state["languages"]) == 7
@@ -42,16 +42,12 @@ class TestLiquidGlassController:
         glass_res = ctrl.set_glass_mode("eco")
         assert glass_res["glass_mode"] == "eco"
 
-        eng_res = ctrl.set_engine("legacy")
-        assert eng_res["selected_engine"] == "legacy"
-
         jobs_res = ctrl.set_parallel_jobs(3)
         assert jobs_res["parallel_jobs"] == 3
 
         reloaded = ui_preferences.load_ui_preferences()
         assert reloaded["ui_language"] == "es"
         assert reloaded["ui_glass_mode"] == "eco"
-        assert reloaded["generator_engine"] == "legacy"
         assert reloaded["generator_parallel_jobs"] == 3
 
     def test_image_and_json_queue_dedup(self, isolated_prefs, tmp_path):
@@ -135,12 +131,11 @@ class TestLiquidGlassController:
         img = tmp_path / "sample.png"
         Image.new("RGB", (16, 16), (255, 0, 0)).save(img)
 
-        monkeypatch.setattr(controller_mod, "GENERATOR_EXE", missing_legacy)
-        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng: turbo_exe)
-        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
+        monkeypatch.setattr(controller_mod, "GENERATOR_EXE", turbo_exe)
+        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng=None: turbo_exe)
+        monkeypatch.setattr(controller_mod, "generator_available", lambda: True)
 
         ctrl = LiquidGlassController()
-        ctrl.selected_engine_key = "turbo"
         ctrl.images = [img]
 
         started = threading.Event()
@@ -267,20 +262,10 @@ class TestLiquidGlassController:
         assert bad_count["ok"] is False
         assert bad_count["missing_layer_count"] is True
 
-    def test_set_engine_reloads_engine_scoped_presets(self, isolated_prefs):
+    def test_bundled_presets_loaded_by_controller(self, isolated_prefs):
         ctrl = LiquidGlassController()
-        turbo_res = ctrl.set_engine("turbo")
-        assert turbo_res["selected_engine"] == "turbo"
-        assert len(turbo_res["settings"]) == 6
-        assert "balanced" in turbo_res["selected_profile_label"].lower()
-
-        legacy_res = ctrl.set_engine("legacy")
-        assert legacy_res["selected_engine"] == "legacy"
-        assert len(legacy_res["settings"]) == 7
-
-        turbo_labels = {s["label"] for s in turbo_res["settings"]}
-        legacy_labels = {s["label"] for s in legacy_res["settings"]}
-        assert turbo_labels.isdisjoint(legacy_labels)
+        assert len(ctrl.settings) == 6
+        assert "balanced" in ctrl.selected_profile_label.lower()
 
     def test_stop_generate_does_not_poison_shutdown_event(self, isolated_prefs):
         ctrl = LiquidGlassController()
@@ -300,7 +285,6 @@ class TestLiquidGlassController:
         monkeypatch.setattr(controller_mod, "USER_SETTINGS_DIR", user_dir)
 
         ctrl = LiquidGlassController()
-        ctrl.set_engine("turbo")
         res = ctrl.save_custom_preset(
             "my-turbo-test",
             ctrl.selected_profile_label,
@@ -549,8 +533,8 @@ class TestLiquidGlassController:
         monkeypatch.setattr(controller_mod, "GENERATED_OUTPUT_DIR", gen_out_dir)
         monkeypatch.setattr(controller_mod, "CUSTOM_SETTINGS_DIR", custom_dir)
         monkeypatch.setattr(controller_mod, "DATA_ROOT", data_root)
-        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
-        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng: turbo_exe)
+        monkeypatch.setattr(controller_mod, "generator_available", lambda: True)
+        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng=None: turbo_exe)
 
         captured = {}
 
@@ -609,26 +593,18 @@ class TestLiquidGlassController:
         assert len(ctrl.json_files) == 2
         assert len([e for e, _ in emitted if e == "outputs_updated"]) == 2
 
-    def test_sequential_single_image_and_legacy_bypass_batch_manifest(self, isolated_prefs, monkeypatch, tmp_path):
+    def test_sequential_single_image_bypasses_batch_manifest(self, isolated_prefs, monkeypatch, tmp_path):
         img_a = tmp_path / "a.png"
-        img_b = tmp_path / "b.png"
         img_a.write_bytes(b"png")
-        img_b.write_bytes(b"png")
 
         ctrl = LiquidGlassController()
-        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
+        monkeypatch.setattr(controller_mod, "generator_available", lambda: True)
         calls = []
         monkeypatch.setattr(ctrl, "_run_one_generation", lambda img, *_a, **_kw: calls.append(img) or "done")
         monkeypatch.setattr(ctrl, "_run_turbo_batch_generations", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not batch")))
 
-        ctrl.selected_engine_key = "turbo"
         assert ctrl._run_sequential_generations([img_a], {"path": tmp_path / "t.ini"}, {}) == "done"
         assert calls == [img_a]
-
-        calls.clear()
-        ctrl.selected_engine_key = "legacy"
-        assert ctrl._run_sequential_generations([img_a, img_b], {"path": tmp_path / "l.ini"}, {}) == "done"
-        assert calls == [img_a, img_b]
 
     def test_turbo_batch_generations_stop_mid_run(self, isolated_prefs, monkeypatch, tmp_path):
         img_a = tmp_path / "a.png"
@@ -645,10 +621,10 @@ class TestLiquidGlassController:
         monkeypatch.setattr(controller_mod, "GENERATED_OUTPUT_DIR", tmp_path / "gen_out")
         monkeypatch.setattr(controller_mod, "CUSTOM_SETTINGS_DIR", tmp_path / "custom")
         monkeypatch.setattr(controller_mod, "DATA_ROOT", tmp_path / "data_root")
-        monkeypatch.setattr(controller_mod, "turbo_generator_available", lambda: True)
-        turbo_exe = tmp_path / "forza-painter-turbo.exe"
+        monkeypatch.setattr(controller_mod, "generator_available", lambda: True)
+        turbo_exe = tmp_path / "forza-painter-engine.exe"
         turbo_exe.write_bytes(b"MZ")
-        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng: turbo_exe)
+        monkeypatch.setattr(controller_mod, "resolve_generator_exe", lambda _eng=None: turbo_exe)
 
         class HangingBatchProc:
             def __init__(self):
@@ -662,7 +638,6 @@ class TestLiquidGlassController:
         proc = HangingBatchProc()
         terminated = []
         ctrl = LiquidGlassController()
-        ctrl.selected_engine_key = "turbo"
         monkeypatch.setattr(ctrl, "_popen_registered", lambda *_a, **_kw: proc)
         monkeypatch.setattr(ctrl, "_terminate_process", lambda p: terminated.append(p))
 

@@ -202,8 +202,7 @@ class LiquidGlassApp {
   }
 
   updateEngineBadge() {
-    const eng = (this.state.engines || []).find((e) => e.key === this.state.selected_engine);
-    this.els.engineBadge.textContent = eng ? eng.label : "GPU";
+    this.els.engineBadge.textContent = this.state.generator_available === false ? "GPU (missing)" : "OpenCL GPU";
   }
 
   renderProcesses() {

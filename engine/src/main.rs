@@ -1156,12 +1156,12 @@ fn run() -> Result<(), String> {
 
     if args.backend != "opencl" && args.backend != "auto" {
         return Err(format!(
-            "unsupported backend '{}'; forza-painter-turbo supports 'opencl'",
+            "unsupported backend '{}'; forza-painter-engine supports 'opencl'",
             args.backend
         ));
     }
 
-    println!("Version: forza-painter-turbo v0.4.0");
+    println!("Version: forza-painter-engine v0.4.0");
     flush_stdout();
 
     let engine = GpuEngine::new()?;

@@ -187,7 +187,7 @@ class ExportMixin:
         initial_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         default_name = f"fh6-full-shape-export-{template_count}-{timestamp}.json"
-        chosen = self._file_dialog_save(
+        chosen = str(payload.get("output_path") or "").strip() or self._file_dialog_save(
             str(initial_dir),
             default_name,
             ("Full-shape JSON (*.json)", "All files (*.*)"),
@@ -310,7 +310,7 @@ class ExportMixin:
         os.startfile(folder)
         return {"ok": True, "path": str(folder)}
 
-    def export_full_shape_report(self) -> dict[str, Any]:
+    def export_full_shape_report(self, output_path: str | None = None) -> dict[str, Any]:
         report_dir = self.full_shape_last_run_dir
         if report_dir is None or not report_dir.exists() or not report_dir.is_dir():
             msg = tr(self.lang, "full_shape_no_report")
@@ -318,7 +318,7 @@ class ExportMixin:
             return {"ok": False, "error": msg}
 
         initial = f"forza-painter-fh6-full-shape-report-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
-        output = self._file_dialog_save(
+        output = (output_path or "").strip() or self._file_dialog_save(
             str(report_dir.parent),
             initial,
             ("ZIP archive (*.zip)", "All files (*.*)"),

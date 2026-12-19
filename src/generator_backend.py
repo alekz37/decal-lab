@@ -20,26 +20,9 @@ from utils import PreprocessError
 # ---------------------------------------------------------------------------
 
 BUNDLED_SETTINGS_DIR = RESOURCE_ROOT / "config" / "settings"
-BUNDLED_TURBO_SETTINGS_DIR = BUNDLED_SETTINGS_DIR / "turbo"
 USER_SETTINGS_DIR = DATA_ROOT / "config" / "settings"
 SETTINGS_DIR = BUNDLED_SETTINGS_DIR
-BUNDLED_LEGACY_PRESET_FILENAMES: frozenset[str] = frozenset({
-    "0. especially nutritious.ini",
-    "a. keemstar fast - extremely fast.ini",
-    "b. fast - get'er'done.ini",
-    "c. balanced - good quality and speed.ini",
-    "d. slow - conserve shapes.ini",
-    "e. super slow - best quality.ini",
-    "f. i hate my gpu.ini",
-})
-GENERATOR_EXE = RESOURCE_ROOT / "bin" / "forza-painter-geometrize-go.exe"
-TURBO_GENERATOR_EXE = RESOURCE_ROOT / "bin" / "forza-painter-turbo.exe"
-GENERATOR_ENGINE_TURBO = "turbo"
-GENERATOR_ENGINE_LEGACY = "legacy"
-SUPPORTED_GENERATOR_ENGINES: tuple[str, ...] = (
-    GENERATOR_ENGINE_TURBO,
-    GENERATOR_ENGINE_LEGACY,
-)
+GENERATOR_EXE = RESOURCE_ROOT / "bin" / "forza-painter-engine.exe"
 PREVIEW_DIR = DATA_ROOT / "runtime" / "previews"
 CUSTOM_SETTINGS_DIR = DATA_ROOT / "runtime" / "custom-settings"
 
@@ -273,30 +256,15 @@ def merged_settings_values(
 
 def _settings_paths(engine: str | None = None) -> Iterable[tuple[str, Path]]:
     seen: set[str] = set()
-    norm_engine = str(engine or "").strip().lower()
-    use_turbo = norm_engine == GENERATOR_ENGINE_TURBO and BUNDLED_TURBO_SETTINGS_DIR.exists()
-    turbo_bundled: list[Path] = []
-    if use_turbo:
-        turbo_bundled = [
-            p for p in sorted(BUNDLED_TURBO_SETTINGS_DIR.glob("*.ini")) if not p.name.startswith("_")
-        ]
-    if turbo_bundled:
-        folders: tuple[tuple[str, Path, bool], ...] = (
-            ("bundled", BUNDLED_TURBO_SETTINGS_DIR, False),
-            ("user", USER_SETTINGS_DIR, True),
-        )
-    else:
-        folders = (
-            ("bundled", BUNDLED_SETTINGS_DIR, False),
-            ("user", USER_SETTINGS_DIR, False),
-        )
-    for source, folder, skip_legacy_bundled in folders:
+    folders: tuple[tuple[str, Path], ...] = (
+        ("bundled", BUNDLED_SETTINGS_DIR),
+        ("user", USER_SETTINGS_DIR),
+    )
+    for source, folder in folders:
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.ini")):
             if path.name.startswith("_"):
-                continue
-            if skip_legacy_bundled and path.name.lower() in BUNDLED_LEGACY_PRESET_FILENAMES:
                 continue
             try:
                 key = str(path.resolve()).lower()
@@ -612,16 +580,13 @@ def generated_preview_files(image_path: str | Path) -> list[Path]:
 # Command builder
 # ---------------------------------------------------------------------------
 
-def turbo_generator_available() -> bool:
-    """Return True when the bundled native GPU Turbo generator binary is present."""
-    return TURBO_GENERATOR_EXE.is_file()
+def generator_available() -> bool:
+    """Return True when the bundled native GPU generator binary is present."""
+    return GENERATOR_EXE.is_file()
 
 
 def resolve_generator_exe(engine: str | None = None) -> Path:
-    """Resolve the generator executable for *engine*, falling back to legacy."""
-    normalized = str(engine or "").strip().lower()
-    if normalized == GENERATOR_ENGINE_TURBO and turbo_generator_available():
-        return TURBO_GENERATOR_EXE
+    """Return the native GPU generator executable."""
     return GENERATOR_EXE
 
 
@@ -648,7 +613,7 @@ def build_generator_command(
         "-preview",
         str(generator_preview_path(output_image_path)),
     ]
-    if exe_path == TURBO_GENERATOR_EXE and subject_mask_path is not None:
+    if subject_mask_path is not None:
         cmd.extend(["-subject-mask", str(Path(subject_mask_path))])
         if subject_detail is not None:
             cmd.extend(["-subject-detail", f"{float(subject_detail):.2f}"])

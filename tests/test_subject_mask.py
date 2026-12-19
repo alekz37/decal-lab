@@ -112,8 +112,8 @@ def test_transparent_rgba_zeroes_transparent_margin_in_mask(tmp_path):
 
 
 def test_turbo_exe_runs_end_to_end_with_subject_mask(tmp_path):
-    if not gb.turbo_generator_available():
-        pytest.skip("forza-painter-turbo.exe not present")
+    if not gb.generator_available():
+        pytest.skip("forza-painter-engine.exe not present")
 
     img_path = tmp_path / "scene.png"
     _write_synthetic_subject_image(img_path, with_alpha=False)
@@ -151,7 +151,7 @@ def test_turbo_exe_runs_end_to_end_with_subject_mask(tmp_path):
     out_prefix = tmp_path / "out" / "scene"
     preview_path = tmp_path / "out" / "scene.preview.png"
     cmd = [
-        str(gb.TURBO_GENERATOR_EXE),
+        str(gb.GENERATOR_EXE),
         str(img_path),
         "-settings",
         str(ini_path),

@@ -47,8 +47,6 @@ from geometry_json import ShapeType, normalize_geometry_payload
 import self_updater
 from generator_backend import (
     CUSTOM_SETTINGS_DIR,
-    GENERATOR_ENGINE_LEGACY,
-    GENERATOR_ENGINE_TURBO,
     GENERATOR_EXE,
     GENERATOR_JSON_SCAN_SECONDS,
     GENERATOR_POLL_SLEEP_SECONDS,
@@ -62,6 +60,7 @@ from generator_backend import (
     final_output_json,
     generated_jsons,
     generated_preview_files,
+    generator_available,
     generator_output_base,
     generator_preview_path,
     load_settings,
@@ -69,7 +68,6 @@ from generator_backend import (
     prepare_generation_copies,
     preprocess_input_image,
     resolve_generator_exe,
-    turbo_generator_available,
     write_custom_settings,
     write_user_settings_preset,
 )
@@ -118,7 +116,7 @@ def _resolve_job_subject_focus(
     subject_mask_path: str | None = None
     subject_detail: float | None = None
     bg_detail: float | None = None
-    if ctrl.selected_engine_key == GENERATOR_ENGINE_TURBO and subject_focus and subject_focus.get("enabled"):
+    if subject_focus and subject_focus.get("enabled"):
         mask_source = source_image if source_image.is_file() else working_image
         try:
             mask_info = resolve_effective_subject_mask(mask_source)
@@ -245,12 +243,6 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         sf_mode = str(self._ui_prefs.get("subject_detail_mode") or "auto").strip().lower()
         self.subject_detail_mode = "manual" if sf_mode == "manual" else "auto"
 
-        pref_engine = str(self._ui_prefs.get("generator_engine") or GENERATOR_ENGINE_TURBO)
-        self.selected_engine_key = (
-            pref_engine
-            if (pref_engine == GENERATOR_ENGINE_LEGACY or turbo_generator_available())
-            else GENERATOR_ENGINE_LEGACY
-        )
         self.settings: list[SettingProfile] = []
         self.selected_profile_label = ""
         self._reload_settings()
@@ -379,19 +371,6 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
     # ------------------------------------------------------------------
     def get_initial_state(self) -> dict[str, Any]:
         app_mod = _app_helpers()
-        turbo_ok = turbo_generator_available()
-        engines = [
-            {
-                "key": GENERATOR_ENGINE_TURBO,
-                "label": tr(self.lang, "generator_engine_turbo"),
-                "available": turbo_ok,
-            },
-            {
-                "key": GENERATOR_ENGINE_LEGACY,
-                "label": tr(self.lang, "generator_engine_legacy"),
-                "available": True,
-            },
-        ]
         return {
             "title": app_title(),
             "display_name": APP_DISPLAY_NAME,
@@ -404,8 +383,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             "is_admin": _is_windows_admin(),
             "settings": [_serialize_setting(s) for s in self.settings],
             "selected_profile_label": self.selected_profile_label,
-            "engines": engines,
-            "selected_engine": self.selected_engine_key,
+            "generator_available": generator_available(),
             "subject_focus_enabled": self.subject_focus_enabled,
             "subject_detail_mode": self.subject_detail_mode,
             "selected_gpu_key": self.selected_gpu_key,
@@ -482,25 +460,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
     def _store_generation_preferences(self) -> None:
         prefs = load_ui_preferences()
         prefs["generator_gpu_device"] = self.selected_gpu_key
-        prefs["generator_engine"] = self.selected_engine_key
         prefs["generator_parallel_jobs"] = self.parallel_jobs
         save_ui_preferences(prefs)
-
-    def set_engine(self, engine_key: str) -> dict[str, Any]:
-        key = str(engine_key or GENERATOR_ENGINE_LEGACY).strip().lower()
-        if key == GENERATOR_ENGINE_TURBO and turbo_generator_available():
-            self.selected_engine_key = GENERATOR_ENGINE_TURBO
-        else:
-            if key == GENERATOR_ENGINE_TURBO and not turbo_generator_available():
-                self._log_line(tr(self.lang, "generator_engine_fallback_log"))
-            self.selected_engine_key = GENERATOR_ENGINE_LEGACY
-        self._store_generation_preferences()
-        serialized = self._reload_settings()
-        return {
-            "selected_engine": self.selected_engine_key,
-            "settings": serialized,
-            "selected_profile_label": self.selected_profile_label,
-        }
 
     def set_gpu_device(self, gpu_key: str) -> dict[str, Any]:
         self.selected_gpu_key = str(gpu_key or "")
@@ -1133,15 +1094,13 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
     def _default_profile_label(self) -> str:
         if not self.settings:
             return ""
-        if self.selected_engine_key == GENERATOR_ENGINE_TURBO:
-            for item in self.settings:
-                if "balanced" in item["path"].stem.lower():
-                    return item["label"]
-            return self.settings[min(1, len(self.settings) - 1)]["label"]
-        return self.settings[min(2, len(self.settings) - 1)]["label"]
+        for item in self.settings:
+            if "balanced" in item["path"].stem.lower():
+                return item["label"]
+        return self.settings[min(1, len(self.settings) - 1)]["label"]
 
     def _reload_settings(self, preferred_path: Path | None = None) -> list[dict[str, Any]]:
-        self.settings = load_settings(engine=self.selected_engine_key)
+        self.settings = load_settings()
         selected = None
         if preferred_path is not None:
             try:
@@ -1157,8 +1116,8 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         self.selected_profile_label = selected or ""
         return [_serialize_setting(s) for s in self.settings]
 
-    def import_preset_file(self) -> dict[str, Any]:
-        paths = self._file_dialog_open(False, ("INI settings (*.ini)", "All files (*.*)"))
+    def import_preset_file(self, path: str | None = None) -> dict[str, Any]:
+        paths = [path] if path else self._file_dialog_open(False, ("INI settings (*.ini)", "All files (*.*)"))
         if not paths:
             return {"ok": False}
         source = Path(paths[0])
@@ -1530,7 +1489,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
 
             subject_focus = dict(payload.get("subject_focus") or {}) if isinstance(payload.get("subject_focus"), dict) else None
 
-            generator_exe = resolve_generator_exe(self.selected_engine_key)
+            generator_exe = resolve_generator_exe()
             if not generator_exe.exists():
                 with self.generation_lock:
                     self.generation_running = False
@@ -1643,11 +1602,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         generator_env: dict[str, str],
         subject_focus: dict[str, Any] | None = None,
     ) -> str:
-        if (
-            self.selected_engine_key == GENERATOR_ENGINE_TURBO
-            and len(images) > 1
-            and turbo_generator_available()
-        ):
+        if len(images) > 1 and generator_available():
             return self._run_turbo_batch_generations(
                 images,
                 setting,
@@ -1736,7 +1691,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
         manifest_path.write_text(json.dumps({"jobs": manifest_jobs}, indent=2), encoding="utf-8")
 
         try:
-            exe_path = resolve_generator_exe(self.selected_engine_key)
+            exe_path = resolve_generator_exe()
             cmd = [str(exe_path), "-batch-manifest", str(manifest_path)]
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             self._record_detail(f"GENERATOR COMMAND: {subprocess.list2cmdline(cmd)}")
@@ -2049,7 +2004,6 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
             input_image,
             setting,
             output_image_path=source_image,
-            engine=self.selected_engine_key,
             subject_mask_path=subject_mask_path,
             subject_detail=subject_detail,
             bg_detail=bg_detail,
@@ -2559,7 +2513,7 @@ class LiquidGlassController(DrawMixin, RegionPaintMixin, TextVinylMixin, ExportM
                 f"Platform: {platform.platform()}",
                 f"Root: {ROOT}",
                 f"Data root: {DATA_ROOT}",
-                f"Engine: {self.selected_engine_key}",
+                "Engine: OpenCL GPU (native)",
                 "",
             ]
         )
