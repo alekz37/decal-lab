@@ -31,7 +31,7 @@ impl Default for RegionState {
             image_path: String::new(),
             image_size: [1, 1],
             texture: None,
-            selected_profile_idx: 0,
+            selected_profile_idx: 2,
             polygon: Vec::new(),
             closed: false,
             dragging_vertex: None,

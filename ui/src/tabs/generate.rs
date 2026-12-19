@@ -103,7 +103,7 @@ impl Default for GenerateState {
             images: Vec::new(),
             selected_image: None,
             settings: Vec::new(),
-            selected_profile_idx: 0,
+            selected_profile_idx: 2,
             gpu_devices: Vec::new(),
             selected_gpu_key: String::new(),
             parallel_jobs: 1,
