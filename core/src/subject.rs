@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use tract_onnx::prelude::*;
 
 pub const ENGINE_SUBJECT_MIN: f64 = 0.50;
@@ -30,8 +29,6 @@ const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
 const PREVIEW_MAX_DIM: u32 = 1536;
 
 type CachedPlan = std::sync::Arc<TypedRunnableModel>;
-
-static ONNX_MODEL: OnceLock<Mutex<Option<(PathBuf, CachedPlan)>>> = OnceLock::new();
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi)
@@ -255,23 +252,12 @@ pub fn detect_subject_mask_onnx(img: &DynamicImage, model_path: &Path) -> Result
         .map_err(|e| format!("Failed to construct input tensor: {e}"))?
         .into();
 
-    let cell = ONNX_MODEL.get_or_init(|| Mutex::new(None));
-    let mut guard = cell
-        .lock()
-        .map_err(|_| "ONNX model mutex poisoned".to_string())?;
-    let need_load = match guard.as_ref() {
-        Some((p, _)) => p != model_path,
-        None => true,
-    };
-    if need_load {
-        let plan = load_u2netp_plan(model_path)?;
-        *guard = Some((model_path.to_path_buf(), plan));
-    }
-    let plan = &guard.as_ref().unwrap().1;
+    let plan = load_u2netp_plan(model_path)?;
 
     let outputs = plan
         .run(tvec!(input.into()))
         .map_err(|e| format!("u2netp.onnx inference failed: {e}"))?;
+    drop(plan);
     let out_tensor = outputs
         .first()
         .ok_or_else(|| "u2netp.onnx returned no outputs".to_string())?;

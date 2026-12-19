@@ -16,7 +16,7 @@ pub enum RunnerEvent {
     Finished { ok: bool, message: String },
 }
 
-/// Parse stdout progress line `[107/1800] ...` -> `(percent, "107/1800")`.
+/// Parse stdout progress line `[107/1800] ...` -> `(percent, "Generated layer 107/1800")`.
 pub fn parse_progress_line(line: &str) -> Option<(f32, String)> {
     let start = line.find('[')?;
     let end = line[start..].find(']')? + start;
@@ -28,7 +28,7 @@ pub fn parse_progress_line(line: &str) -> Option<(f32, String)> {
         return None;
     }
     let pct = (cur as f32 / tot as f32 * 100.0).clamp(0.0, 100.0);
-    Some((pct, line[start..].to_string()))
+    Some((pct, format!("Generated layer {cur}/{tot}")))
 }
 
 pub fn spawn_engine(
@@ -176,6 +176,6 @@ mod tests {
     fn parses_progress_stdout_line() {
         let (pct, text) = parse_progress_line("[900/1800] Added ellipse").unwrap();
         assert!((pct - 50.0).abs() < 0.01);
-        assert!(text.starts_with("[900/1800]"));
+        assert_eq!(text, "Generated layer 900/1800");
     }
 }

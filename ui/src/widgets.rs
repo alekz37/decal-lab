@@ -978,7 +978,7 @@ pub fn truncated_badge_pill(
             .max_rect(rect.shrink2(Vec2::new(7.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.set_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)));
+            ui.shrink_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)));
             ui.add(
                 egui::Label::new(
                     RichText::new(text).monospace().size(11.0).color(
@@ -1387,7 +1387,7 @@ pub fn queue_row(
             .max_rect(name_rect.shrink2(Vec2::new(8.0, 2.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.set_clip_rect(name_rect.shrink2(Vec2::new(4.0, 0.0)));
+            ui.shrink_clip_rect(name_rect.shrink2(Vec2::new(4.0, 0.0)));
             ui.add(egui::Label::new(RichText::new(name).size(12.0).color(fg)).truncate());
         },
     );

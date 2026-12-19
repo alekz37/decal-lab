@@ -83,8 +83,14 @@ pub fn load_settings(bundled_dir: &Path) -> Vec<SettingProfile> {
 /// Discover bundled `.ini` profiles followed by user `.ini` profiles.
 pub fn load_all_settings(bundled_dir: &Path, user_dir: &Path) -> Vec<SettingProfile> {
     let mut out = load_dir(bundled_dir, "bundled", 1);
-    let start_idx = out.len() + 1;
-    out.extend(load_dir(user_dir, "user", start_idx));
+    let same_dir = match (fs::canonicalize(bundled_dir), fs::canonicalize(user_dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => bundled_dir == user_dir,
+    };
+    if !same_dir {
+        let start_idx = out.len() + 1;
+        out.extend(load_dir(user_dir, "user", start_idx));
+    }
     out
 }
 
@@ -177,6 +183,8 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].values.get("stopAt").map(String::as_str), Some("800"));
         assert_eq!(loaded[0].description, "Fast preset");
+        let deduped = load_all_settings(&dir, &dir);
+        assert_eq!(deduped.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }
