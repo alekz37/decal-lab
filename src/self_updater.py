@@ -1003,7 +1003,7 @@ def install_and_restart(
         zip_path,
         expected_size=info.asset_size,
         expected_sha256=info.asset_sha256,
-        require_sha256=True,
+        require_sha256=(info.asset_name != "source.zip"),
         on_progress=_progress_cb,
     )
     _emit({"status": "installing", "percent": 100.0})

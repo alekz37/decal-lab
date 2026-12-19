@@ -80,6 +80,8 @@ class LiquidGlassApp {
 
   async init() {
     this._logLines = [];
+    this._pendingProcesses = null;
+    this._pendingUpdateStatus = null;
     this._bindPushEvents();
     this.state = await callApi("get_initial_state");
     this.ingamePreview = new InGamePreviewModal(this);
@@ -110,6 +112,29 @@ class LiquidGlassApp {
     this.textTab.init().catch((err) => console.error("TextTab init error:", err));
 
     this._bindShellEvents();
+    if (this._pendingProcesses) {
+      const data = this._pendingProcesses;
+      this._pendingProcesses = null;
+      this.state.processes = data.processes || [];
+      this.state.selected_pid = data.selected_pid || "";
+      this.state.selected_game = data.selected_game || "fh6";
+      this.renderProcesses();
+      if (this.importTab) {
+        this.importTab.syncProcess(this.state.selected_game, this.state.selected_pid);
+      }
+      if (this.exportTab) {
+        this.exportTab.syncProcess(this.state.selected_pid);
+      }
+    }
+    if (this._pendingUpdateStatus) {
+      const data = this._pendingUpdateStatus;
+      this._pendingUpdateStatus = null;
+      this.state.update_state = data;
+      this.renderUpdateState();
+      if (data && data.auto_open && data.status === "available") {
+        this.openUpdateModal();
+      }
+    }
     this.switchTab("generate");
   }
 
@@ -385,7 +410,10 @@ class LiquidGlassApp {
     });
 
     onEvent("processes_updated", (data) => {
-      if (!this.state) return;
+      if (!this.state) {
+        this._pendingProcesses = data;
+        return;
+      }
       this.state.processes = data.processes || [];
       this.state.selected_pid = data.selected_pid || "";
       this.state.selected_game = data.selected_game || "fh6";
@@ -399,7 +427,10 @@ class LiquidGlassApp {
     });
 
     onEvent("update_status", (data) => {
-      if (!this.state) return;
+      if (!this.state) {
+        this._pendingUpdateStatus = data;
+        return;
+      }
       this.state.update_state = data;
       this.renderUpdateState();
       if (data && data.auto_open && data.status === "available") {

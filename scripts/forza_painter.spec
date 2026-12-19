@@ -90,6 +90,8 @@ hiddenimports = list(
             "PIL.Image",
             "PIL.ImageDraw",
             "PIL.ImageOps",
+            "PIL.ImageChops",
+            "PIL.ImageFilter",
             "fh6_vinyl_resources",
             "fh6_typecode_probe",
             "fh6_typecode_export",

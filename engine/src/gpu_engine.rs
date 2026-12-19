@@ -945,9 +945,10 @@ impl<'a> GpuSession<'a> {
         let sw = ((w + step - 1) / step) as usize;
         let [lx, ly] = self.engine.wg_2d;
         let gx = ((sw + lx - 1) / lx) * lx;
+        let row_strip = ((ROW_STRIP + step - 1) / step) * step;
         let mut y0 = 0i32;
         while y0 < h {
-            let y1 = (y0 + ROW_STRIP).min(h);
+            let y1 = (y0 + row_strip).min(h);
             let strip_sh = ((y1 - y0 + step - 1) / step) as usize;
             let gy = ((strip_sh + ly - 1) / ly) * ly;
             self.k_vis.set_val(9, &y0)?;

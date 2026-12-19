@@ -492,3 +492,86 @@ def test_fh6_shape_catalog_encoding_and_lookup():
     assert cat.describe(0x100065) == "Basic / Square"
     assert fsc.ShapeCatalog.encoding_matches(0x100065, 0x65) is True
     assert fsc.ShapeCatalog.encoding_matches(0x100065, 0x66) is False
+
+
+def test_self_updater_source_zip_fallback_skips_sha256_requirement(tmp_path: Path, monkeypatch):
+    import io
+    import zipfile
+    import self_updater
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("repo-main/src/version.py", '__version__ = "2.0.6"\n')
+    zip_bytes = buf.getvalue()
+
+    class _FakeResp:
+        def __init__(self, data: bytes, url: str):
+            self._bio = io.BytesIO(data)
+            self._url = url
+            self.headers = {"Content-Length": str(len(data))}
+
+        def read(self, n: int = -1) -> bytes:
+            return self._bio.read(n)
+
+        def geturl(self) -> str:
+            return self._url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        self_updater.urllib.request,
+        "urlopen",
+        lambda req, timeout=30: _FakeResp(zip_bytes, req.full_url if hasattr(req, "full_url") else str(req)),
+    )
+
+    root = tmp_path / "app"
+    root.mkdir()
+    stage = tmp_path / "stage"
+
+    info_zipball = self_updater.UpdateInfo(
+        status="available",
+        current="2.0.5",
+        latest="2.0.6",
+        changelog="",
+        release_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/tag/v2.0.6",
+        asset_name="source.zip",
+        asset_url="https://api.github.com/repos/alekz37/forza-painter-fh6-enhanced/zipball/v2.0.6",
+        asset_size=0,
+        asset_sha256="",
+        install_mode="portable_zip",
+        can_auto_install=True,
+        source="github_release",
+    )
+    script = self_updater.install_and_restart(
+        info_zipball,
+        root=root,
+        data_root=stage,
+        spawn_helper=False,
+    )
+    assert script.is_file()
+
+    info_uploaded = self_updater.UpdateInfo(
+        status="available",
+        current="2.0.5",
+        latest="2.0.6",
+        changelog="",
+        release_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/tag/v2.0.6",
+        asset_name="forza-painter-fh6-v2.0.6.zip",
+        asset_url="https://github.com/alekz37/forza-painter-fh6-enhanced/releases/download/v2.0.6/forza-painter-fh6-v2.0.6.zip",
+        asset_size=len(zip_bytes),
+        asset_sha256="",
+        install_mode="portable_zip",
+        can_auto_install=True,
+        source="github_release",
+    )
+    with pytest.raises(ValueError, match="SHA-256"):
+        self_updater.install_and_restart(
+            info_uploaded,
+            root=root,
+            data_root=tmp_path / "stage2",
+            spawn_helper=False,
+        )

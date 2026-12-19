@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.0.6 / 2026-12-19
+
+- **Turbo OpenCL Engine (`forza-painter-turbo`)**
+  - Added TDR-safe row-strip chunking (`ROW_STRIP = 128`, step-aligned for visibility passes) with cooperative `__local` workgroup tile culling in `compute_layer_visibility` and `compute_top_contributors_map`, plus periodic `ctx.flush()` in `rasterize_shapes`.
+  - Fixed `< 4`-byte FFI copy staging in `alloc_rw_copy` / `alloc_ro_copy` to prevent host buffer over-reads, and added Rust unit tests for FFI staging and bbox clamping.
+  - Added portable workgroup sizing (`-DRED_WG_SIZE` and device-adaptive 1D/2D dispatches) so devices with `max_work_group_size < 256` run cleanly.
+  - Eliminated redundant `k_hc_reduce` launches when `muts == 1` and folded `area > 32768` stride-1 exact verification into `hill_climb_batch` to remove an extra blocking PCIe round-trip.
+  - Deferred writing `out.<stopAt>.json` until after `post_polish_colors` so the final checkpoint matches `out.json`.
+- **Security, Self-Updater & Core Stability**
+  - Serialized OpenCV DNN `setInput`/`forward` under `_ONNX_NET_LOCK`, and hardened `u2netp.onnx` downloads with HTTPS + trusted host allowlist, 20 MB streaming cap, and pinned SHA-256 verification.
+  - Hardened `self_updater.py` and `fetch_text_url` with asset-name and semver sanitization, streaming byte-counted ZIP extraction rejecting symlinks, per-hop redirect validation, size/SHA-256 enforcement (preserving `source.zip` zipball fallback), and `portable_zip` writability checks.
+  - Added pre-write FH6 memory index/bounds validation and atomic backup-before-write in `fh6_typecode_import.py` and `fh6_typecode_trim.py`.
+  - Switched `custom.ini` to atomic per-job files, added `stat()` `OSError` guards, separated read/write Windows process access with `close_process` cleanup and null-pointer checks, added Unicode-safe atomic `luma_band`, atomic workspace/preferences writes, `pixel_art` workspace fix, `load_font_registry()` caching, single-pass JSON/typecode preview rendering, and `geometry_json` validation fixes (`[0,0,0,1]` alpha, `isfinite`, and `security_policy` caps).
+- **Region Painter & Text-to-Vinyl**
+  - Fixed infinite loop on closed skeleton loops (`O`, `0`, `D`, `口`, `日`, `ロ`) in `stroke_trace.py`, plus trig caching and circular mod-180° stroke merging.
+  - Fixed CJK auto-font selection to pass discovered fonts and require `covered > 0`, and added LRU caching for FreeType font loading.
+  - Fixed multi-column `vertical-t2b-columns-rtl` right-edge clipping, added horizontal RTL rendering support, added `min_cell_size` + binary-search layer budget solver reusing masks/rectangles, clamped `layer_masks` to `MAX_GEOMETRY_SHAPES`, fixed unreachable `half_circle` branch in `curved_trace.py`, replaced `mask_polish` erosion loops with `MinFilter`, and fixed multi-line Forza fonts / CLI `--list-fonts`.
+  - Restricted Region Painter rendering and pruning to `shape_pixel_bbox` slices, normalized inverted selection drags, replaced pixel loop with `ImageChops.multiply`, and fixed workflow failure/rollback/compaction state integrity.
+- **UI Bridge, WebUI & Packaging**
+  - Guarded Region preview polling against `OSError`, terminated orphaned generator processes on unexpected exit, switched preview dedup to `(st_mtime_ns, st_size)` advancing only on successful emit, and protected `outputs`/`json_files`/Text/Region state with locks and busy guards.
+  - Cached mask compositing in `SubjectModal._recompositeMask()` for smooth hover cursor tracking, buffered early startup push events before `get_initial_state()` resolves, capped log DOM to 500 lines, enabled `#txt-crop-btn` on `text_json_done`, added `try/catch` button recovery and missing `return` in `export_fh6.js`, and added async staleness tokens in Text/Import tabs.
+  - Fixed `scripts/make_release.ps1` (bundled `scripts/` and `LICENSE.custom-importer`), synced `cargo build --release` to `bin/forza-painter-turbo.exe` and checked `$LASTEXITCODE` in release scripts, added `PIL.ImageChops`/`PIL.ImageFilter` hidden imports in `scripts/forza_painter.spec`, and updated `ensure_venv.bat` / `check_environment.bat` to verify `PIL` and `webview`.
+
 ## v2.0.5 / 2026-12-13
 
 - **Turbo Quality v5 (`forza-painter-turbo`)**
