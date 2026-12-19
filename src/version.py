@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 APP_DISPLAY_NAME = "forza-painter FH6 Enhanced"
-__version__ = "2.0.6"
+__version__ = "2.1.0"
 
 
 def app_title():

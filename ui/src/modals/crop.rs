@@ -106,10 +106,10 @@ impl Default for CropModal {
             orig_h: 1,
             texture: None,
             vinyl: None,
-            x: 0.08,
-            y: 0.08,
-            w: 0.84,
-            h: 0.84,
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
             x_text: "0".to_string(),
             y_text: "0".to_string(),
             w_text: "1".to_string(),
@@ -119,7 +119,7 @@ impl Default for CropModal {
             replace_in_queue: true,
             result_banner: None,
             drag_mode: None,
-            drag_origin_norm: [0.08, 0.08, 0.84, 0.84],
+            drag_origin_norm: [0.0, 0.0, 1.0, 1.0],
             drag_start_pos: Pos2::ZERO,
         }
     }
@@ -164,12 +164,12 @@ impl CropModal {
         self.reset();
     }
 
-    /// Default 8% inset crop box matching old HTML `crop_modal.js`.
+    /// Default full-bounds crop box covering the entire image or JSON canvas.
     pub fn reset(&mut self) {
-        self.x = 0.08;
-        self.y = 0.08;
-        self.w = 0.84;
-        self.h = 0.84;
+        self.x = 0.0;
+        self.y = 0.0;
+        self.w = 1.0;
+        self.h = 1.0;
         self.drag_mode = None;
         if self.aspect != AspectLock::Free {
             self.enforce_aspect(DragHandle::BR);
@@ -570,6 +570,7 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut CropModal) -> CropAc
                                 .selected_text(mode_lbl)
                                 .width(268.0)
                                 .show_ui(ui, |ui| {
+                                    widgets::compact_popup_spacing(ui);
                                     ui.selectable_value(
                                         &mut state.json_mode,
                                         "mask_edge".to_string(),

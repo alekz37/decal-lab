@@ -101,6 +101,7 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
             ui.allocate_rect(screen, egui::Sense::click());
         });
 
+    let win_w = (ctx.screen_rect().width() - 48.0).clamp(360.0, 560.0);
     egui::Window::new("Updates")
         .id(egui::Id::new("update_modal_win"))
         .order(egui::Order::Foreground)
@@ -109,9 +110,9 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
         .resizable(false)
         .title_bar(false)
         .frame(widgets::modal_frame(theme))
-        .default_width(440.0)
+        .default_width(win_w)
         .show(ctx, |ui: &mut Ui| {
-            ui.set_width(440.0);
+            ui.set_width(win_w);
             widgets::card_header(ui, theme, "Software Updates", |ui| {
                 if widgets::close_icon_button(ui, theme, 26.0).clicked() && !state.busy {
                     close = true;
@@ -137,10 +138,12 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
             if !state.notes.is_empty() {
                 ui.add_space(8.0);
                 widgets::recessed_frame(theme).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical()
-                        .max_height(100.0)
+                        .id_salt("update_notes_scroll")
+                        .max_height(300.0)
                         .show(ui, |ui| {
-                            ui.label(RichText::new(&state.notes).small().color(theme.text_secondary));
+                            render_markdown(ui, theme, &state.notes);
                         });
                 });
             }
@@ -167,4 +170,294 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
         state.open = false;
     }
     action
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MdSpan<'a> {
+    Text(&'a str),
+    Bold(&'a str),
+    Italic(&'a str),
+    Code(&'a str),
+    Link { label: &'a str, url: &'a str },
+}
+
+fn parse_inline_markdown(mut s: &str) -> Vec<MdSpan<'_>> {
+    let mut out = Vec::new();
+    while !s.is_empty() {
+        // Find the earliest marker character.
+        let next_pos = s.find(|c| matches!(c, '*' | '_' | '`' | '['));
+        let Some(pos) = next_pos else {
+            out.push(MdSpan::Text(s));
+            break;
+        };
+        if pos > 0 {
+            out.push(MdSpan::Text(&s[..pos]));
+            s = &s[pos..];
+        }
+        // Inline code: `...`
+        if let Some(rest) = s.strip_prefix('`') {
+            if let Some(end) = rest.find('`') {
+                out.push(MdSpan::Code(&rest[..end]));
+                s = &rest[end + 1..];
+                continue;
+            }
+        }
+        // Link: [label](url)
+        if let Some(rest) = s.strip_prefix('[') {
+            if let Some(close_br) = rest.find("](") {
+                let after_open = &rest[close_br + 2..];
+                if let Some(close_pa) = after_open.find(')') {
+                    let label = &rest[..close_br];
+                    let url = &after_open[..close_pa];
+                    if !url.is_empty() {
+                        out.push(MdSpan::Link { label, url });
+                        s = &after_open[close_pa + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        // Bold: **...** or __...__
+        if let Some(delim) = if s.starts_with("**") {
+            Some("**")
+        } else if s.starts_with("__") {
+            Some("__")
+        } else {
+            None
+        } {
+            let rest = &s[2..];
+            if let Some(end) = rest.find(delim) {
+                if end > 0 {
+                    out.push(MdSpan::Bold(&rest[..end]));
+                    s = &rest[end + 2..];
+                    continue;
+                }
+            }
+        }
+        // Italic: *...* or _..._
+        if let Some(delim) = if s.starts_with('*') {
+            Some('*')
+        } else if s.starts_with('_') {
+            Some('_')
+        } else {
+            None
+        } {
+            let rest = &s[1..];
+            if let Some(end) = rest.find(delim) {
+                if end > 0 {
+                    out.push(MdSpan::Italic(&rest[..end]));
+                    s = &rest[end + 1..];
+                    continue;
+                }
+            }
+        }
+        // Unmatched marker: emit one UTF-8 character as plain text and advance.
+        let ch_len = s.chars().next().map_or(1, char::len_utf8);
+        out.push(MdSpan::Text(&s[..ch_len]));
+        s = &s[ch_len..];
+    }
+    out
+}
+
+fn render_inline_md(ui: &mut Ui, theme: &Theme, text: &str, size: f32, base_color: egui::Color32) {
+    let spans = parse_inline_markdown(text);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for span in spans {
+            match span {
+                MdSpan::Text(t) => {
+                    ui.label(RichText::new(t).size(size).color(base_color));
+                }
+                MdSpan::Bold(t) => {
+                    ui.label(
+                        RichText::new(t)
+                            .font(crate::theme::semibold_font(size))
+                            .color(theme.text_primary),
+                    );
+                }
+                MdSpan::Italic(t) => {
+                    ui.label(RichText::new(t).size(size).italics().color(base_color));
+                }
+                MdSpan::Code(t) => {
+                    ui.label(
+                        RichText::new(t)
+                            .monospace()
+                            .size((size - 0.5).max(10.0))
+                            .background_color(theme.surface_elevated)
+                            .color(theme.text_primary),
+                    );
+                }
+                MdSpan::Link { label, url } => {
+                    ui.hyperlink_to(RichText::new(label).size(size).color(theme.accent_hover), url);
+                }
+            }
+        }
+    });
+}
+
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let ch = bytes[0];
+    (ch == b'-' || ch == b'*' || ch == b'_') && bytes.iter().all(|&b| b == ch || b == b' ')
+}
+
+fn split_ordered_list(trimmed: &str) -> Option<(&str, &str)> {
+    let dot = trimmed.find(". ")?;
+    let prefix = &trimmed[..dot];
+    if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) {
+        Some((prefix, &trimmed[dot + 2..]))
+    } else {
+        None
+    }
+}
+
+fn render_markdown(ui: &mut Ui, theme: &Theme, md: &str) {
+    let mut in_code_block = false;
+    let mut code_lines: Vec<&str> = Vec::new();
+
+    for raw_line in md.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if in_code_block {
+                let block = code_lines.join("\n");
+                code_lines.clear();
+                egui::Frame::new()
+                    .fill(theme.surface_elevated)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(block)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(theme.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    });
+                ui.add_space(4.0);
+                in_code_block = false;
+            } else {
+                in_code_block = true;
+            }
+            continue;
+        }
+        if in_code_block {
+            code_lines.push(raw_line);
+            continue;
+        }
+        if trimmed.is_empty() {
+            ui.add_space(4.0);
+            continue;
+        }
+        if is_horizontal_rule(trimmed) {
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(2.0);
+            continue;
+        }
+        // Headings (#, ##, ###, ####)
+        let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&level) {
+            let rest = &trimmed[level..];
+            if let Some(heading_text) = rest.strip_prefix(' ') {
+                let size = match level {
+                    1 => 15.0,
+                    2 => 14.0,
+                    3 => 13.0,
+                    _ => 12.0,
+                };
+                ui.add_space(if level <= 2 { 5.0 } else { 3.0 });
+                render_inline_md(ui, theme, heading_text.trim(), size, theme.text_primary);
+                ui.add_space(1.0);
+                continue;
+            }
+        }
+        // Blockquote
+        if let Some(quote) = trimmed.strip_prefix("> ") {
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("│").color(theme.accent));
+                render_inline_md(ui, theme, quote.trim(), 12.0, theme.text_muted);
+            });
+            continue;
+        }
+        // Unordered bullet list
+        if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            ui.horizontal_top(|ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new("•").size(12.0).color(theme.accent_hover));
+                ui.add_space(4.0);
+                render_inline_md(ui, theme, item.trim(), 12.0, theme.text_secondary);
+            });
+            continue;
+        }
+        // Ordered list
+        if let Some((num, item)) = split_ordered_list(trimmed) {
+            ui.horizontal_top(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{num}.")).size(12.0).color(theme.accent_hover));
+                ui.add_space(4.0);
+                render_inline_md(ui, theme, item.trim(), 12.0, theme.text_secondary);
+            });
+            continue;
+        }
+        // Regular paragraph line
+        render_inline_md(ui, theme, trimmed, 12.0, theme.text_secondary);
+    }
+
+    // Flush unclosed fenced code block gracefully.
+    if in_code_block && !code_lines.is_empty() {
+        let block = code_lines.join("\n");
+        egui::Frame::new()
+            .fill(theme.surface_elevated)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(block)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme.text_primary),
+                );
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_inline_markdown_handles_mixed_and_unclosed_tokens() {
+        assert_eq!(
+            parse_inline_markdown("Fix **crash** in `crop` *now* [docs](https://example.com)"),
+            vec![
+                MdSpan::Text("Fix "),
+                MdSpan::Bold("crash"),
+                MdSpan::Text(" in "),
+                MdSpan::Code("crop"),
+                MdSpan::Text(" "),
+                MdSpan::Italic("now"),
+                MdSpan::Text(" "),
+                MdSpan::Link {
+                    label: "docs",
+                    url: "https://example.com"
+                },
+            ]
+        );
+        // Unclosed markers must never panic (including multibyte UTF-8).
+        let unclosed = parse_inline_markdown("Ciao *mondo `codice [x](https://a");
+        assert!(!unclosed.is_empty());
+        assert!(parse_inline_markdown("").is_empty());
+    }
 }

@@ -4,6 +4,7 @@ mod app;
 mod image_util;
 mod json_renderer;
 mod modals;
+mod native_dispatch;
 mod rpc;
 mod tabs;
 mod theme;
@@ -35,7 +36,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Forza Painter FH6")
         .with_inner_size([1320.0, 800.0])
-        .with_min_inner_size([1020.0, 620.0]);
+        .with_min_inner_size([720.0, 480.0]);
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
@@ -45,6 +46,7 @@ fn main() -> eframe::Result<()> {
         centered: true,
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         vsync: true,
+        multisampling: 0,
         ..Default::default()
     };
 

@@ -4,6 +4,7 @@ use crate::modals::ingame_preview::{self, IgpAction, InGamePreviewModal};
 use crate::modals::save_preset::{self, SavePresetModal, SavePresetResult};
 use crate::modals::subject::{self, SubjectAction, SubjectModal};
 use crate::modals::update::{self, UpdateAction, UpdateModal};
+use crate::native_dispatch::NativeDispatcher;
 use crate::rpc::{BackendMsg, RpcClient};
 use crate::tabs::draw::{self, DrawAction, DrawState};
 use crate::tabs::export::{self, ExportAction, ExportState};
@@ -35,10 +36,13 @@ enum ActiveTab {
 struct PendingRpc {
     method: String,
     preview_slot: Option<ImageSlot>,
+    target_path: Option<String>,
 }
 
 pub struct ForzaPainterApp {
     rpc: Option<RpcClient>,
+    native: NativeDispatcher,
+    egui_ctx: egui::Context,
     img_decoder: AsyncImageDecoder,
     bridge_status: String,
     pending: HashMap<u64, PendingRpc>,
@@ -143,8 +147,11 @@ impl ForzaPainterApp {
             }
         };
 
+        let app_paths = forza_painter_core::paths::AppPaths::resolve();
         let mut app = Self {
             rpc,
+            native: NativeDispatcher::new(app_paths),
+            egui_ctx: cc.egui_ctx.clone(),
             img_decoder,
             bridge_status,
             pending: HashMap::new(),
@@ -154,7 +161,7 @@ impl ForzaPainterApp {
             oled_mode: true,
             icon_texture,
             active_tab: ActiveTab::Generate,
-            version: "2.0.6".to_string(),
+            version: "2.1.0".to_string(),
             lang: "en".to_string(),
             languages: vec![("English".to_string(), "en".to_string())],
             is_admin: forza_painter_core::system::is_admin(),
@@ -262,6 +269,23 @@ impl ForzaPainterApp {
     }
 
     fn send_rpc(&mut self, method: &str, args: Value, preview_slot: Option<ImageSlot>) {
+        let target_path = match method {
+            "detect_subject_mask" | "reset_subject_mask" | "save_subject_mask_edits" => {
+                args.get(0).and_then(Value::as_str).map(ToString::to_string)
+            }
+            _ => None,
+        };
+        if let Some(id) = self.native.try_handle(method, &args, &self.egui_ctx) {
+            self.pending.insert(
+                id,
+                PendingRpc {
+                    method: method.to_string(),
+                    preview_slot,
+                    target_path,
+                },
+            );
+            return;
+        }
         let res = match self.rpc.as_mut() {
             Some(rpc) => rpc.call(method, args),
             None => return,
@@ -273,6 +297,7 @@ impl ForzaPainterApp {
                     PendingRpc {
                         method: method.to_string(),
                         preview_slot,
+                        target_path,
                     },
                 );
             }
@@ -295,6 +320,10 @@ impl ForzaPainterApp {
         self.text_state.generating = false;
         self.crop_modal.applying = false;
         self.crop_modal.loading = false;
+        self.subject_modal.loading = false;
+        if self.subject_modal.open && !self.subject_modal.has_valid_mask() {
+            self.subject_modal.set_error("Bridge disconnected".to_string());
+        }
         self.generation_running = false;
         self.status_text = "Bridge disconnected".to_string();
         self.status_state = "failed".to_string();
@@ -314,6 +343,15 @@ impl ForzaPainterApp {
                 self.region_state.running = false;
                 if !msg.is_empty() {
                     self.region_state.status = msg.to_string();
+                }
+            }
+            "detect_subject_mask" | "reset_subject_mask" | "save_subject_mask_edits" => {
+                if self.subject_modal.open {
+                    if !msg.is_empty() {
+                        self.subject_modal.set_error(msg.to_string());
+                    } else {
+                        self.subject_modal.set_loading(false);
+                    }
                 }
             }
             _ => {}
@@ -342,9 +380,12 @@ impl ForzaPainterApp {
 
     fn drain_backend(&mut self, ctx: &egui::Context) {
         loop {
-            let msg = match self.rpc.as_ref().and_then(RpcClient::try_recv) {
+            let msg = match self.native.try_recv() {
                 Some(m) => m,
-                None => break,
+                None => match self.rpc.as_ref().and_then(RpcClient::try_recv) {
+                    Some(m) => m,
+                    None => break,
+                },
             };
             match msg {
                 BackendMsg::Response {
@@ -359,6 +400,7 @@ impl ForzaPainterApp {
                         .map(|p| p.method.as_str())
                         .unwrap_or("");
                     let preview_slot = pending_entry.as_ref().and_then(|p| p.preview_slot);
+                    let target_path = pending_entry.as_ref().and_then(|p| p.target_path.as_deref());
                     if !ok {
                         let err_msg = error.unwrap_or_else(|| "Unknown RPC error".to_string());
                         self.push_log(format!("[RPC error] {method}: {err_msg}"));
@@ -372,7 +414,7 @@ impl ForzaPainterApp {
                         }
                         continue;
                     }
-                    self.handle_response(method, preview_slot, &result, ctx);
+                    self.handle_response(method, preview_slot, target_path, &result, ctx);
                 }
                 BackendMsg::Event { event, payload } => {
                     self.handle_event(&event, &payload, ctx);
@@ -389,6 +431,7 @@ impl ForzaPainterApp {
         &mut self,
         method: &str,
         preview_slot: Option<ImageSlot>,
+        target_path: Option<&str>,
         result: &Value,
         ctx: &egui::Context,
     ) {
@@ -399,6 +442,9 @@ impl ForzaPainterApp {
                 self.apply_json_files(result, ctx);
             }
             "get_preview" => {
+                if preview_slot == Some(ImageSlot::GenPreviewVinyl) {
+                    return;
+                }
                 if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
                     if let Some(url) = result.get("data_url").and_then(Value::as_str) {
                         let slot = preview_slot.unwrap_or(match self.active_tab {
@@ -407,7 +453,7 @@ impl ForzaPainterApp {
                             _ => ImageSlot::GenSource,
                         });
                         self.img_decoder
-                            .request_data_url(slot, url.to_string(), String::new(), 1200);
+                            .request_data_url(slot, url.to_string(), String::new(), 1280);
                     }
                 } else if preview_slot == Some(ImageSlot::CropJsonPreview) {
                     self.crop_modal.loading = false;
@@ -467,41 +513,63 @@ impl ForzaPainterApp {
                 }
             }
             "detect_subject_mask" | "reset_subject_mask" | "save_subject_mask_edits" => {
-                let stale = !self.subject_modal.open
-                    && result
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| self.gen_state.selected_image.as_deref() != Some(p));
-                if stale {
+                let resp_path = target_path.or_else(|| result.get("path").and_then(Value::as_str));
+                let matches_selected = resp_path
+                    .is_none_or(|p| self.gen_state.selected_image.as_deref() == Some(p));
+                let matches_modal = self.subject_modal.open
+                    && resp_path.is_none_or(|p| self.subject_modal.image_path == p);
+                if !matches_selected && !matches_modal {
                     return;
                 }
                 if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-                    let pct = (result.get("coverage").and_then(Value::as_f64).unwrap_or(0.0) * 100.0)
-                        .round() as i32;
-                    let m_tag = if result.get("edited").and_then(Value::as_bool).unwrap_or(false) {
-                        "Edited"
-                    } else if result.get("method").and_then(Value::as_str) == Some("onnx") {
-                        "ONNX"
-                    } else {
-                        "CV"
-                    };
-                    self.gen_state.subject_status = format!("{m_tag} · {pct}%");
-                    match result.get("overlay_data_url").and_then(Value::as_str) {
-                        Some(url) if !url.is_empty() => {
-                            self.img_decoder.request_data_url(
-                                ImageSlot::GenSubjectOverlay,
-                                url.to_string(),
-                                String::new(),
-                                1024,
-                            );
+                    if matches_selected {
+                        let pct = (result.get("coverage").and_then(Value::as_f64).unwrap_or(0.0) * 100.0)
+                            .round() as i32;
+                        let m_tag = if result.get("edited").and_then(Value::as_bool).unwrap_or(false) {
+                            "Edited"
+                        } else if result.get("method").and_then(Value::as_str) == Some("onnx") {
+                            "ONNX"
+                        } else {
+                            "CV"
+                        };
+                        self.gen_state.subject_status = format!("{m_tag} · {pct}%");
+                        match result.get("overlay_data_url").and_then(Value::as_str) {
+                            Some(url) if !url.is_empty() => {
+                                self.img_decoder.request_data_url(
+                                    ImageSlot::GenSubjectOverlay,
+                                    url.to_string(),
+                                    String::new(),
+                                    1280,
+                                );
+                            }
+                            _ => self.gen_state.preview_overlay_texture = None,
                         }
-                        _ => self.gen_state.preview_overlay_texture = None,
                     }
-                    if let Some(mask_url) = result.get("mask_data_url").and_then(Value::as_str) {
-                        self.subject_modal.load_mask_from_data_url(mask_url);
+                    if matches_modal {
+                        match result.get("mask_data_url").and_then(Value::as_str) {
+                            Some(mask_url) if !mask_url.is_empty() => {
+                                if !self.subject_modal.load_mask_from_data_url(mask_url) {
+                                    self.subject_modal
+                                        .set_error("Failed to decode subject mask image.".to_string());
+                                }
+                            }
+                            _ => {
+                                self.subject_modal
+                                    .set_error("No mask data returned by backend.".to_string());
+                            }
+                        }
                     }
-                } else if let Some(err) = result.get("error").and_then(Value::as_str) {
-                    self.gen_state.subject_status = format!("Subject detection failed: {err}");
+                } else {
+                    let err = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Subject detection failed");
+                    if matches_selected {
+                        self.gen_state.subject_status = format!("Subject detection failed: {err}");
+                    }
+                    if matches_modal {
+                        self.subject_modal.set_error(err.to_string());
+                    }
                 }
             }
             "crop_image" => {
@@ -698,6 +766,11 @@ impl ForzaPainterApp {
                 if result.get("ok").and_then(Value::as_bool).unwrap_or(false) {
                     if let Some(p) = result.get("path").and_then(Value::as_str) {
                         self.push_log(format!("[draw] saved {p}"));
+                        if result.get("add_to_generate").and_then(Value::as_bool) == Some(true)
+                            && result.get("images").is_none()
+                        {
+                            self.call("add_image_paths", json!([[p]]));
+                        }
                     }
                     if result.get("images").is_some() {
                         self.apply_images(result, ctx);
@@ -741,7 +814,16 @@ impl ForzaPainterApp {
                     self.status_state = state.to_string();
                 }
                 if let Some(running) = payload.get("generation_running").and_then(Value::as_bool) {
+                    let was_running = self.generation_running;
+                    if running && !was_running {
+                        self.gen_state.preview_vinyl = None;
+                        self.gen_state.preview_vinyl_for = None;
+                        self.gen_state.preview_vinyl_mtime = None;
+                    }
                     self.generation_running = running;
+                    if !running && was_running {
+                        self.maybe_load_gen_preview_vinyl();
+                    }
                 }
             }
             "images_updated" => self.apply_images(payload, ctx),
@@ -774,7 +856,7 @@ impl ForzaPainterApp {
                     );
                 } else if let Some(path) = payload.get("path").and_then(Value::as_str) {
                     self.img_decoder
-                        .request_path(ImageSlot::GenLivePreview, Path::new(path), 1024);
+                        .request_path(ImageSlot::GenLivePreview, Path::new(path), 1280);
                 }
             }
             "region_preview" => {
@@ -945,10 +1027,16 @@ impl ForzaPainterApp {
             .get("generator_available")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        self.generation_running = state
+        let next_running = state
             .get("generation_running")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if next_running && !self.generation_running {
+            self.gen_state.preview_vinyl = None;
+            self.gen_state.preview_vinyl_for = None;
+            self.gen_state.preview_vinyl_mtime = None;
+        }
+        self.generation_running = next_running;
         self.gen_state.parallel_jobs = state
             .get("parallel_jobs")
             .and_then(Value::as_u64)
@@ -1075,11 +1163,34 @@ impl ForzaPainterApp {
         }
     }
 
+    fn maybe_load_gen_preview_vinyl(&mut self) {
+        if self.generation_running || !self.gen_state.showing_live_preview {
+            return;
+        }
+        let Some(p_str) = self.gen_state.last_generated_json.clone() else {
+            return;
+        };
+        let mtime = std::fs::metadata(&p_str).and_then(|m| m.modified()).ok();
+        let needs_vinyl_reload = self.gen_state.preview_vinyl_for.as_deref() != Some(p_str.as_str())
+            || self.gen_state.preview_vinyl.is_none()
+            || (mtime.is_some() && mtime != self.gen_state.preview_vinyl_mtime);
+        if needs_vinyl_reload {
+            self.gen_state.preview_vinyl_for = Some(p_str.clone());
+            self.gen_state.preview_vinyl_mtime = mtime;
+            self.img_decoder.request_vinyl_file(
+                ImageSlot::GenPreviewVinyl,
+                Path::new(&p_str),
+                256,
+            );
+        }
+    }
+
     fn apply_json_files(&mut self, val: &Value, _ctx: &egui::Context) {
         if let Some(outs) = val.get("outputs").and_then(Value::as_array) {
             if let Some(last) = outs.last() {
                 if let Some(p) = last.get("path").and_then(Value::as_str) {
                     self.gen_state.last_generated_json = Some(p.to_string());
+                    self.maybe_load_gen_preview_vinyl();
                 }
             }
         }
@@ -1097,6 +1208,7 @@ impl ForzaPainterApp {
                 if !self.import_state.json_files.iter().any(|j| j.path == sel) {
                     self.import_state.selected_json = None;
                     self.import_state.preview_texture = None;
+                    self.import_state.preview_vinyl = None;
                     self.import_state.preview_requested_for = None;
                     self.import_state.preview_label.clear();
                 }
@@ -1112,13 +1224,14 @@ impl ForzaPainterApp {
                     self.import_state.selected_json = Some(p.clone());
                     self.import_state.preview_label = first.name.clone();
                     self.import_state.preview_texture = None;
-                    self.request_json_preview(ImageSlot::ImportPreview, &p, 1024);
+                    self.import_state.preview_vinyl = None;
+                    self.request_json_preview(ImageSlot::ImportPreview, &p, 1280);
                 }
             } else if let Some(sel) = self.import_state.selected_json.clone() {
                 if self.import_state.preview_texture.is_none()
                     && self.import_state.preview_requested_for.as_deref() != Some(sel.as_str())
                 {
-                    self.request_json_preview(ImageSlot::ImportPreview, &sel, 1024);
+                    self.request_json_preview(ImageSlot::ImportPreview, &sel, 1280);
                 }
             }
         }
@@ -1128,6 +1241,9 @@ impl ForzaPainterApp {
         while let Some(outcome) = self.img_decoder.try_recv() {
             match outcome {
                 DecodeOutcome::FallbackJsonRpc { slot, path, gen } => {
+                    if slot == ImageSlot::GenPreviewVinyl {
+                        continue;
+                    }
                     if self.img_decoder.is_latest(slot, gen) {
                         if self.rpc.is_some() {
                             self.call_preview(slot, "json", &path, false);
@@ -1145,6 +1261,10 @@ impl ForzaPainterApp {
                         ImageSlot::GenSource => {
                             self.gen_state.preview_texture =
                                 Some(ctx.load_texture("gen_src_preview", dec.color_image, opts));
+                            self.gen_state.preview_vinyl = None;
+                            self.gen_state.preview_vinyl_for = None;
+                            self.gen_state.preview_vinyl_mtime = None;
+                            self.gen_state.showing_live_preview = false;
                             if !dec.label.is_empty() {
                                 self.gen_state.preview_label = dec.label;
                             }
@@ -1152,17 +1272,35 @@ impl ForzaPainterApp {
                         ImageSlot::GenLivePreview => {
                             self.gen_state.preview_texture =
                                 Some(ctx.load_texture("gen_live_preview", dec.color_image, opts));
+                            self.gen_state.showing_live_preview = true;
                             if !dec.label.is_empty() {
                                 self.gen_state.preview_label = dec.label;
+                            }
+                            if !self.generation_running {
+                                self.maybe_load_gen_preview_vinyl();
+                            }
+                        }
+                        ImageSlot::GenPreviewVinyl => {
+                            if let Some(v) = dec.parsed_vinyl {
+                                self.gen_state.preview_vinyl = Some(v);
+                                if let Some(p) = &self.gen_state.preview_vinyl_for {
+                                    if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
+                                        self.gen_state.preview_label = name.to_string();
+                                    }
+                                }
                             }
                         }
                         ImageSlot::GenSubjectOverlay => {
                             self.gen_state.preview_overlay_texture =
                                 Some(ctx.load_texture("subj_preview_overlay", dec.color_image, opts));
+                            if !self.generation_running && self.gen_state.preview_vinyl.is_none() {
+                                self.gen_state.showing_live_preview = false;
+                            }
                         }
                         ImageSlot::ImportPreview => {
                             let tex = ctx.load_texture("imp_preview_tex", dec.color_image, opts);
                             self.import_state.preview_texture = Some(tex);
+                            self.import_state.preview_vinyl = dec.parsed_vinyl;
                         }
                         ImageSlot::CropJsonPreview => {
                             let tex = ctx.load_texture("crop_json_tex", dec.color_image, opts);
@@ -1204,6 +1342,10 @@ impl ForzaPainterApp {
     fn select_image(&mut self, path: String, ctx: &egui::Context) {
         self.gen_state.selected_image = Some(path.clone());
         self.gen_state.preview_overlay_texture = None;
+        self.gen_state.preview_vinyl = None;
+        self.gen_state.preview_vinyl_for = None;
+        self.gen_state.preview_vinyl_mtime = None;
+        self.gen_state.showing_live_preview = false;
         self.gen_state.subject_status = if self.gen_state.subject_focus_enabled {
             "Detecting subject...".to_string()
         } else {
@@ -1211,7 +1353,7 @@ impl ForzaPainterApp {
         };
         let p = Path::new(&path);
         if let Some((img, _orig, label)) =
-            self.img_decoder.request_path(ImageSlot::GenSource, p, 1024)
+            self.img_decoder.request_path(ImageSlot::GenSource, p, 1280)
         {
             self.gen_state.preview_texture = Some(ctx.load_texture(
                 "gen_src_preview",
@@ -1281,12 +1423,13 @@ impl ForzaPainterApp {
     fn select_import_json(&mut self, p: String) {
         self.import_state.selected_json = Some(p.clone());
         self.import_state.preview_texture = None;
+        self.import_state.preview_vinyl = None;
         self.import_state.preview_label = Path::new(&p)
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        self.request_json_preview(ImageSlot::ImportPreview, &p, 1024);
+        self.request_json_preview(ImageSlot::ImportPreview, &p, 1280);
     }
 
     fn refresh_processes_now(&mut self) {
@@ -1449,6 +1592,7 @@ impl ForzaPainterApp {
                         .selected_text(cur_lang)
                         .width(104.0)
                         .show_ui(ui, |ui| {
+                            widgets::compact_popup_spacing(ui);
                             for (name, code) in &self.languages {
                                 if ui.selectable_label(&self.lang == code, name).clicked() {
                                     next_lang = Some(code.clone());
@@ -1778,7 +1922,11 @@ impl eframe::App for ForzaPainterApp {
                             GenerateAction::OpenSubjectModal(p) => {
                                 let img_tex = image_util::load_texture_from_path(ctx, "subj_src_tex", Path::new(&p), 1024).map(|(t, _)| t);
                                 self.subject_modal.open_for_image(p.clone(), img_tex);
-                                self.call("detect_subject_mask", json!([p, false]));
+                                if self.rpc.is_some() {
+                                    self.call("detect_subject_mask", json!([p, false]));
+                                } else {
+                                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
+                                }
                             }
                             GenerateAction::OpenInGamePreview(p) => {
                                 self.call("get_ingame_preview_data", json!(["image", p]));
@@ -1795,7 +1943,7 @@ impl eframe::App for ForzaPainterApp {
                             && self.import_state.preview_requested_for.as_deref()
                                 != Some(sel.as_str())
                         {
-                            self.request_json_preview(ImageSlot::ImportPreview, &sel, 1024);
+                            self.request_json_preview(ImageSlot::ImportPreview, &sel, 1280);
                         }
                     }
                     let mut actions = Vec::new();
@@ -1814,12 +1962,13 @@ impl eframe::App for ForzaPainterApp {
                             ImportAction::SelectJson(p) => {
                                 self.import_state.selected_json = Some(p.clone());
                                 self.import_state.preview_texture = None;
+                                self.import_state.preview_vinyl = None;
                                 self.import_state.preview_label = Path::new(&p)
                                     .file_name()
                                     .and_then(|s| s.to_str())
                                     .unwrap_or("")
                                     .to_string();
-                                self.request_json_preview(ImageSlot::ImportPreview, &p, 1024);
+                                self.request_json_preview(ImageSlot::ImportPreview, &p, 1280);
                             }
                             ImportAction::OpenInGamePreview(p) => {
                                 self.igp_modal.linked_source_path = None;
@@ -1955,6 +2104,7 @@ impl eframe::App for ForzaPainterApp {
                 self.active_tab = ActiveTab::Import;
                 self.import_state.selected_json = Some(path.clone());
                 self.import_state.preview_texture = None;
+                self.import_state.preview_vinyl = None;
                 self.import_state.preview_label = Path::new(&path)
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -1965,22 +2115,42 @@ impl eframe::App for ForzaPainterApp {
                         self.import_state.layer_count = t.to_string();
                     }
                 }
-                self.request_json_preview(ImageSlot::ImportPreview, &path, 1024);
+                self.request_json_preview(ImageSlot::ImportPreview, &path, 1280);
             }
         }
 
         match subject::draw(ctx, &self.theme, &mut self.subject_modal) {
             SubjectAction::None => {}
-            SubjectAction::Redetect(p) => self.call("detect_subject_mask", json!([p, true])),
-            SubjectAction::Reset(p) => self.call("reset_subject_mask", json!([p])),
+            SubjectAction::Redetect(p) => {
+                if self.rpc.is_some() {
+                    self.subject_modal.set_loading(true);
+                    self.call("detect_subject_mask", json!([p, true]));
+                } else {
+                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
+                }
+            }
+            SubjectAction::Reset(p) => {
+                if self.rpc.is_some() {
+                    self.subject_modal.set_loading(true);
+                    self.call("reset_subject_mask", json!([p]));
+                } else {
+                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
+                }
+            }
             SubjectAction::Save {
                 path,
                 mask_data_url,
                 feather_px,
-            } => self.call(
-                "save_subject_mask_edits",
-                json!([path, mask_data_url, feather_px]),
-            ),
+            } => {
+                if self.rpc.is_some() {
+                    self.call(
+                        "save_subject_mask_edits",
+                        json!([path, mask_data_url, feather_px]),
+                    );
+                } else {
+                    self.push_log("[subject] Cannot save mask: Python bridge is disconnected.".to_string());
+                }
+            }
         }
 
         match ingame_preview::draw(ctx, &self.theme, &mut self.igp_modal) {
@@ -2031,6 +2201,95 @@ impl eframe::App for ForzaPainterApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod responsive_tests {
+    use super::*;
+
+    fn raw_input(w: f32, h: f32) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn all_tabs_fit_without_horizontal_overflow_across_window_sizes() {
+        let sizes = [
+            (720.0_f32, 480.0_f32),
+            (800.0, 520.0),
+            (900.0, 600.0),
+            (1020.0, 620.0),
+            (1320.0, 800.0),
+            (1920.0, 1080.0),
+        ];
+        let theme = Theme::oled_black();
+
+        for &(w, h) in &sizes {
+            let ctx = egui::Context::default();
+            crate::theme::install_system_fonts(&ctx);
+            theme.apply_to_ctx(&ctx);
+            let mut gen_state = GenerateState::default();
+            let mut imp_state = ImportState::default();
+            let mut reg_state = RegionState::default();
+            let mut draw_state = DrawState::default();
+            let mut text_state = TextState::default();
+            let mut exp_state = ExportState::default();
+
+            let pad_x = SHELL_PAD_X as f32;
+            let content_w = w - pad_x * 2.0;
+
+            for tab_idx in 0..6 {
+                let mut used_right = 0.0_f32;
+                let _ = ctx.run(raw_input(w, h), |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(
+                            Frame::new()
+                                .fill(theme.bg_base)
+                                .inner_margin(Margin::symmetric(SHELL_PAD_X, 2)),
+                        )
+                        .show(ctx, |ui| {
+                            match tab_idx {
+                                0 => {
+                                    let mut a = Vec::new();
+                                    generate::draw(ui, &theme, &mut gen_state, false, true, &mut a);
+                                }
+                                1 => {
+                                    let mut a = Vec::new();
+                                    import::draw(ui, &theme, &mut imp_state, "FH6", true, false, &mut a);
+                                }
+                                2 => {
+                                    let mut a = Vec::new();
+                                    region::draw(ui, &theme, &mut reg_state, &[], &mut a);
+                                }
+                                3 => {
+                                    let mut a = Vec::new();
+                                    draw::draw(ui, &theme, &mut draw_state, ctx, &mut a);
+                                }
+                                4 => {
+                                    let mut a = Vec::new();
+                                    text::draw(ui, &theme, &mut text_state, &mut a);
+                                }
+                                _ => {
+                                    let mut a = Vec::new();
+                                    export::draw(ui, &theme, &mut exp_state, "FH6", true, &mut a);
+                                }
+                            }
+                            used_right = ui.min_rect().right();
+                        });
+                });
+                assert!(
+                    used_right <= w - pad_x + 2.0,
+                    "tab {tab_idx} overflowed horizontally at {w}x{h}: used_right={used_right:.1}, limit={:.1} (content_w={content_w:.1})",
+                    w - pad_x
+                );
             }
         }
     }

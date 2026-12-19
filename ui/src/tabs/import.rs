@@ -1,7 +1,9 @@
+use crate::json_renderer::ParsedVinylJson;
 use crate::theme::{Theme, SHELL_GAP, SPLIT_GAP};
 use crate::widgets;
 use egui::{CornerRadius, RichText, Sense, StrokeKind, TextureHandle, Ui, Vec2};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct JsonEntry {
@@ -19,6 +21,7 @@ pub struct ImportState {
     pub json_files: Vec<JsonEntry>,
     pub selected_json: Option<String>,
     pub preview_texture: Option<TextureHandle>,
+    pub preview_vinyl: Option<Arc<ParsedVinylJson>>,
     pub preview_requested_for: Option<String>,
     pub preview_label: String,
     pub layer_count_error: bool,
@@ -38,6 +41,7 @@ impl Default for ImportState {
             json_files: Vec::new(),
             selected_json: None,
             preview_texture: None,
+            preview_vinyl: None,
             preview_requested_for: None,
             preview_label: String::new(),
             layer_count_error: false,
@@ -65,7 +69,7 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.40, 360.0, 470.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
     let scroll_bar_reserve = 10.0;
     let card_outer_w = (left_w - scroll_bar_reserve).max(200.0);
 
@@ -107,6 +111,7 @@ pub fn draw(
                                         .selected_text(&state.selected_game)
                                         .width(96.0)
                                         .show_ui(ui, |ui| {
+                                            widgets::compact_popup_spacing(ui);
                                             for g in &state.game_profiles {
                                                 ui.selectable_value(
                                                     &mut state.selected_game,
@@ -421,12 +426,12 @@ pub fn draw(
                         .font(crate::theme::semibold_font(13.0))
                         .color(theme.text_primary),
                 );
-                if !state.preview_label.is_empty() {
+                if !state.preview_label.is_empty() && inner_rect.width() >= 480.0 {
                     widgets::truncated_badge_pill(
                         ui,
                         theme,
                         &state.preview_label,
-                        (inner_rect.width() * 0.28).clamp(72.0, 200.0),
+                        (inner_rect.width() * 0.28).clamp(64.0, 200.0),
                         theme.text_muted,
                     );
                 }
@@ -484,13 +489,30 @@ pub fn draw(
                 }
             }
 
-            if let Some(tex) = &state.preview_texture {
+            if let Some(vinyl) = &state.preview_vinyl {
+                let cw = vinyl.width.max(1) as f32;
+                let ch = vinyl.height.max(1) as f32;
+                let max_w = (stage_rect.width() - 24.0).max(10.0);
+                let max_h = (stage_rect.height() - 24.0).max(10.0);
+                let scale = (max_w / cw).min(max_h / ch);
+                let draw_size = Vec2::new(cw * scale, ch * scale);
+                let origin = egui::Rect::from_center_size(stage_rect.center(), draw_size).min;
+                crate::json_renderer::paint_vinyl_vector(
+                    &painter,
+                    vinyl,
+                    vinyl.shapes.len(),
+                    origin,
+                    scale,
+                );
+            } else if let Some(tex) = &state.preview_texture {
                 let img_size = tex.size_vec2();
                 let max_w = (stage_rect.width() - 24.0).max(10.0);
                 let max_h = (stage_rect.height() - 24.0).max(10.0);
                 let scale = (max_w / img_size.x.max(1.0)).min(max_h / img_size.y.max(1.0));
-                let img_rect =
-                    egui::Rect::from_center_size(stage_rect.center(), img_size * scale);
+                let img_rect = crate::image_util::snap_rect_to_pixels(
+                    egui::Rect::from_center_size(stage_rect.center(), img_size * scale),
+                    ui.ctx().pixels_per_point(),
+                );
                 painter.image(
                     tex.id(),
                     img_rect,

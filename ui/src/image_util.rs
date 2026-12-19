@@ -20,6 +20,7 @@ use std::time::SystemTime;
 pub enum ImageSlot {
     GenSource,
     GenLivePreview,
+    GenPreviewVinyl,
     GenSubjectOverlay,
     ImportPreview,
     ExportPreview,
@@ -280,7 +281,7 @@ fn decode_to_color_image(bytes: &[u8], max_dim: u32) -> Option<(ColorImage, [u32
     let img = image::load_from_memory(bytes).ok()?;
     let orig = [img.width(), img.height()];
     let thumb = if max_dim > 0 && (img.width() > max_dim || img.height() > max_dim) {
-        img.thumbnail(max_dim, max_dim)
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
@@ -288,6 +289,18 @@ fn decode_to_color_image(bytes: &[u8], max_dim: u32) -> Option<(ColorImage, [u32
     let size = [rgba.width() as usize, rgba.height() as usize];
     let color = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
     Some((color, orig))
+}
+
+/// Snap a screen-space rectangle to physical pixel boundaries to avoid 0.5px bilinear blur.
+pub fn snap_rect_to_pixels(rect: Rect, pixels_per_point: f32) -> Rect {
+    if !(pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return rect;
+    }
+    let snap = |v: f32| (v * pixels_per_point).round() / pixels_per_point;
+    Rect::from_min_max(
+        Pos2::new(snap(rect.min.x), snap(rect.min.y)),
+        Pos2::new(snap(rect.max.x), snap(rect.max.y)),
+    )
 }
 
 /// Decode a `data:image/...;base64,...` data URL (or raw base64 PNG) into raw bytes.

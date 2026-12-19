@@ -762,7 +762,15 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut InGamePreviewModal) 
                 Color32::from_rgba_unmultiplied(0, 0, 0, 95),
             );
 
-            if let Some(tex) = &state.raster_texture {
+            if let Some(vinyl) = &state.vinyl {
+                crate::json_renderer::paint_vinyl_vector(
+                    &painter,
+                    vinyl,
+                    state.visible_layers,
+                    origin,
+                    scale,
+                );
+            } else if let Some(tex) = &state.raster_texture {
                 painter.image(
                     tex.id(),
                     bounds,
@@ -861,31 +869,16 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut InGamePreviewModal) 
                         );
                         if sl.changed() {
                             state.slider_dirty = true;
-                            if matches!(action, IgpAction::None) {
-                                if let Some(v) = &state.vinyl {
-                                    if state.visible_layers != state.rendered_layers {
-                                        state.rendered_layers = state.visible_layers;
-                                        state.rendering = true;
-                                        action = IgpAction::RerenderLayers {
-                                            vinyl: Arc::clone(v),
-                                            max_layers: state.visible_layers,
-                                            max_dim: 1024,
-                                        };
-                                    }
-                                }
+                            if state.vinyl.is_some() {
+                                // Vector preview updates instantaneously on GPU without re-rasterizing.
+                                state.rendered_layers = state.visible_layers;
+                                state.rendering = false;
                             }
                         } else if state.slider_dirty && !sl.dragged() {
                             state.slider_dirty = false;
-                            if matches!(action, IgpAction::None) {
-                                if let Some(v) = &state.vinyl {
-                                    state.rendered_layers = state.visible_layers;
-                                    state.rendering = true;
-                                    action = IgpAction::RerenderLayers {
-                                        vinyl: Arc::clone(v),
-                                        max_layers: state.visible_layers,
-                                        max_dim: 2048,
-                                    };
-                                }
+                            if state.vinyl.is_some() {
+                                state.rendered_layers = state.visible_layers;
+                                state.rendering = false;
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

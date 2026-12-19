@@ -893,7 +893,10 @@ dependencies = [
 name = "forza-painter-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "image",
+ "serde",
+ "serde_json",
  "windows-sys 0.59.0",
 ]
 

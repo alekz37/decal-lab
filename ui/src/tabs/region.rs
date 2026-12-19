@@ -114,7 +114,7 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.34, 300.0, 400.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 280.0);
     let card_outer_w = (left_w - 10.0).max(200.0);
 
     ui.horizontal_top(|ui| {
@@ -161,6 +161,7 @@ pub fn draw(
                             .selected_text(sel_label)
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
+                                widgets::compact_popup_spacing(ui);
                                 for (i, p) in profiles.iter().enumerate() {
                                     ui.selectable_value(&mut state.selected_profile_idx, i, &p.label);
                                 }

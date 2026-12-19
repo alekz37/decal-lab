@@ -1,9 +1,11 @@
 use crate::image_util;
+use crate::json_renderer::ParsedVinylJson;
 use crate::theme::{semibold_font, Theme, SHELL_GAP, SPLIT_GAP};
 use crate::widgets;
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, StrokeKind, TextureHandle, Ui, Vec2};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct ImageEntry {
@@ -85,6 +87,10 @@ pub struct GenerateState {
     pub subject_status: String,
     pub preview_texture: Option<TextureHandle>,
     pub preview_overlay_texture: Option<TextureHandle>,
+    pub preview_vinyl: Option<Arc<ParsedVinylJson>>,
+    pub preview_vinyl_for: Option<String>,
+    pub preview_vinyl_mtime: Option<std::time::SystemTime>,
+    pub showing_live_preview: bool,
     pub preview_label: String,
     pub last_generated_json: Option<String>,
     pub preview_bg: widgets::PreviewBgMode,
@@ -111,6 +117,10 @@ impl Default for GenerateState {
             subject_status: "Select an image to detect subject".to_string(),
             preview_texture: None,
             preview_overlay_texture: None,
+            preview_vinyl: None,
+            preview_vinyl_for: None,
+            preview_vinyl_mtime: None,
+            showing_live_preview: false,
             preview_label: String::new(),
             last_generated_json: None,
             preview_bg: widgets::PreviewBgMode::Checker,
@@ -286,7 +296,7 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.40, 360.0, 470.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
     let scroll_bar_reserve = 10.0;
     let card_outer_w = (left_w - scroll_bar_reserve).max(200.0);
 
@@ -429,6 +439,10 @@ pub fn draw(
                                                 state.selected_image = None;
                                                 state.preview_texture = None;
                                                 state.preview_overlay_texture = None;
+                                                state.preview_vinyl = None;
+                                                state.preview_vinyl_for = None;
+                                                state.preview_vinyl_mtime = None;
+                                                state.showing_live_preview = false;
                                                 state.preview_label.clear();
                                                 state.subject_status =
                                                     "Select an image to detect subject".to_string();
@@ -486,6 +500,7 @@ pub fn draw(
                                     .selected_text(sel_label)
                                     .width(ui.available_width())
                                     .show_ui(ui, |ui| {
+                                        widgets::compact_popup_spacing(ui);
                                         for (i, prof) in state.settings.iter().enumerate() {
                                             ui.selectable_value(
                                                 &mut state.selected_profile_idx,
@@ -538,6 +553,7 @@ pub fn draw(
                                         .selected_text(gpu_label)
                                         .width(combo_w)
                                         .show_ui(ui, |ui| {
+                                            widgets::compact_popup_spacing(ui);
                                             if ui
                                                 .selectable_label(
                                                     state.selected_gpu_key.is_empty(),
@@ -634,7 +650,7 @@ pub fn draw(
                                     ui.allocate_new_ui(
                                         egui::UiBuilder::new()
                                             .max_rect(seg_rect)
-                                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                         |ui| {
                                             if widgets::segmented_control(
                                                 ui,
@@ -737,12 +753,18 @@ pub fn draw(
                                     });
 
                                     ui.add_space(6.0);
-                                    widgets::wrapped_checkbox(
+                                    if widgets::wrapped_checkbox(
                                         ui,
                                         theme,
                                         &mut state.subject_show_overlay,
                                         "Show subject overlay in preview",
-                                    );
+                                    )
+                                    .changed()
+                                    {
+                                        if state.subject_show_overlay {
+                                            state.showing_live_preview = false;
+                                        }
+                                    }
                                     ui.add_space(6.0);
 
                                     ui.label(
@@ -980,6 +1002,7 @@ pub fn draw(
                                                     .selected_text(&state.custom.preprocess_mode)
                                                     .width(half_w)
                                                     .show_ui(ui, |ui| {
+                                                        widgets::compact_popup_spacing(ui);
                                                         for pm in ["none", "luma_band"] {
                                                             ui.selectable_value(
                                                                 &mut state.custom.preprocess_mode,
@@ -1028,6 +1051,7 @@ pub fn draw(
                                                     )
                                                     .width(half_w)
                                                     .show_ui(ui, |ui| {
+                                                        widgets::compact_popup_spacing(ui);
                                                         for (val, label) in [
                                                             ("dynamic", "Dynamic (All Primitives)"),
                                                             ("solid_dynamic", "Solid Dynamic (No Gradients)"),
@@ -1071,6 +1095,7 @@ pub fn draw(
                                                     .selected_text(batch_disp)
                                                     .width(half_w)
                                                     .show_ui(ui, |ui| {
+                                                        widgets::compact_popup_spacing(ui);
                                                         for (val, label) in [
                                                             ("0", "Auto (1-12)"),
                                                             ("1", "1 (Sequential / Max quality)"),
@@ -1219,12 +1244,12 @@ pub fn draw(
                         .font(semibold_font(13.0))
                         .color(theme.text_primary),
                 );
-                if !state.preview_label.is_empty() {
+                if !state.preview_label.is_empty() && inner_rect.width() >= 480.0 {
                     widgets::truncated_badge_pill(
                         ui,
                         theme,
                         &state.preview_label,
-                        (inner_rect.width() * 0.34).clamp(80.0, 220.0),
+                        (inner_rect.width() * 0.30).clamp(64.0, 220.0),
                         theme.text_muted,
                     );
                 }
@@ -1278,7 +1303,14 @@ pub fn draw(
                 StrokeKind::Inside,
             );
 
-            let active_tex = if state.subject_focus_enabled && state.subject_show_overlay {
+            let show_vector = !generation_running
+                && state.showing_live_preview
+                && state.preview_vinyl.is_some();
+            let active_tex = if !generation_running
+                && !state.showing_live_preview
+                && state.subject_focus_enabled
+                && state.subject_show_overlay
+            {
                 state
                     .preview_overlay_texture
                     .as_ref()
@@ -1286,7 +1318,7 @@ pub fn draw(
             } else {
                 state.preview_texture.as_ref()
             };
-            if active_tex.is_some() && stage_resp.hovered() {
+            if (show_vector || active_tex.is_some()) && stage_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if stage_resp.clicked()
@@ -1296,14 +1328,35 @@ pub fn draw(
                     actions.push(GenerateAction::OpenInGamePreview(p.clone()));
                 }
             }
-            if let Some(tex) = active_tex {
+            if show_vector {
+                if let Some(vinyl) = &state.preview_vinyl {
+                    let cw = vinyl.width.max(1) as f32;
+                    let ch = vinyl.height.max(1) as f32;
+                    let pad = 12.0;
+                    let max_w = (stage_rect.width() - pad * 2.0).max(10.0);
+                    let max_h = (stage_rect.height() - pad * 2.0).max(10.0);
+                    let scale = (max_w / cw).min(max_h / ch);
+                    let draw_size = Vec2::new(cw * scale, ch * scale);
+                    let origin = egui::Rect::from_center_size(stage_rect.center(), draw_size).min;
+                    crate::json_renderer::paint_vinyl_vector(
+                        &painter,
+                        vinyl,
+                        vinyl.shapes.len(),
+                        origin,
+                        scale,
+                    );
+                }
+            } else if let Some(tex) = active_tex {
                 let img_size = tex.size_vec2();
                 let pad = 12.0;
                 let max_w = (stage_rect.width() - pad * 2.0).max(10.0);
                 let max_h = (stage_rect.height() - pad * 2.0).max(10.0);
                 let scale = (max_w / img_size.x.max(1.0)).min(max_h / img_size.y.max(1.0));
                 let draw_size = img_size * scale;
-                let img_rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
+                let img_rect = crate::image_util::snap_rect_to_pixels(
+                    egui::Rect::from_center_size(stage_rect.center(), draw_size),
+                    ui.ctx().pixels_per_point(),
+                );
                 painter.image(
                     tex.id(),
                     img_rect,

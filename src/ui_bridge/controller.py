@@ -96,7 +96,7 @@ from version import APP_DISPLAY_NAME, __version__, app_title
 
 
 _PREVIEW_CACHE_LIMIT = 24
-_PREVIEW_BOUNDS = (720, 720)
+_PREVIEW_BOUNDS = (1280, 1280)
 
 
 def _is_generation_stopped(ctrl: Any) -> bool:

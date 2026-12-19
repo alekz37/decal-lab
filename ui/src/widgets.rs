@@ -132,16 +132,35 @@ pub fn modal_frame(theme: &Theme) -> Frame {
 }
 
 /// Computes uniform left/right split-column widths across every tab.
+/// Strictly guarantees `left_w + SPLIT_GAP + right_w <= total_w` even on tiny windows.
 pub fn split_column_widths(
     total_w: f32,
     left_ratio: f32,
     min_left: f32,
     max_left: f32,
 ) -> (f32, f32) {
-    let left_w = (total_w * left_ratio)
-        .clamp(min_left, max_left)
-        .min((total_w - SPLIT_GAP - 220.0).max(min_left));
-    let right_w = (total_w - left_w - SPLIT_GAP).max(200.0);
+    let avail = (total_w - SPLIT_GAP).max(2.0);
+    let min_right = (avail * 0.38).clamp(180.0, 260.0).min(avail * 0.5);
+    let eff_max_left = max_left.min((avail - min_right).max(1.0));
+    let eff_min_left = min_left.min(eff_max_left);
+    let left_w = (total_w * left_ratio).clamp(eff_min_left, eff_max_left);
+    let right_w = (avail - left_w).max(1.0);
+    (left_w, right_w)
+}
+
+/// Responsive split-column sizing shared by all tabs:
+/// - Wide (`>= 1200px`): exact `1/3` left, `2/3` right.
+/// - Medium (`760..1200px`): smoothly widens left column up to `48%` so controls never get crushed.
+/// - Very narrow (`< 760px`): proportional split with zero horizontal overflow.
+pub fn responsive_split_widths(total_w: f32, min_left: f32) -> (f32, f32) {
+    let avail = (total_w - SPLIT_GAP).max(2.0);
+    let t = ((1200.0 - total_w) / (1200.0 - 760.0)).clamp(0.0, 1.0);
+    let ratio = (1.0 / 3.0) + t * (0.48 - 1.0 / 3.0);
+    let min_right = (avail * 0.42).clamp(180.0, 320.0).min(avail * 0.52);
+    let max_left = (avail - min_right).max(avail * 0.48);
+    let eff_min_left = min_left.min(max_left);
+    let left_w = (total_w * ratio).clamp(eff_min_left, max_left);
+    let right_w = (avail - left_w).max(1.0);
     (left_w, right_w)
 }
 
@@ -1080,6 +1099,14 @@ pub fn segmented_control_width<T>(ui: &Ui, options: &[(T, &str)]) -> f32 {
     w
 }
 
+/// Tightens vertical row spacing inside ComboBox/dropdown popup lists.
+pub fn compact_popup_spacing(ui: &mut Ui) {
+    let s = ui.spacing_mut();
+    s.item_spacing.y = 2.5;
+    s.button_padding = Vec2::new(8.0, 3.0);
+    s.interact_size.y = 22.0;
+}
+
 /// Segmented control rendered strictly left-to-right (`1 2 3 4`).
 pub fn segmented_control<T: Copy + PartialEq>(
     ui: &mut Ui,
@@ -1096,11 +1123,38 @@ pub fn segmented_control<T: Copy + PartialEq>(
         .corner_radius(CornerRadius::same(RADIUS_CONTROL as u8))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // Compute the compact button height up front so `Layout::left_to_right(Center)`
+            // stays strictly LTR (even inside a right-to-left parent) without stretching vertically.
+            let font = semibold_font(11.8);
+            let btn_h = options
+                .iter()
+                .map(|(_, text)| {
+                    ui.painter()
+                        .layout_no_wrap((*text).to_string(), font.clone(), theme.text_secondary)
+                        .size()
+                        .y
+                })
+                .fold(0.0_f32, f32::max)
+                + 7.0;
+            let total_w: f32 = options
+                .iter()
+                .enumerate()
+                .map(|(i, (_, text))| {
+                    ui.painter()
+                        .layout_no_wrap((*text).to_string(), font.clone(), theme.text_secondary)
+                        .size()
+                        .x
+                        + 18.0
+                        + if i + 1 < options.len() { 2.0 } else { 0.0 }
+                })
+                .sum();
+            ui.allocate_ui_with_layout(
+                Vec2::new(total_w, btn_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (val, text) in options {
                     let is_active = *selected == *val;
-                    let font = semibold_font(11.8);
                     let fg = if is_active {
                         Color32::WHITE
                     } else {
@@ -1109,7 +1163,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
                     let galley = ui
                         .painter()
                         .layout_no_wrap((*text).to_string(), font.clone(), fg);
-                    let desired = galley.size() + Vec2::new(18.0, 9.0);
+                    let desired = galley.size() + Vec2::new(18.0, 7.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
                     let cr = CornerRadius::same(8);
                     if is_active {
@@ -1132,7 +1186,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
                         rect.center(),
                         Align2::CENTER_CENTER,
                         *text,
-                        font,
+                        font.clone(),
                         if !is_active && resp.hovered() {
                             theme.text_primary
                         } else {
@@ -1147,7 +1201,8 @@ pub fn segmented_control<T: Copy + PartialEq>(
                         changed = true;
                     }
                 }
-            });
+                },
+            );
         });
     changed
 }
@@ -1627,5 +1682,67 @@ pub fn progress_bar(ui: &mut Ui, theme: &Theme, pct_0_to_100: f32, width: f32, h
         let fill_w = (rect.width() * frac).max(height.min(rect.width()));
         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
         ui.painter().rect_filled(fill_rect, cr, theme.accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responsive_split_is_one_third_two_thirds_on_wide_screens() {
+        for &w in &[1200.0_f32, 1320.0, 1440.0, 1920.0, 2560.0] {
+            let (l, r) = responsive_split_widths(w, 300.0);
+            assert!((l / w - 1.0 / 3.0).abs() < 0.01, "w={w} left={l}");
+            assert!((l + SPLIT_GAP + r - w).abs() < 0.05, "w={w} sum={}", l + SPLIT_GAP + r);
+            assert!(r > l * 1.9, "w={w} right={r} left={l}");
+        }
+    }
+
+    #[test]
+    fn responsive_split_protects_left_controls_on_medium_windows() {
+        let (l_1020, r_1020) = responsive_split_widths(1020.0, 300.0);
+        assert!(l_1020 >= 390.0, "expected >=390px left at 1020w, got {l_1020}");
+        assert!(r_1020 >= 580.0, "expected >=580px right at 1020w, got {r_1020}");
+
+        let (l_900, r_900) = responsive_split_widths(900.0, 300.0);
+        assert!(l_900 >= 380.0, "expected >=380px left at 900w, got {l_900}");
+        assert!(r_900 >= 480.0, "expected >=480px right at 900w, got {r_900}");
+    }
+
+    #[test]
+    fn responsive_split_never_overflows_at_any_width() {
+        for w_int in (320..=2560).step_by(20) {
+            let w = w_int as f32;
+            for &min_l in &[260.0_f32, 280.0, 300.0] {
+                let (l, r) = responsive_split_widths(w, min_l);
+                assert!(l.is_finite() && r.is_finite(), "non-finite at w={w}");
+                assert!(l > 0.0 && r > 0.0, "non-positive at w={w}: l={l} r={r}");
+                assert!(
+                    l + SPLIT_GAP + r <= w + 0.05,
+                    "overflow at w={w} min_l={min_l}: {l}+{SPLIT_GAP}+{r}={}",
+                    l + SPLIT_GAP + r
+                );
+                let (sl, sr) = split_column_widths(w, 1.0 / 3.0, min_l, (w * 0.34).max(min_l));
+                assert!(
+                    sl + SPLIT_GAP + sr <= w + 0.05,
+                    "split_column_widths overflow at w={w}: {sl}+{SPLIT_GAP}+{sr}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn responsive_split_transitions_smoothly_without_jumps() {
+        let mut prev_l: Option<f32> = None;
+        for w_int in (600..=1400).step_by(10) {
+            let w = w_int as f32;
+            let (l, _r) = responsive_split_widths(w, 300.0);
+            if let Some(pl) = prev_l {
+                let delta = (l - pl).abs();
+                assert!(delta < 12.0, "jump of {delta}px at w={w} (prev={pl}, cur={l})");
+            }
+            prev_l = Some(l);
+        }
     }
 }

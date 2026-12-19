@@ -202,7 +202,7 @@ pub fn draw(
 
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.42, 340.0, 480.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
     let card_outer_w = (left_w - 10.0).max(200.0);
 
     ui.horizontal_top(|ui| {
@@ -251,6 +251,7 @@ pub fn draw(
                                     .selected_text(sel_lbl)
                                     .width(180.0)
                                     .show_ui(ui, |ui| {
+                                        widgets::compact_popup_spacing(ui);
                                         for (i, (_, label)) in state.scripts.iter().enumerate() {
                                             ui.selectable_value(&mut state.selected_script_idx, i, label);
                                         }
@@ -294,6 +295,7 @@ pub fn draw(
                                     .selected_text(sel_lbl)
                                     .width(ui.available_width())
                                     .show_ui(ui, |ui| {
+                                        widgets::compact_popup_spacing(ui);
                                         for (i, f) in state.fonts.iter().enumerate() {
                                             if ui.selectable_value(&mut state.selected_font_idx, i, &f.label).clicked() {
                                                 state.custom_font_path.clear();
@@ -325,6 +327,7 @@ pub fn draw(
                                     egui::ComboBox::from_id_salt("txt_preset")
                                         .selected_text(p_lbl)
                                         .show_ui(ui, |ui| {
+                                            widgets::compact_popup_spacing(ui);
                                             for (i, p) in state.presets.iter().enumerate() {
                                                 ui.selectable_value(&mut state.selected_preset_idx, i, &p.label);
                                             }
@@ -344,6 +347,7 @@ pub fn draw(
                                     })
                                     .width(90.0)
                                     .show_ui(ui, |ui| {
+                                        widgets::compact_popup_spacing(ui);
                                         for m in ["", "rectangles", "ellipses", "circles"] {
                                             let lbl = if m.is_empty() { "preset" } else { m };
                                             ui.selectable_value(&mut state.shape_mode, m.to_string(), lbl);

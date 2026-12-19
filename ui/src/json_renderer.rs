@@ -5,7 +5,8 @@
 //! Equations mirror `src/region_painter/preview_renderer.py::_make_shape_alpha_f32` and
 //! `shape_pixel_bbox` (Constitution Principle I: ellipse angle `(-90 + rot_deg)` with `(h, w)` axes).
 
-use egui::ColorImage;
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape};
 use serde_json::Value;
 use std::path::Path;
 
@@ -514,6 +515,367 @@ pub fn render_vinyl_to_color_image(
     ColorImage::from_rgba_unmultiplied([pw, ph], &out)
 }
 
+#[inline]
+fn srgb_premul(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    match a {
+        0 => Color32::TRANSPARENT,
+        255 => Color32::from_rgba_premultiplied(r, g, b, 255),
+        _ => {
+            let af = a as f32 / 255.0;
+            Color32::from_rgba_premultiplied(
+                (r as f32 * af).round() as u8,
+                (g as f32 * af).round() as u8,
+                (b as f32 * af).round() as u8,
+                a,
+            )
+        }
+    }
+}
+
+#[inline]
+fn push_mesh_vertex(mesh: &mut Mesh, pos: Pos2, color: Color32) -> u32 {
+    let idx = mesh.vertices.len() as u32;
+    mesh.vertices.push(Vertex {
+        pos,
+        uv: WHITE_UV,
+        color,
+    });
+    idx
+}
+
+#[inline]
+fn push_convex_poly(mesh: &mut Mesh, pts: &[Pos2], color: Color32) {
+    if pts.len() < 3 {
+        return;
+    }
+    let base = push_mesh_vertex(mesh, pts[0], color);
+    let mut prev = push_mesh_vertex(mesh, pts[1], color);
+    for &p in &pts[2..] {
+        let cur = push_mesh_vertex(mesh, p, color);
+        mesh.indices.extend_from_slice(&[base, prev, cur]);
+        prev = cur;
+    }
+}
+
+#[inline]
+fn push_solid_rect(mesh: &mut Mesh, rect: Rect, color: Color32) {
+    let tl = push_mesh_vertex(mesh, rect.left_top(), color);
+    let tr = push_mesh_vertex(mesh, rect.right_top(), color);
+    let br = push_mesh_vertex(mesh, rect.right_bottom(), color);
+    let bl = push_mesh_vertex(mesh, rect.left_bottom(), color);
+    mesh.indices.extend_from_slice(&[tl, tr, br, tl, br, bl]);
+}
+
+#[inline]
+fn map_uv_to_screen(
+    u: f32,
+    v: f32,
+    cx: f32,
+    cy: f32,
+    hw: f32,
+    hh: f32,
+    skew: f32,
+    sin_t: f32,
+    cos_t: f32,
+    origin: Pos2,
+    scale: f32,
+) -> Pos2 {
+    let ly = v * hh;
+    let lx = u * hw + skew * ly;
+    let dx = lx * cos_t - ly * sin_t;
+    let dy = lx * sin_t + ly * cos_t;
+    Pos2::new(origin.x + (cx + dx) * scale, origin.y + (cy + dy) * scale)
+}
+
+#[inline]
+fn arc_segments(radius_px: f32, quarter: bool) -> usize {
+    let target = if quarter {
+        (radius_px * 0.35).clamp(8.0, 32.0)
+    } else {
+        (radius_px * 0.65).clamp(16.0, 96.0)
+    };
+    target.round() as usize
+}
+
+/// Builds a single GPU-tessellated `egui::Mesh` for the given FH6 vinyl shapes in screen space.
+/// All curves adaptively tessellate against `scale` so edges remain razor-sharp at any zoom.
+pub fn build_vinyl_vector_mesh(
+    vinyl: &ParsedVinylJson,
+    max_layers: usize,
+    origin: Pos2,
+    scale: f32,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+    let limit = max_layers.min(vinyl.shapes.len());
+    mesh.vertices.reserve(limit.saturating_mul(6).min(120_000));
+    mesh.indices.reserve(limit.saturating_mul(12).min(240_000));
+
+    let bg_rect = Rect::from_min_size(
+        origin,
+        egui::vec2(vinyl.width.max(1) as f32 * scale, vinyl.height.max(1) as f32 * scale),
+    );
+    if vinyl.bg[3] > 0 {
+        let bg_col = srgb_premul(vinyl.bg[0], vinyl.bg[1], vinyl.bg[2], vinyl.bg[3]);
+        push_solid_rect(&mut mesh, bg_rect, bg_col);
+    }
+
+    let mut poly: Vec<Pos2> = Vec::with_capacity(96);
+    for sh in &vinyl.shapes[..limit] {
+        if sh.a == 0 {
+            continue;
+        }
+        let col = srgb_premul(sh.r, sh.g, sh.b, sh.a);
+        let cx = sh.x;
+        let cy = sh.y;
+        let hw = sh.w.abs() * 0.5;
+        let hh = sh.h.abs() * 0.5;
+        let skew = if sh.shape_type == 68 || sh.shape_type == 16 {
+            0.0
+        } else {
+            sh.skew
+        };
+
+        match sh.shape_type {
+            // Axis-aligned rectangle
+            1 => {
+                let rect = Rect::from_center_size(
+                    Pos2::new(origin.x + cx * scale, origin.y + cy * scale),
+                    egui::vec2(sh.w.abs() * scale, sh.h.abs() * scale),
+                );
+                push_solid_rect(&mut mesh, rect, col);
+            }
+            // FH6 rotated ellipse (angle = -90 + rot_deg, rx = h, ry = w)
+            16 => {
+                let rx = sh.h.abs().max(1e-3);
+                let ry = sh.w.abs().max(1e-3);
+                let segs = arc_segments(rx.max(ry) * scale, false);
+                let (sin_t, cos_t) = (-90.0_f32 + sh.rot_deg).to_radians().sin_cos();
+                let center_idx = push_mesh_vertex(
+                    &mut mesh,
+                    Pos2::new(origin.x + cx * scale, origin.y + cy * scale),
+                    col,
+                );
+                let first_ring = mesh.vertices.len() as u32;
+                let step = std::f32::consts::TAU / segs as f32;
+                for i in 0..segs {
+                    let (sa, ca) = (i as f32 * step).sin_cos();
+                    let xr = rx * ca;
+                    let yr = ry * sa;
+                    let dx = xr * cos_t - yr * sin_t;
+                    let dy = xr * sin_t + yr * cos_t;
+                    push_mesh_vertex(
+                        &mut mesh,
+                        Pos2::new(origin.x + (cx + dx) * scale, origin.y + (cy + dy) * scale),
+                        col,
+                    );
+                }
+                for i in 0..segs as u32 {
+                    let next = (i + 1) % segs as u32;
+                    mesh.indices.extend_from_slice(&[
+                        center_idx,
+                        first_ring + i,
+                        first_ring + next,
+                    ]);
+                }
+            }
+            // Rotated / skewed rectangle
+            2 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let pts = [
+                    map_uv_to_screen(-1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(-1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                ];
+                push_convex_poly(&mut mesh, &pts, col);
+            }
+            // Isosceles triangle: |u| <= 0.5 * (v + 1)
+            4 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let pts = [
+                    map_uv_to_screen(0.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(-1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                ];
+                push_convex_poly(&mut mesh, &pts, col);
+            }
+            // Semicircle: t = 0.5*(v+1) >= 0, u^2 + t^2 <= 1
+            32 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let segs = arc_segments(hw.max(hh) * scale, false) / 2;
+                let segs = segs.max(8);
+                poly.clear();
+                poly.push(map_uv_to_screen(0.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale));
+                for i in 0..=segs {
+                    let a = std::f32::consts::PI * (i as f32 / segs as f32);
+                    let u = a.cos();
+                    let v = 2.0 * a.sin() - 1.0;
+                    poly.push(map_uv_to_screen(u, v, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale));
+                }
+                push_convex_poly(&mut mesh, &poly, col);
+            }
+            // Right triangle: v >= u
+            64 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let pts = [
+                    map_uv_to_screen(-1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    map_uv_to_screen(-1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                ];
+                push_convex_poly(&mut mesh, &pts, col);
+            }
+            // Quarter circle: (u+1)^2 + (v+1)^2 <= 4
+            65 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let segs = arc_segments(hw.max(hh) * scale, true);
+                poly.clear();
+                poly.push(map_uv_to_screen(-1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale));
+                for i in 0..=segs {
+                    let a = std::f32::consts::FRAC_PI_2 * (i as f32 / segs as f32);
+                    let u = -1.0 + 2.0 * a.cos();
+                    let v = -1.0 + 2.0 * a.sin();
+                    poly.push(map_uv_to_screen(u, v, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale));
+                }
+                push_convex_poly(&mut mesh, &poly, col);
+            }
+            // Concave corner: (u-1)^2 + (v+1)^2 >= 4 inside [-1, 1]^2
+            // Triangulated as a clean fan from the solid opposite corner (-1, 1).
+            66 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let segs = arc_segments(hw.max(hh) * scale, true);
+                let anchor_idx = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(-1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    col,
+                );
+                let mut prev_idx = None;
+                for i in 0..=segs {
+                    let a = std::f32::consts::FRAC_PI_2
+                        + std::f32::consts::FRAC_PI_2 * (i as f32 / segs as f32);
+                    let u = 1.0 + 2.0 * a.cos();
+                    let v = -1.0 + 2.0 * a.sin();
+                    let idx = push_mesh_vertex(
+                        &mut mesh,
+                        map_uv_to_screen(u, v, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                        col,
+                    );
+                    if let Some(p) = prev_idx {
+                        mesh.indices.extend_from_slice(&[anchor_idx, p, idx]);
+                    }
+                    prev_idx = Some(idx);
+                }
+            }
+            // Quarter arc: 1.6889 <= (u+1)^2 + (v+1)^2 <= 4
+            67 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let segs = arc_segments(hw.max(hh) * scale, true);
+                let r_in = 1.6889_f32.sqrt();
+                let r_out = 2.0_f32;
+                let mut prev_pair: Option<(u32, u32)> = None;
+                for i in 0..=segs {
+                    let a = std::f32::consts::FRAC_PI_2 * (i as f32 / segs as f32);
+                    let (sa, ca) = a.sin_cos();
+                    let pi = push_mesh_vertex(
+                        &mut mesh,
+                        map_uv_to_screen(-1.0 + r_in * ca, -1.0 + r_in * sa, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                        col,
+                    );
+                    let po = push_mesh_vertex(
+                        &mut mesh,
+                        map_uv_to_screen(-1.0 + r_out * ca, -1.0 + r_out * sa, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                        col,
+                    );
+                    if let Some((prev_i, prev_o)) = prev_pair {
+                        mesh.indices.extend_from_slice(&[prev_i, prev_o, po, prev_i, po, pi]);
+                    }
+                    prev_pair = Some((pi, po));
+                }
+            }
+            // Radial soft gradient: alpha_mult = (1 - sqrt(u^2 + v^2)).clamp(0, 1)
+            68 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let segs = arc_segments(hw.max(hh) * scale, false);
+                let transparent = Color32::TRANSPARENT;
+                let center_idx = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(0.0, 0.0, cx, cy, hw, hh, 0.0, sin_t, cos_t, origin, scale),
+                    col,
+                );
+                let first_ring = mesh.vertices.len() as u32;
+                let step = std::f32::consts::TAU / segs as f32;
+                for i in 0..segs {
+                    let (sa, ca) = (i as f32 * step).sin_cos();
+                    push_mesh_vertex(
+                        &mut mesh,
+                        map_uv_to_screen(ca, sa, cx, cy, hw, hh, 0.0, sin_t, cos_t, origin, scale),
+                        transparent,
+                    );
+                }
+                for i in 0..segs as u32 {
+                    let next = (i + 1) % segs as u32;
+                    mesh.indices.extend_from_slice(&[
+                        center_idx,
+                        first_ring + i,
+                        first_ring + next,
+                    ]);
+                }
+            }
+            // Linear soft gradient: alpha_mult = (0.5 * (1 - v)).clamp(0, 1)
+            69 => {
+                let (sin_t, cos_t) = sh.rot_deg.to_radians().sin_cos();
+                let transparent = Color32::TRANSPARENT;
+                let tl = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(-1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    col,
+                );
+                let tr = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(1.0, -1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    col,
+                );
+                let br = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    transparent,
+                );
+                let bl = push_mesh_vertex(
+                    &mut mesh,
+                    map_uv_to_screen(-1.0, 1.0, cx, cy, hw, hh, skew, sin_t, cos_t, origin, scale),
+                    transparent,
+                );
+                mesh.indices.extend_from_slice(&[tl, tr, br, tl, br, bl]);
+            }
+            _ => {}
+        }
+    }
+
+    mesh
+}
+
+/// Paints `vinyl` directly as crisp, zoom-independent GPU-tessellated vector geometry
+/// clipped strictly to the vinyl canvas rectangle.
+pub fn paint_vinyl_vector(
+    painter: &Painter,
+    vinyl: &ParsedVinylJson,
+    max_layers: usize,
+    origin: Pos2,
+    scale: f32,
+) {
+    let bounds = Rect::from_min_size(
+        origin,
+        egui::vec2(
+            vinyl.width.max(1) as f32 * scale,
+            vinyl.height.max(1) as f32 * scale,
+        ),
+    );
+    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(bounds));
+    let mesh = build_vinyl_vector_mesh(vinyl, max_layers, origin, scale);
+    if !mesh.indices.is_empty() {
+        clipped.add(Shape::mesh(mesh));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,5 +1032,46 @@ mod tests {
             let changed = img.pixels.iter().any(|p| p.r() > 25);
             assert!(changed, "primitive type {st} produced no visible pixels");
         }
+    }
+
+    #[test]
+    fn vector_mesh_tessellates_every_fh6_shape_with_valid_indices() {
+        let all_types = [1u16, 2, 4, 16, 32, 64, 65, 66, 67, 68, 69];
+        let shapes: Vec<VinylShape> = all_types
+            .iter()
+            .map(|&st| VinylShape {
+                shape_type: st,
+                r: 220,
+                g: 120,
+                b: 60,
+                a: 200,
+                x: 50.0,
+                y: 50.0,
+                w: 40.0,
+                h: 30.0,
+                rot_deg: 20.0,
+                skew: 0.25,
+            })
+            .collect();
+        let vinyl = ParsedVinylJson {
+            width: 100,
+            height: 100,
+            bg: [10, 10, 10, 255],
+            shapes,
+        };
+        let mesh = build_vinyl_vector_mesh(&vinyl, vinyl.shapes.len(), Pos2::ZERO, 4.0);
+        assert!(!mesh.vertices.is_empty());
+        assert!(!mesh.indices.is_empty());
+        assert_eq!(mesh.indices.len() % 3, 0);
+        let max_idx = mesh.vertices.len() as u32;
+        assert!(mesh.indices.iter().all(|&i| i < max_idx));
+    }
+
+    #[test]
+    fn srgb_premul_avoids_gamma_overbrightening() {
+        let c = srgb_premul(253, 255, 114, 53);
+        assert_eq!(c, Color32::from_rgba_premultiplied(53, 53, 24, 53));
+        assert_eq!(srgb_premul(10, 20, 30, 0), Color32::TRANSPARENT);
+        assert_eq!(srgb_premul(10, 20, 30, 255), Color32::from_rgba_premultiplied(10, 20, 30, 255));
     }
 }

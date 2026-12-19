@@ -320,7 +320,7 @@ def _compute_coverage(mask: np.ndarray, alpha: np.ndarray | None) -> float:
     return round(float(np.mean(mask >= 128)), 4)
 
 
-def _resize_for_preview(arr: np.ndarray, max_dim: int = 768) -> np.ndarray:
+def _resize_for_preview(arr: np.ndarray, max_dim: int = 1536) -> np.ndarray:
     h, w = arr.shape[:2]
     cur_max = max(h, w)
     if cur_max <= max_dim or cur_max <= 0:
@@ -331,7 +331,7 @@ def _resize_for_preview(arr: np.ndarray, max_dim: int = 768) -> np.ndarray:
     return cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
 
 
-def _encode_gray_png_data_url(mask: np.ndarray, max_dim: int = 768) -> str:
+def _encode_gray_png_data_url(mask: np.ndarray, max_dim: int = 1536) -> str:
     small = _resize_for_preview(mask, max_dim=max_dim)
     ok, buf = cv2.imencode(".png", small)
     if not ok:
@@ -340,7 +340,7 @@ def _encode_gray_png_data_url(mask: np.ndarray, max_dim: int = 768) -> str:
 
 
 def _build_overlay_data_url(
-    bgr: np.ndarray, mask: np.ndarray, max_dim: int = 768
+    bgr: np.ndarray, mask: np.ndarray, max_dim: int = 1536
 ) -> str:
     small_bgr = _resize_for_preview(bgr, max_dim=max_dim).astype(np.float32)
     sh, sw = small_bgr.shape[:2]

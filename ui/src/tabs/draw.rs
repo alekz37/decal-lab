@@ -291,7 +291,7 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.28, 260.0, 340.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 260.0);
     let card_outer_w = (left_w - 10.0).max(200.0);
 
     ui.horizontal_top(|ui| {

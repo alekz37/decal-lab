@@ -1,7 +1,7 @@
 use crate::image_util;
 use crate::theme::Theme;
 use crate::widgets;
-use egui::{Align2, Color32, ColorImage, Event, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Align2, Color32, ColorImage, Event, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SubjectTool {
@@ -24,6 +24,8 @@ pub struct SubjectModal {
     full_dirty: bool,
     dirty_rect: Option<[usize; 4]>, // [min_x, min_y, max_x, max_y] inclusive
     pub overlay_tex: Option<TextureHandle>,
+    pub loading: bool,
+    pub error: Option<String>,
     pub tool: SubjectTool,
     pub brush_size: f32,
     pub feather_px: u32,
@@ -63,6 +65,8 @@ impl Default for SubjectModal {
             full_dirty: true,
             dirty_rect: None,
             overlay_tex: None,
+            loading: false,
+            error: None,
             tool: SubjectTool::BrushAdd,
             brush_size: 32.0,
             feather_px: 4,
@@ -81,12 +85,14 @@ impl SubjectModal {
         self.open = true;
         self.image_path = path;
         self.image_texture = img_tex;
-        self.mask_w = 256;
-        self.mask_h = 256;
+        self.mask_w = 0;
+        self.mask_h = 0;
         self.mask.clear();
         self.overlay_rgba.clear();
         self.overlay_tex = None;
-        self.full_dirty = true;
+        self.loading = true;
+        self.error = None;
+        self.full_dirty = false;
         self.dirty_rect = None;
         self.drag_start = None;
         self.drag_curr = None;
@@ -95,30 +101,67 @@ impl SubjectModal {
         self.redo_stack.clear();
     }
 
-    pub fn load_mask_from_data_url(&mut self, data_url: &str) {
-        if let Some(bytes) = image_util::decode_data_url(data_url) {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                let gray = img.to_luma8();
-                if gray.width() == 0 || gray.height() == 0 {
-                    return;
-                }
-                self.mask_w = gray.width();
-                self.mask_h = gray.height();
-                self.mask = gray.into_raw();
-                let op = self.overlay_opacity;
-                self.overlay_rgba = self.mask.iter().map(|&m| mask_to_overlay_color(m, op)).collect();
-                self.undo_stack.clear();
-                self.redo_stack.clear();
-                self.drag_start = None;
-                self.drag_curr = None;
-                self.last_pt = None;
-                self.full_dirty = true;
-                self.dirty_rect = None;
-            }
+    pub fn has_valid_mask(&self) -> bool {
+        if self.mask_w == 0 || self.mask_h == 0 {
+            return false;
+        }
+        let expected = (self.mask_w as usize).saturating_mul(self.mask_h as usize);
+        expected > 0 && self.mask.len() == expected && self.overlay_rgba.len() == expected
+    }
+
+    pub fn set_loading(&mut self, loading: bool) {
+        self.loading = loading;
+        if loading {
+            self.error = None;
+            self.drag_start = None;
+            self.drag_curr = None;
+            self.last_pt = None;
         }
     }
 
+    pub fn set_error(&mut self, msg: String) {
+        self.loading = false;
+        self.error = Some(msg);
+        self.drag_start = None;
+        self.drag_curr = None;
+        self.last_pt = None;
+    }
+
+    pub fn load_mask_from_data_url(&mut self, data_url: &str) -> bool {
+        let Some(bytes) = image_util::decode_data_url(data_url) else {
+            return false;
+        };
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            return false;
+        };
+        let gray = img.to_luma8();
+        if gray.width() == 0 || gray.height() == 0 {
+            return false;
+        }
+        self.mask_w = gray.width();
+        self.mask_h = gray.height();
+        self.mask = gray.into_raw();
+        let op = self.overlay_opacity;
+        self.overlay_rgba = self.mask.iter().map(|&m| mask_to_overlay_color(m, op)).collect();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.drag_start = None;
+        self.drag_curr = None;
+        self.last_pt = None;
+        self.loading = false;
+        self.error = None;
+        self.full_dirty = true;
+        self.dirty_rect = None;
+        true
+    }
+
     fn rebuild_overlay_full(&mut self) {
+        if self.mask.is_empty() || self.mask_w == 0 || self.mask_h == 0 {
+            self.overlay_rgba.clear();
+            self.full_dirty = false;
+            self.dirty_rect = None;
+            return;
+        }
         if self.overlay_rgba.len() != self.mask.len() {
             self.overlay_rgba.resize(self.mask.len(), Color32::TRANSPARENT);
         }
@@ -138,6 +181,9 @@ impl SubjectModal {
     }
 
     fn push_undo(&mut self) {
+        if !self.has_valid_mask() {
+            return;
+        }
         if self.undo_stack.len() >= 20 {
             self.undo_stack.remove(0);
         }
@@ -146,6 +192,9 @@ impl SubjectModal {
     }
 
     fn paint_circle(&mut self, cx: i32, cy: i32, r: f32, val: u8) {
+        if !self.has_valid_mask() {
+            return;
+        }
         let ri = r.ceil() as i32;
         let r2 = r * r;
         let mw = self.mask_w as i32;
@@ -190,6 +239,9 @@ impl SubjectModal {
     }
 
     fn paint_rect(&mut self, a: [i32; 2], b: [i32; 2], val: u8) {
+        if !self.has_valid_mask() {
+            return;
+        }
         let x0 = a[0].min(b[0]).max(0);
         let x1 = a[0].max(b[0]).min(self.mask_w as i32 - 1);
         let y0 = a[1].min(b[1]).max(0);
@@ -211,6 +263,9 @@ impl SubjectModal {
     }
 
     fn paint_ellipse(&mut self, a: [i32; 2], b: [i32; 2], val: u8) {
+        if !self.has_valid_mask() {
+            return;
+        }
         let cx = (a[0] + b[0]) as f32 * 0.5;
         let cy = (a[1] + b[1]) as f32 * 0.5;
         let rx = ((a[0] - b[0]).abs() as f32 * 0.5).max(1.0);
@@ -249,7 +304,10 @@ impl SubjectModal {
         ((fg as f32 / self.mask.len() as f32) * 100.0).round() as u32
     }
 
-    fn ensure_overlay(&mut self, ctx: &egui::Context) -> &TextureHandle {
+    fn ensure_overlay(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+        if !self.has_valid_mask() {
+            return None;
+        }
         if self.full_dirty || self.overlay_tex.is_none() {
             let img = ColorImage {
                 size: [self.mask_w as usize, self.mask_h as usize],
@@ -259,23 +317,26 @@ impl SubjectModal {
             self.full_dirty = false;
             self.dirty_rect = None;
         } else if let Some([x0, y0, x1, y1]) = self.dirty_rect.take() {
-            let pw = x1 - x0 + 1;
-            let ph = y1 - y0 + 1;
             let w = self.mask_w as usize;
-            let mut sub_pixels = Vec::with_capacity(pw * ph);
-            for y in y0..=y1 {
-                let row = y * w;
-                sub_pixels.extend_from_slice(&self.overlay_rgba[row + x0..=row + x1]);
-            }
-            let sub_img = ColorImage {
-                size: [pw, ph],
-                pixels: sub_pixels,
-            };
-            if let Some(tex) = self.overlay_tex.as_mut() {
-                tex.set_partial([x0, y0], sub_img, TextureOptions::LINEAR);
+            let h = self.mask_h as usize;
+            if x0 <= x1 && y0 <= y1 && x1 < w && y1 < h {
+                let pw = x1 - x0 + 1;
+                let ph = y1 - y0 + 1;
+                let mut sub_pixels = Vec::with_capacity(pw * ph);
+                for y in y0..=y1 {
+                    let row = y * w;
+                    sub_pixels.extend_from_slice(&self.overlay_rgba[row + x0..=row + x1]);
+                }
+                let sub_img = ColorImage {
+                    size: [pw, ph],
+                    pixels: sub_pixels,
+                };
+                if let Some(tex) = self.overlay_tex.as_mut() {
+                    tex.set_partial([x0, y0], sub_img, TextureOptions::LINEAR);
+                }
             }
         }
-        self.overlay_tex.as_ref().unwrap()
+        self.overlay_tex.as_ref()
     }
 }
 
@@ -298,31 +359,21 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
     let screen = ctx.screen_rect();
-    let max_outer = screen.shrink(20.0);
-    let outer_w = 940.0_f32.min(max_outer.width());
-    let outer_h = 680.0_f32.min(max_outer.height());
-    let win_size = Vec2::new((outer_w - 36.0).max(320.0), (outer_h - 36.0).max(260.0));
 
-    egui::Area::new(egui::Id::new("subject_backdrop"))
-        .fixed_pos(Pos2::ZERO)
+    egui::Area::new(egui::Id::new("subject_modal_fs"))
+        .fixed_pos(screen.min)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.painter()
-                .rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 175));
-            ui.allocate_rect(screen, Sense::click());
-        });
-
-    egui::Window::new("Edit Subject Mask")
-        .id(egui::Id::new("subject_modal_win"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .title_bar(false)
-        .frame(widgets::modal_frame(theme))
-        .fixed_size(win_size)
-        .show(ctx, |ui: &mut Ui| {
-            ui.horizontal(|ui| {
+            ui.painter().rect_filled(screen, 0.0, theme.modal_bg);
+            let _ = ui.allocate_exact_size(screen.size(), Sense::click());
+            let inner_rect = screen.shrink2(Vec2::new(16.0, 12.0));
+            ui.allocate_new_ui(
+                egui::UiBuilder::new()
+                    .max_rect(inner_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(inner_rect);
+                    ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Edit Subject Selection")
                         .font(crate::theme::semibold_font(15.0))
@@ -335,10 +386,17 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                         .unwrap_or(&state.image_path);
                     widgets::truncated_badge_pill(ui, theme, base, 220.0, theme.text_muted);
                 }
+                let badge_text = if state.loading {
+                    "Loading...".to_string()
+                } else if state.has_valid_mask() {
+                    format!("{}% subject", state.coverage_pct())
+                } else {
+                    "No mask".to_string()
+                };
                 widgets::badge_pill(
                     ui,
                     theme,
-                    &format!("{}% subject", state.coverage_pct()),
+                    &badge_text,
                     theme.accent,
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -358,21 +416,22 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                     (SubjectTool::EllipseSub, "- Ellipse"),
                 ];
                 widgets::segmented_control(ui, theme, "subj_tool_seg", &tools, &mut state.tool);
-                if widgets::small_button(ui, theme, "Undo", !state.undo_stack.is_empty()).clicked() {
+                let can_edit = !state.loading && state.has_valid_mask();
+                if widgets::small_button(ui, theme, "Undo", can_edit && !state.undo_stack.is_empty()).clicked() {
                     if let Some(prev) = state.undo_stack.pop() {
                         state.redo_stack.push(state.mask.clone());
                         state.mask = prev;
                         state.rebuild_overlay_full();
                     }
                 }
-                if widgets::small_button(ui, theme, "Redo", !state.redo_stack.is_empty()).clicked() {
+                if widgets::small_button(ui, theme, "Redo", can_edit && !state.redo_stack.is_empty()).clicked() {
                     if let Some(next) = state.redo_stack.pop() {
                         state.undo_stack.push(state.mask.clone());
                         state.mask = next;
                         state.rebuild_overlay_full();
                     }
                 }
-                if widgets::small_button(ui, theme, "Invert", true).clicked() {
+                if widgets::small_button(ui, theme, "Invert", can_edit).clicked() {
                     state.push_undo();
                     for v in &mut state.mask {
                         *v = 255 - *v;
@@ -401,7 +460,7 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
             widgets::recessed_frame(theme).show(ui, |ui| {
                 let avail = Vec2::new(
                     ui.available_width().max(120.0),
-                    (ui.available_height() - 56.0).max(200.0),
+                    (ui.available_height() - 62.0).max(120.0),
                 );
                 let (stage_rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
                 let painter = ui.painter().with_clip_rect(stage_rect);
@@ -422,14 +481,45 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                     stage_rect
                 };
 
-                let overlay_id = state.ensure_overlay(ctx).id();
-                painter.image(
-                    overlay_id,
-                    img_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                let can_edit = !state.loading && state.has_valid_mask();
+                if let Some(overlay_tex) = state.ensure_overlay(ctx) {
+                    painter.image(
+                        overlay_tex.id(),
+                        img_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
 
+                if state.loading {
+                    painter.rect_filled(
+                        stage_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+                    );
+                    painter.text(
+                        stage_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Loading subject mask...",
+                        crate::theme::semibold_font(14.0),
+                        theme.text_primary,
+                    );
+                } else if let Some(err) = &state.error {
+                    painter.rect_filled(
+                        stage_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+                    );
+                    painter.text(
+                        stage_rect.center(),
+                        Align2::CENTER_CENTER,
+                        err,
+                        crate::theme::semibold_font(13.0),
+                        theme.coral,
+                    );
+                }
+
+                if can_edit {
                 let (mw, mh) = (state.mask_w as f32, state.mask_h as f32);
                 let to_px = |p: Pos2| -> [i32; 2] {
                     [
@@ -559,24 +649,32 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                         }
                     }
                 }
+                }
             });
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if widgets::small_button(ui, theme, "Redetect", true).clicked() {
+                let can_edit = !state.loading && state.has_valid_mask();
+                let has_path = !state.image_path.is_empty();
+                if widgets::small_button(ui, theme, "Redetect", !state.loading && has_path).clicked() {
                     action = SubjectAction::Redetect(state.image_path.clone());
                 }
-                if widgets::small_button(ui, theme, "Reset Auto", true).clicked() {
+                if widgets::small_button(ui, theme, "Reset Auto", !state.loading && has_path).clicked() {
                     action = SubjectAction::Reset(state.image_path.clone());
                 }
+                let dims_txt = if state.has_valid_mask() {
+                    format!("{}×{}", state.mask_w, state.mask_h)
+                } else {
+                    "—".to_string()
+                };
                 ui.label(
-                    RichText::new(format!("{}×{}", state.mask_w, state.mask_h))
+                    RichText::new(dims_txt)
                         .monospace()
                         .size(11.0)
                         .color(theme.text_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::primary_button(ui, theme, "Save Mask", true).clicked() {
+                    if widgets::primary_button(ui, theme, "Save Mask", can_edit && has_path).clicked() {
                         let mut rgba = Vec::with_capacity(state.mask.len() * 4);
                         for &m in &state.mask {
                             rgba.extend_from_slice(&[m, m, m, 255]);
@@ -599,10 +697,14 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                     }
                 });
             });
+                },
+            );
         });
 
     if close {
         state.open = false;
+        state.loading = false;
+        state.error = None;
         state.image_texture = None;
         state.overlay_tex = None;
         state.undo_stack.clear();
@@ -612,4 +714,61 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
         state.last_pt = None;
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_for_image_is_safe_before_mask_loads() {
+        let mut modal = SubjectModal::default();
+        modal.open_for_image("C:/img.png".to_string(), None);
+
+        assert!(modal.open);
+        assert!(modal.loading);
+        assert!(modal.error.is_none());
+        assert!(!modal.has_valid_mask());
+        assert_eq!(modal.coverage_pct(), 0);
+
+        // Must not panic or push empty undo snapshots before a mask arrives.
+        modal.push_undo();
+        assert!(modal.undo_stack.is_empty());
+        modal.paint_circle(10, 10, 8.0, 0);
+        modal.paint_rect([0, 0], [20, 20], 0);
+        modal.paint_ellipse([0, 0], [20, 20], 0);
+        modal.rebuild_overlay_full();
+
+        let ctx = egui::Context::default();
+        assert!(modal.ensure_overlay(&ctx).is_none());
+    }
+
+    #[test]
+    fn load_mask_and_error_transitions() {
+        let mut modal = SubjectModal::default();
+        modal.open_for_image("C:/img.png".to_string(), None);
+
+        // Invalid data URL must fail cleanly without clearing loading state into garbage.
+        assert!(!modal.load_mask_from_data_url("data:image/png;base64,!!!"));
+        assert!(!modal.has_valid_mask());
+
+        modal.set_error("boom".to_string());
+        assert!(!modal.loading);
+        assert_eq!(modal.error.as_deref(), Some("boom"));
+
+        // Valid 4x4 PNG mask clears error & loading and enables painting + undo.
+        let rgba = vec![255u8; 4 * 4 * 4];
+        let url = image_util::encode_rgba_png_data_url(4, 4, &rgba).expect("encode mask");
+        modal.set_loading(true);
+        assert!(modal.load_mask_from_data_url(&url));
+        assert!(!modal.loading);
+        assert!(modal.error.is_none());
+        assert!(modal.has_valid_mask());
+        assert_eq!(modal.coverage_pct(), 100);
+
+        modal.push_undo();
+        modal.paint_rect([0, 0], [1, 1], 0);
+        assert_eq!(modal.undo_stack.len(), 1);
+        assert_eq!(modal.coverage_pct(), 75);
+    }
 }

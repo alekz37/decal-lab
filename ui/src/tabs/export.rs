@@ -45,7 +45,7 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::split_column_widths(total_w, 0.40, 320.0, 440.0);
+    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
     let card_outer_w = (left_w - 10.0).max(200.0);
 
     ui.horizontal_top(|ui| {
@@ -303,8 +303,10 @@ pub fn draw(
                     let max_w = (stage_rect.width() - 24.0).max(10.0);
                     let max_h = (stage_rect.height() - 24.0).max(10.0);
                     let scale = (max_w / img_size.x.max(1.0)).min(max_h / img_size.y.max(1.0));
-                    let img_rect =
-                        egui::Rect::from_center_size(stage_rect.center(), img_size * scale);
+                    let img_rect = crate::image_util::snap_rect_to_pixels(
+                        egui::Rect::from_center_size(stage_rect.center(), img_size * scale),
+                        ui.ctx().pixels_per_point(),
+                    );
                     painter.image(
                         tex.id(),
                         img_rect,

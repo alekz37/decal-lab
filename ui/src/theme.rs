@@ -124,10 +124,10 @@ impl Theme {
             btn_bot_hover: Color32::from_rgb(0x1a, 0x1e, 0x28),
             btn_top_active: Color32::from_rgb(0x18, 0x1c, 0x25),
             btn_bot_active: Color32::from_rgb(0x22, 0x27, 0x34),
-            // Soft Apple/HTML blue accent
-            accent: Color32::from_rgb(0x28, 0x78, 0xf8),
-            accent_hover: Color32::from_rgb(0x3d, 0x89, 0xff),
-            accent_strong: Color32::from_rgb(0x16, 0x64, 0xe0),
+            // Calm, slightly desaturated steel-blue accent
+            accent: Color32::from_rgb(0x3a, 0x6d, 0xbd),
+            accent_hover: Color32::from_rgb(0x4b, 0x7e, 0xcc),
+            accent_strong: Color32::from_rgb(0x2b, 0x58, 0xa1),
             emerald: Color32::from_rgb(0x30, 0xd1, 0x58),
             amber: Color32::from_rgb(0xff, 0xd6, 0x0a),
             coral: Color32::from_rgb(0xff, 0x45, 0x3a),
@@ -171,9 +171,9 @@ impl Theme {
             btn_bot_hover: Color32::from_rgb(0x24, 0x28, 0x33),
             btn_top_active: Color32::from_rgb(0x22, 0x26, 0x30),
             btn_bot_active: Color32::from_rgb(0x2d, 0x33, 0x41),
-            accent: Color32::from_rgb(0x0a, 0x84, 0xff),
-            accent_hover: Color32::from_rgb(0x21, 0x92, 0xff),
-            accent_strong: Color32::from_rgb(0x00, 0x70, 0xe0),
+            accent: Color32::from_rgb(0x33, 0x71, 0xc2),
+            accent_hover: Color32::from_rgb(0x45, 0x82, 0xd1),
+            accent_strong: Color32::from_rgb(0x26, 0x5d, 0xa8),
             emerald: Color32::from_rgb(0x30, 0xd1, 0x58),
             amber: Color32::from_rgb(0xff, 0xd6, 0x0a),
             coral: Color32::from_rgb(0xff, 0x45, 0x3a),
@@ -267,9 +267,9 @@ impl Theme {
         ctx.set_visuals(visuals);
 
         let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
-        style.spacing.interact_size = egui::vec2(32.0, 28.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+        style.spacing.button_padding = egui::vec2(12.0, 4.0);
+        style.spacing.interact_size = egui::vec2(32.0, 24.0);
         style.spacing.window_margin = Margin::same(CARD_PAD);
         // Subtle, slim scrollbars matching the HTML UI
         style.spacing.scroll = egui::style::ScrollStyle::floating();
@@ -288,17 +288,20 @@ impl Theme {
         );
         style.text_styles.insert(
             TextStyle::Button,
-            FontId::new(12.5, FontFamily::Name(Arc::from(FONT_SEMIBOLD))),
+            FontId::new(13.0, FontFamily::Name(Arc::from(FONT_SEMIBOLD))),
         );
         style.text_styles.insert(
             TextStyle::Small,
-            FontId::new(11.5, FontFamily::Proportional),
+            FontId::new(12.0, FontFamily::Proportional),
         );
         style.text_styles.insert(
             TextStyle::Monospace,
-            FontId::new(11.5, FontFamily::Monospace),
+            FontId::new(12.0, FontFamily::Monospace),
         );
         ctx.set_style(style);
+        ctx.tessellation_options_mut(|t| {
+            t.round_text_to_pixels = true;
+        });
     }
 }
 
@@ -319,7 +322,9 @@ fn build_base_fonts() -> FontDefinitions {
     }
 
     let mut semibold_chain = Vec::new();
-    if let Ok(bytes) = std::fs::read(Path::new(r"C:\Windows\Fonts\segoeuib.ttf")) {
+    if let Ok(bytes) = std::fs::read(Path::new(r"C:\Windows\Fonts\seguisb.ttf"))
+        .or_else(|_| std::fs::read(Path::new(r"C:\Windows\Fonts\segoeuib.ttf")))
+    {
         fonts.font_data.insert(
             "win_semibold".to_string(),
             Arc::new(FontData::from_owned(bytes)),

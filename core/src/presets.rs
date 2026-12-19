@@ -1,5 +1,6 @@
 //! INI preset discovery, parsing, and atomic saving (parity with `src/generator_backend.py`).
 
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,18 @@ pub struct SettingProfile {
     pub label: String,
     pub description: String,
     pub values: HashMap<String, String>,
+}
+
+impl SettingProfile {
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "label": self.label,
+            "description": self.description,
+            "values": self.values,
+            "source": self.source,
+            "path": self.path.to_string_lossy(),
+        })
+    }
 }
 
 /// Parse key=value INI file ignoring comments and empty lines.
@@ -64,7 +77,19 @@ fn label_from_stem(stem: &str, source: &str) -> String {
 
 /// Discover all `.ini` profiles in `bundled_dir` (ignoring `_*.ini`).
 pub fn load_settings(bundled_dir: &Path) -> Vec<SettingProfile> {
-    let mut entries: Vec<PathBuf> = match fs::read_dir(bundled_dir) {
+    load_dir(bundled_dir, "bundled", 1)
+}
+
+/// Discover bundled `.ini` profiles followed by user `.ini` profiles.
+pub fn load_all_settings(bundled_dir: &Path, user_dir: &Path) -> Vec<SettingProfile> {
+    let mut out = load_dir(bundled_dir, "bundled", 1);
+    let start_idx = out.len() + 1;
+    out.extend(load_dir(user_dir, "user", start_idx));
+    out
+}
+
+fn load_dir(dir: &Path, source: &str, start_index: usize) -> Vec<SettingProfile> {
+    let mut entries: Vec<PathBuf> = match fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
             .map(|e| e.path())
@@ -86,14 +111,15 @@ pub fn load_settings(bundled_dir: &Path) -> Vec<SettingProfile> {
     entries.sort();
 
     let mut out = Vec::with_capacity(entries.len());
-    for (idx, path) in entries.into_iter().enumerate() {
+    for (offset, path) in entries.into_iter().enumerate() {
+        let index = start_index + offset;
         let values = parse_ini(&path).unwrap_or_default();
         let description = values.get("description").cloned().unwrap_or_default();
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("preset");
-        let label = format!("{}. {}", idx + 1, label_from_stem(stem, "bundled"));
+        let label = format!("{}. {}", index, label_from_stem(stem, source));
         out.push(SettingProfile {
-            index: idx + 1,
-            source: "bundled".to_string(),
+            index,
+            source: source.to_string(),
             path,
             label,
             description,
