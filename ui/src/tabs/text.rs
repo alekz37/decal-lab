@@ -202,24 +202,51 @@ pub fn draw(
 
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
-    let card_outer_w = (left_w - 10.0).max(200.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+    match widgets::compute_split_layout(total_w, total_h, 300.0, 180.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+                draw_controls(ui, theme, state, left_w, total_h, actions);
+                draw_preview(ui, theme, state, right_w, total_h);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+                draw_preview(ui, theme, state, width, preview_h);
+                draw_controls(ui, theme, state, width, controls_h, actions);
+            });
+        }
+    }
+}
 
-        // Left column
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(left_w);
-                egui::ScrollArea::vertical()
-                    .id_salt("text_left")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                            widgets::card_header(ui, theme, "Text Vinyl (Unicode / CJK / RTL)", |ui| {
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut TextState,
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<TextAction>,
+) {
+    let card_outer_w = (left_w - 10.0).max(120.0);
+
+    // Left column
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(left_w);
+            egui::ScrollArea::vertical()
+                .id_salt("text_left")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    widgets::left_column_card(ui, theme, card_outer_w, |ui| {
+                        widgets::card_header_actions(ui, theme, "Text Vinyl (Unicode / CJK / RTL)", |ui| {
                                 if widgets::small_button(ui, theme, "Random sample", true).clicked() {
                                     actions.push(TextAction::Call {
                                         method: "text_random_benchmark",
@@ -239,7 +266,7 @@ pub fn draw(
                                     .desired_width(f32::INFINITY),
                             );
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("Script").small().color(theme.text_secondary));
                                 let prev = state.selected_script_idx;
                                 let sel_lbl = state
@@ -247,9 +274,10 @@ pub fn draw(
                                     .get(state.selected_script_idx)
                                     .map(|(_, l)| l.as_str())
                                     .unwrap_or("Universal");
+                                let script_w = (ui.available_width() - 96.0).clamp(96.0, 200.0);
                                 egui::ComboBox::from_id_salt("txt_script")
                                     .selected_text(sel_lbl)
-                                    .width(180.0)
+                                    .width(script_w)
                                     .show_ui(ui, |ui| {
                                         widgets::compact_popup_spacing(ui);
                                         for (i, (_, label)) in state.scripts.iter().enumerate() {
@@ -274,7 +302,7 @@ pub fn draw(
                         ui.add_space(SHELL_GAP);
 
                         widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                            widgets::card_header(ui, theme, "Font & Style", |ui| {
+                            widgets::card_header_actions(ui, theme, "Font & Style", |ui| {
                                 if widgets::small_button(ui, theme, "Browse font...", true).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("Fonts", &["ttf", "otf", "ttc"])
@@ -305,11 +333,15 @@ pub fn draw(
                             }
                             if !state.custom_font_path.is_empty() {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("Custom: {}", state.custom_font_path))
-                                            .small()
-                                            .color(theme.accent),
-                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("Custom: {}", state.custom_font_path))
+                                                .small()
+                                                .color(theme.accent),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&state.custom_font_path);
                                     if widgets::small_button(ui, theme, "×", true).clicked() {
                                         state.custom_font_path.clear();
                                     }
@@ -335,7 +367,7 @@ pub fn draw(
                                 });
                             }
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("Color").small().color(theme.text_secondary));
                                 ui.color_edit_button_srgba_unmultiplied(&mut state.color);
                                 ui.label(RichText::new("Shape").small().color(theme.text_secondary));
@@ -448,9 +480,17 @@ pub fn draw(
                     });
             },
         );
+}
 
-        // Right column: strictly bounded Preview
-        widgets::bounded_right_card(
+fn draw_preview(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &TextState,
+    right_w: f32,
+    total_h: f32,
+) {
+    // Right column: strictly bounded Preview
+    widgets::bounded_right_card(
             ui,
             theme,
             egui::vec2(right_w, total_h),
@@ -490,5 +530,4 @@ pub fn draw(
                 }
             },
         );
-    });
 }

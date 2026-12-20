@@ -45,24 +45,54 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
-    let card_outer_w = (left_w - 10.0).max(200.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = crate::theme::SPLIT_GAP;
+    match widgets::compute_split_layout(total_w, total_h, 300.0, 180.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = crate::theme::SPLIT_GAP;
+                draw_controls(ui, theme, state, selected_pid, has_process, left_w, total_h, actions);
+                draw_preview(ui, theme, state, right_w, total_h, actions);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = crate::theme::SPLIT_GAP;
+                draw_preview(ui, theme, state, width, preview_h, actions);
+                draw_controls(ui, theme, state, selected_pid, has_process, width, controls_h, actions);
+            });
+        }
+    }
+}
 
-        // Left column (scrollable on compact windows)
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(left_w);
-                egui::ScrollArea::vertical()
-                    .id_salt("exp_left_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                            widgets::card_header(ui, theme, "Export Full-Shape Vinyl Group", |ui| {
+#[allow(clippy::too_many_arguments)]
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut ExportState,
+    selected_pid: &str,
+    has_process: bool,
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<ExportAction>,
+) {
+    let card_outer_w = (left_w - 10.0).max(120.0);
+
+    // Left column (scrollable on compact windows)
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(left_w);
+            egui::ScrollArea::vertical()
+                .id_salt("exp_left_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    widgets::left_column_card(ui, theme, card_outer_w, |ui| {
+                        widgets::card_header_actions(ui, theme, "Export Full-Shape Vinyl Group", |ui| {
                                 if widgets::small_button(ui, theme, "Refresh PID", true).clicked() {
                                     actions.push(ExportAction::Call {
                                         method: "refresh_processes",
@@ -154,11 +184,14 @@ pub fn draw(
                                 ui.add_space(6.0);
                                 widgets::recessed_frame(theme).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.label(
-                                        RichText::new(&state.last_exported_path)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(theme.text_primary),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&state.last_exported_path)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(theme.text_primary),
+                                        )
+                                        .wrap(),
                                     );
                                     if let Some(cnt) = state.last_shape_count {
                                         ui.label(
@@ -222,20 +255,46 @@ pub fn draw(
                     });
             },
         );
+}
 
-        // Right column: strictly bounded Preview stage
-        widgets::bounded_right_card(
-            ui,
-            theme,
-            egui::vec2(right_w, total_h),
-            |ui, inner_rect| {
+fn draw_preview(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut ExportState,
+    right_w: f32,
+    total_h: f32,
+    actions: &mut Vec<ExportAction>,
+) {
+    // Right column: strictly bounded Preview stage
+    widgets::bounded_right_card(
+        ui,
+        theme,
+        egui::vec2(right_w, total_h),
+        |ui, inner_rect| {
+            let wide_hdr = inner_rect.width() >= 560.0;
+            let has_exp = !state.last_exported_path.is_empty();
+
+            let mut draw_action_btns = |ui: &mut Ui| {
+                if widgets::primary_button(ui, theme, "In-Game Preview", has_exp).clicked() {
+                    actions.push(ExportAction::OpenInGamePreview(
+                        state.last_exported_path.clone(),
+                    ));
+                }
+                if widgets::small_button(ui, theme, "Continue to Import", has_exp).clicked() {
+                    actions.push(ExportAction::AddToImport(
+                        state.last_exported_path.clone(),
+                    ));
+                }
+            };
+
+            if wide_hdr {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Exported Preview")
                             .font(crate::theme::semibold_font(13.0))
                             .color(theme.text_primary),
                     );
-                    if !state.last_exported_path.is_empty() {
+                    if has_exp {
                         let base = std::path::Path::new(&state.last_exported_path)
                             .file_name()
                             .and_then(|s| s.to_str())
@@ -249,18 +308,7 @@ pub fn draw(
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let has_exp = !state.last_exported_path.is_empty();
-                        if widgets::primary_button(ui, theme, "In-Game Preview", has_exp).clicked() {
-                            actions.push(ExportAction::OpenInGamePreview(
-                                state.last_exported_path.clone(),
-                            ));
-                        }
-                        if widgets::small_button(ui, theme, "Continue to Import", has_exp).clicked()
-                        {
-                            actions.push(ExportAction::AddToImport(
-                                state.last_exported_path.clone(),
-                            ));
-                        }
+                        draw_action_btns(ui);
                         widgets::preview_bg_bar(
                             ui,
                             theme,
@@ -270,6 +318,41 @@ pub fn draw(
                         );
                     });
                 });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Exported Preview")
+                            .font(crate::theme::semibold_font(13.0))
+                            .color(theme.text_primary),
+                    );
+                    if has_exp {
+                        let base = std::path::Path::new(&state.last_exported_path)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&state.last_exported_path);
+                        widgets::truncated_badge_pill(
+                            ui,
+                            theme,
+                            base,
+                            (inner_rect.width() - 130.0).max(64.0),
+                            theme.text_muted,
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    widgets::preview_bg_bar(
+                        ui,
+                        theme,
+                        "exp_preview_bg_picker",
+                        &mut state.preview_bg,
+                        &mut state.preview_custom_rgb,
+                    );
+                    draw_action_btns(ui);
+                });
+            }
                 ui.add_space(6.0);
                 let stage_h = (inner_rect.bottom() - ui.cursor().top()).max(80.0);
                 let (stage_rect, stage_resp) = ui.allocate_exact_size(
@@ -341,5 +424,4 @@ pub fn draw(
                 }
             },
         );
-    });
 }

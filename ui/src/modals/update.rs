@@ -101,7 +101,9 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
             ui.allocate_rect(screen, egui::Sense::click());
         });
 
-    let win_w = (ctx.screen_rect().width() - 48.0).clamp(360.0, 560.0);
+    let screen = ctx.screen_rect();
+    let win_w = (screen.width() - 48.0).clamp(260.0, 560.0);
+    let notes_max_h = (screen.height() * 0.42).clamp(110.0, 340.0);
     egui::Window::new("Updates")
         .id(egui::Id::new("update_modal_win"))
         .order(egui::Order::Foreground)
@@ -141,14 +143,14 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut UpdateModal) -> Upda
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical()
                         .id_salt("update_notes_scroll")
-                        .max_height(300.0)
+                        .max_height(notes_max_h)
                         .show(ui, |ui| {
                             render_markdown(ui, theme, &state.notes);
                         });
                 });
             }
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if state.has_update
                     && state.can_auto_install
                     && widgets::primary_button(ui, theme, "Install Update", !state.busy).clicked()

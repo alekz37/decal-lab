@@ -148,6 +148,56 @@ pub fn split_column_widths(
     (left_w, right_w)
 }
 
+/// Viewport content width below which split tabs stack vertically (Preview/Canvas on top,
+/// scrollable controls below).
+pub const STACK_BREAKPOINT: f32 = 760.0;
+
+/// Responsive layout decision shared by every split-pane tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SplitLayout {
+    SideBySide { left_w: f32, right_w: f32 },
+    Stacked {
+        width: f32,
+        preview_h: f32,
+        controls_h: f32,
+    },
+}
+
+/// Returns `true` when the content width is narrow enough that stacking columns vertically
+/// gives a much better experience than crushing two side-by-side panes.
+pub fn should_stack_columns(total_w: f32) -> bool {
+    total_w < STACK_BREAKPOINT
+}
+
+/// Computes either a side-by-side two-column layout or a stacked vertical layout (preview on top,
+/// controls below), strictly guaranteeing no overflow on any window size.
+pub fn compute_split_layout(
+    total_w: f32,
+    total_h: f32,
+    min_left: f32,
+    min_controls_h: f32,
+) -> SplitLayout {
+    if should_stack_columns(total_w) {
+        let safe_w = total_w.max(120.0);
+        let avail_h = (total_h - SPLIT_GAP).max(160.0);
+        let max_preview = (avail_h - min_controls_h.max(100.0)).max(110.0);
+        let preview_h = (total_h * 0.40)
+            .clamp(140.0, 320.0)
+            .min(max_preview)
+            .max(110.0)
+            .min(avail_h * 0.60);
+        let controls_h = (avail_h - preview_h).max(100.0);
+        SplitLayout::Stacked {
+            width: safe_w,
+            preview_h,
+            controls_h,
+        }
+    } else {
+        let (left_w, right_w) = responsive_split_widths(total_w, min_left);
+        SplitLayout::SideBySide { left_w, right_w }
+    }
+}
+
 /// Responsive split-column sizing shared by all tabs:
 /// - Wide (`>= 1200px`): exact `1/3` left, `2/3` right.
 /// - Medium (`760..1200px`): smoothly widens left column up to `48%` so controls never get crushed.
@@ -175,7 +225,7 @@ pub fn left_column_card(
     add_contents: impl FnOnce(&mut Ui),
 ) {
     let pad = CARD_PAD as f32;
-    let inner_w = (outer_w - 2.0 * pad).max(120.0);
+    let inner_w = (outer_w - 2.0 * pad).max(40.0);
     let start = ui.cursor().min;
 
     let bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -226,7 +276,7 @@ pub fn bounded_right_card(
     size: Vec2,
     add_contents: impl FnOnce(&mut Ui, Rect),
 ) {
-    let safe_size = Vec2::new(size.x.max(180.0), size.y.max(140.0));
+    let safe_size = Vec2::new(size.x.max(120.0), size.y.max(120.0));
     let (outer_rect, _) = ui.allocate_exact_size(safe_size, Sense::hover());
     let cr = CornerRadius::same(RADIUS_CARD as u8);
     ui.painter().rect_filled(outer_rect, cr, theme.surface);
@@ -348,13 +398,41 @@ pub fn styled_text_edit(
 
 pub fn card_header(ui: &mut Ui, theme: &Theme, title: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(semibold_font(13.0))
-                .color(theme.text_primary),
+        ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .font(semibold_font(13.0))
+                    .color(theme.text_primary),
+            )
+            .truncate(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
+}
+
+/// Like `card_header`, but wraps right-side actions onto a clean second row on narrow cards
+/// so action buttons never overlap the card title.
+pub fn card_header_actions(ui: &mut Ui, theme: &Theme, title: &str, right: impl FnOnce(&mut Ui)) {
+    let avail_w = ui.available_width();
+    let font = semibold_font(13.0);
+    let title_w = ui
+        .painter()
+        .layout_no_wrap(title.to_string(), font.clone(), theme.text_primary)
+        .size()
+        .x;
+    if avail_w < title_w + 170.0 {
+        ui.add(
+            egui::Label::new(RichText::new(title).font(font).color(theme.text_primary)).truncate(),
+        );
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.y = 4.0;
+            right(ui);
+        });
+    } else {
+        card_header(ui, theme, title, right);
+    }
 }
 
 /// Crisp status dot with soft radial glow and gentle pulse when running.
@@ -1207,15 +1285,15 @@ pub fn segmented_control<T: Copy + PartialEq>(
     changed
 }
 
-/// Computes the exact width required by `nav_dock` for horizontal centering.
-pub fn nav_dock_width<T>(ui: &Ui, tabs: &[(T, &str)]) -> f32 {
+/// Computes the exact width required by `nav_dock_with_pad` for horizontal centering.
+pub fn nav_dock_width_padded<T>(ui: &Ui, tabs: &[(T, &str)], pad_x: f32) -> f32 {
     let font = semibold_font(12.0);
     let mut w = 8.0; // dock_frame horizontal inner_margin (4 * 2)
     for (i, (_, label)) in tabs.iter().enumerate() {
         let galley = ui
             .painter()
             .layout_no_wrap((*label).to_string(), font.clone(), Color32::WHITE);
-        w += galley.size().x + 18.0;
+        w += galley.size().x + pad_x;
         if i + 1 < tabs.len() {
             w += 2.0; // item_spacing.x
         }
@@ -1223,12 +1301,31 @@ pub fn nav_dock_width<T>(ui: &Ui, tabs: &[(T, &str)]) -> f32 {
     w
 }
 
+/// Computes the exact width required by `nav_dock` for horizontal centering.
+#[allow(dead_code)]
+pub fn nav_dock_width<T>(ui: &Ui, tabs: &[(T, &str)]) -> f32 {
+    nav_dock_width_padded(ui, tabs, 18.0)
+}
+
 /// Floating capsule navigation dock with smoothly sliding active indicator pill.
+#[allow(dead_code)]
 pub fn nav_dock<T: Copy + PartialEq>(
     ui: &mut Ui,
     theme: &Theme,
     tabs: &[(T, &str)],
     active: &mut T,
+) -> bool {
+    nav_dock_with_pad(ui, theme, tabs, active, 18.0)
+}
+
+/// Floating capsule navigation dock with configurable horizontal pill padding (`18.0` normal,
+/// `10.0` compact) so narrow windows never clip or collide.
+pub fn nav_dock_with_pad<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    theme: &Theme,
+    tabs: &[(T, &str)],
+    active: &mut T,
+    pad_x: f32,
 ) -> bool {
     let mut changed = false;
     dock_frame(theme).show(ui, |ui| {
@@ -1248,7 +1345,7 @@ pub fn nav_dock<T: Copy + PartialEq>(
                 let galley = ui
                     .painter()
                     .layout_no_wrap((*label).to_string(), font.clone(), theme.text_primary);
-                let size = galley.size() + Vec2::new(18.0, 10.0);
+                let size = galley.size() + Vec2::new(pad_x, 10.0);
                 let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1743,6 +1840,35 @@ mod tests {
                 assert!(delta < 12.0, "jump of {delta}px at w={w} (prev={pl}, cur={l})");
             }
             prev_l = Some(l);
+        }
+    }
+
+    #[test]
+    fn compute_split_layout_stacks_below_breakpoint_without_overflow() {
+        assert!(should_stack_columns(640.0));
+        assert!(should_stack_columns(759.9));
+        assert!(!should_stack_columns(760.0));
+        assert!(!should_stack_columns(1320.0));
+
+        for &w in &[420.0_f32, 600.0, 720.0, 759.0] {
+            for &h in &[360.0_f32, 480.0, 640.0, 900.0] {
+                match compute_split_layout(w, h, 300.0, 180.0) {
+                    SplitLayout::Stacked {
+                        width,
+                        preview_h,
+                        controls_h,
+                    } => {
+                        assert!((width - w).abs() < 0.05);
+                        assert!(preview_h >= 110.0, "preview_h too small: {preview_h}");
+                        assert!(controls_h >= 100.0, "controls_h too small: {controls_h}");
+                        assert!(
+                            preview_h + SPLIT_GAP + controls_h <= h.max(220.0) + 1.0,
+                            "stacked height overflow at {w}x{h}: {preview_h}+{SPLIT_GAP}+{controls_h}"
+                        );
+                    }
+                    SplitLayout::SideBySide { .. } => panic!("expected Stacked at w={w}"),
+                }
+            }
         }
     }
 }

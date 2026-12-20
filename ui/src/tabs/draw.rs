@@ -291,17 +291,45 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 260.0);
-    let card_outer_w = (left_w - 10.0).max(200.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+    match widgets::compute_split_layout(total_w, total_h, 260.0, 180.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+                draw_controls(ui, theme, state, ctx, left_w, total_h, actions);
+                draw_canvas(ui, theme, state, ctx, right_w, total_h);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+                draw_canvas(ui, theme, state, ctx, width, preview_h);
+                draw_controls(ui, theme, state, ctx, width, controls_h, actions);
+            });
+        }
+    }
+}
 
-        // Left tool sidebar
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut DrawState,
+    ctx: &egui::Context,
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<DrawAction>,
+) {
+    let card_outer_w = (left_w - 10.0).max(120.0);
+
+    // Left tool sidebar
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
                 ui.set_max_width(left_w);
                 egui::ScrollArea::vertical()
                     .id_salt("draw_left")
@@ -374,7 +402,7 @@ pub fn draw(
                         widgets::left_column_card(ui, theme, card_outer_w, |ui| {
                             widgets::card_header(ui, theme, "History & Canvas", |_| {});
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if widgets::small_button(ui, theme, "Undo", !state.undo_stack.is_empty()).clicked() {
                                     state.undo();
                                 }
@@ -386,7 +414,7 @@ pub fn draw(
                                 }
                             });
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 widgets::styled_text_edit(ui, theme, &mut state.resize_w, "1024", true, 62.0);
                                 ui.label("×");
                                 widgets::styled_text_edit(ui, theme, &mut state.resize_h, "1024", true, 62.0);
@@ -397,7 +425,7 @@ pub fn draw(
                                 }
                             });
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if widgets::small_button(ui, theme, "Load Ref", true).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
@@ -463,9 +491,18 @@ pub fn draw(
                     });
             },
         );
+}
 
-        // Right column: strictly bounded Interactive raster canvas
-        widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+fn draw_canvas(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut DrawState,
+    ctx: &egui::Context,
+    right_w: f32,
+    total_h: f32,
+) {
+    // Right column: strictly bounded Interactive raster canvas
+    widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
             widgets::card_header(ui, theme, &format!("Draw Canvas ({}×{})", state.width, state.height), |_| {});
             ui.add_space(6.0);
             let avail_h = (inner_rect.bottom() - ui.cursor().top()).max(120.0);
@@ -618,5 +655,4 @@ pub fn draw(
                     }
                 }
         });
-    });
 }

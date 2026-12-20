@@ -70,7 +70,7 @@ pub fn draw(ui: &mut Ui, theme: &Theme, release_url: &str, on_call: &mut dyn FnM
                 ui.set_width(ui.available_width());
                 widgets::card_header(ui, theme, "Links & Releases", |_| {});
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if widgets::secondary_button(ui, theme, "Open GitHub Releases", !release_url.is_empty()).clicked() {
                         on_call("open_url", json!([release_url]));
                     }

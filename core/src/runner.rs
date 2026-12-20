@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
+use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub enum RunnerEvent {
@@ -16,8 +17,8 @@ pub enum RunnerEvent {
     Finished { ok: bool, message: String },
 }
 
-/// Parse stdout progress line `[107/1800] ...` -> `(percent, "Generated layer 107/1800")`.
-pub fn parse_progress_line(line: &str) -> Option<(f32, String)> {
+/// Parse stdout progress line `[107/1800] ...` -> `(cur, tot, percent)`.
+pub fn parse_progress_counts(line: &str) -> Option<(u32, u32, f32)> {
     let start = line.find('[')?;
     let end = line[start..].find(']')? + start;
     let inside = &line[start + 1..end];
@@ -28,7 +29,84 @@ pub fn parse_progress_line(line: &str) -> Option<(f32, String)> {
         return None;
     }
     let pct = (cur as f32 / tot as f32 * 100.0).clamp(0.0, 100.0);
+    Some((cur, tot, pct))
+}
+
+/// Parse stdout progress line `[107/1800] ...` -> `(percent, "Generated layer 107/1800")`.
+pub fn parse_progress_line(line: &str) -> Option<(f32, String)> {
+    let (cur, tot, pct) = parse_progress_counts(line)?;
     Some((pct, format!("Generated layer {cur}/{tot}")))
+}
+
+/// Format remaining duration compactly: `12s`, `2m 15s`, `1h 05m`.
+pub fn format_remaining(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+#[cfg(windows)]
+fn format_eta_clock(rem_secs: u64) -> Option<String> {
+    #[repr(C)]
+    struct SystemTimeWin {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+    }
+    let mut st = SystemTimeWin {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    let now_secs = st.hour as u64 * 3600 + st.minute as u64 * 60 + st.second as u64;
+    let eta_secs = (now_secs + rem_secs) % 86_400;
+    Some(format!(
+        "{:02}:{:02}:{:02}",
+        eta_secs / 3600,
+        (eta_secs % 3600) / 60,
+        eta_secs % 60
+    ))
+}
+
+#[cfg(not(windows))]
+fn format_eta_clock(_rem_secs: u64) -> Option<String> {
+    None
+}
+
+/// Format compact progress text with optional real-time remaining duration and wall-clock ETA.
+pub fn format_progress_with_eta(cur: u32, tot: u32, rem_secs: Option<u64>) -> String {
+    if cur >= tot {
+        return format!("Generated layer {cur}/{tot}");
+    }
+    match rem_secs {
+        Some(rem) => {
+            let rem_str = format_remaining(rem);
+            if let Some(clock) = format_eta_clock(rem) {
+                format!("Generated layer {cur}/{tot} · {rem_str} left · ETA {clock}")
+            } else {
+                format!("Generated layer {cur}/{tot} · {rem_str} left")
+            }
+        }
+        None => format!("Generated layer {cur}/{tot}"),
+    }
 }
 
 pub fn spawn_engine(
@@ -113,6 +191,7 @@ pub fn spawn_engine(
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
+            let mut first_layer: Option<(u32, Instant)> = None;
             loop {
                 buf.clear();
                 match reader.read_until(b'\n', &mut buf) {
@@ -124,7 +203,18 @@ pub fn spawn_engine(
                             break;
                         }
                         let line = String::from_utf8_lossy(&buf).trim_end().to_string();
-                        if let Some((pct, text)) = parse_progress_line(&line) {
+                        if let Some((cur, tot, pct)) = parse_progress_counts(&line) {
+                            let (start_cur, start_t) = *first_layer.get_or_insert((cur, Instant::now()));
+                            let done = cur.saturating_sub(start_cur);
+                            let left = tot.saturating_sub(cur);
+                            let elapsed = start_t.elapsed().as_secs_f64();
+                            let rem_secs = if done >= 2 && left > 0 && elapsed >= 0.05 {
+                                let secs_per_layer = elapsed / done as f64;
+                                Some((secs_per_layer * left as f64).round().max(0.0) as u64)
+                            } else {
+                                None
+                            };
+                            let text = format_progress_with_eta(cur, tot, rem_secs);
                             let _ = tx.send(RunnerEvent::Progress { percent: pct, text });
                         }
                         if let Some(idx) = line.find("Saved preview snapshot:") {
@@ -177,5 +267,11 @@ mod tests {
         let (pct, text) = parse_progress_line("[900/1800] Added ellipse").unwrap();
         assert!((pct - 50.0).abs() < 0.01);
         assert_eq!(text, "Generated layer 900/1800");
+        assert_eq!(format_remaining(42), "42s");
+        assert_eq!(format_remaining(135), "2m 15s");
+        assert_eq!(format_remaining(3900), "1h 05m");
+        assert_eq!(format_progress_with_eta(1800, 1800, Some(0)), "Generated layer 1800/1800");
+        let with_eta = format_progress_with_eta(450, 1800, Some(90));
+        assert!(with_eta.starts_with("Generated layer 450/1800 · 1m 30s left"));
     }
 }

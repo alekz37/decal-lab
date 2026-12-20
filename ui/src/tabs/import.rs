@@ -69,39 +69,71 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
+
+    match widgets::compute_split_layout(total_w, total_h, 300.0, 200.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+                draw_controls(ui, theme, state, selected_pid, has_process, is_admin, left_w, total_h, actions);
+                draw_preview(ui, theme, state, right_w, total_h, actions);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+                draw_preview(ui, theme, state, width, preview_h, actions);
+                draw_controls(ui, theme, state, selected_pid, has_process, is_admin, width, controls_h, actions);
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut ImportState,
+    selected_pid: &str,
+    has_process: bool,
+    is_admin: bool,
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<ImportAction>,
+) {
     let scroll_bar_reserve = 10.0;
-    let card_outer_w = (left_w - scroll_bar_reserve).max(200.0);
+    let card_outer_w = (left_w - scroll_bar_reserve).max(120.0);
+    let queue_max_h = (total_h * 0.28).clamp(110.0, 240.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+    // Left column: scrollable cards + pinned sticky action dock
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(left_w);
+            let action_bar_h = 58.0;
+            let scroll_h = (total_h - action_bar_h - SHELL_GAP).max(80.0);
 
-        // Left column: scrollable cards + pinned sticky action dock
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(left_w);
-                let action_bar_h = 58.0;
-                let scroll_h = (total_h - action_bar_h - SHELL_GAP).max(120.0);
-
-                ui.allocate_ui(Vec2::new(left_w, scroll_h), |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("import_left")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            // Step 1: Game
-                            widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                                widgets::card_header(ui, theme, "Step 1 - Game", |ui| {
-                                    if widgets::small_button(ui, theme, "Refresh", true).clicked() {
-                                        actions.push(ImportAction::Call {
-                                            method: "refresh_processes",
-                                            args: json!([]),
-                                        });
-                                    }
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
+            ui.allocate_ui(Vec2::new(left_w, scroll_h), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("import_left")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Step 1: Game
+                        widgets::left_column_card(ui, theme, card_outer_w, |ui| {
+                            widgets::card_header_actions(ui, theme, "Step 1 - Game", |ui| {
+                                if widgets::small_button(ui, theme, "Refresh", true).clicked() {
+                                    actions.push(ImportAction::Call {
+                                        method: "refresh_processes",
+                                        args: json!([]),
+                                    });
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new("Profile")
                                             .color(theme.text_secondary)
@@ -196,7 +228,7 @@ pub fn draw(
 
                             // Step 3: JSON Files
                             widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                                widgets::card_header(ui, theme, "Step 3 - JSON Files", |ui| {
+                                widgets::card_header_actions(ui, theme, "Step 3 - JSON Files", |ui| {
                                     if widgets::small_button(ui, theme, "Add JSON", true).clicked() {
                                         if let Some(files) = rfd::FileDialog::new()
                                             .add_filter("Geometry JSON", &["json"])
@@ -240,7 +272,7 @@ pub fn draw(
                                         let mut crop_p: Option<String> = None;
                                         egui::ScrollArea::vertical()
                                             .id_salt("imp_queue_scroll")
-                                            .max_height(180.0)
+                                            .max_height(queue_max_h)
                                             .show(ui, |ui| {
                                                 for item in &state.json_files {
                                                     let is_sel = state.selected_json.as_deref()
@@ -293,7 +325,7 @@ pub fn draw(
 
                             // Step 4: Advanced Options
                             widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                                widgets::card_header(ui, theme, "Step 4 - Import", |ui| {
+                                widgets::card_header_actions(ui, theme, "Step 4 - Import", |ui| {
                                     let lbl = if state.show_advanced {
                                         "Hide advanced"
                                     } else {
@@ -349,18 +381,21 @@ pub fn draw(
 
                 // Pinned Sticky Action Dock (aligned to card_outer_w)
                 widgets::sticky_dock_frame(theme).show(ui, |ui| {
-                    let inner_w = (card_outer_w - 24.0).max(160.0);
+                    let inner_w = (card_outer_w - 24.0).max(120.0);
                     ui.set_min_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let auto_w = 108.0;
-                        let imp_w = (inner_w - auto_w - 8.0).max(100.0);
+                        let compact_dock = inner_w < 280.0;
+                        let auto_w = if compact_dock { 84.0 } else { 108.0 };
+                        let imp_w = (inner_w - auto_w - 8.0).max(76.0);
+                        let imp_lbl = if compact_dock { "Import" } else { "Import JSON" };
+                        let auto_lbl = if compact_dock { "Locate" } else { "Auto-locate" };
                         let can_import = !state.json_files.is_empty() && has_process;
                         if widgets::primary_button_expanded(
                             ui,
                             theme,
-                            "Import JSON",
+                            imp_lbl,
                             can_import,
                             imp_w,
                         )
@@ -392,7 +427,7 @@ pub fn draw(
                         if widgets::secondary_button_expanded(
                             ui,
                             theme,
-                            "Auto-locate",
+                            auto_lbl,
                             has_process
                                 && state
                                     .layer_count
@@ -417,36 +452,52 @@ pub fn draw(
                 });
             },
         );
+}
 
-        // Right column: strictly bounded Preview stage
-        widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+fn draw_preview(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut ImportState,
+    right_w: f32,
+    total_h: f32,
+    actions: &mut Vec<ImportAction>,
+) {
+    // Right column: strictly bounded Preview stage
+    widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+        let wide_hdr = inner_rect.width() >= 540.0;
+        let has_sel = state.selected_json.is_some();
+
+        let mut draw_action_btns = |ui: &mut Ui, state: &mut ImportState| {
+            if widgets::primary_button(ui, theme, "In-Game Preview", has_sel).clicked() {
+                if let Some(p) = &state.selected_json {
+                    actions.push(ImportAction::OpenInGamePreview(p.clone()));
+                }
+            }
+            if widgets::small_button(ui, theme, "Crop JSON", has_sel).clicked() {
+                if let Some(p) = &state.selected_json {
+                    actions.push(ImportAction::OpenCropJson(p.clone()));
+                }
+            }
+        };
+
+        if wide_hdr {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Selected JSON Preview")
                         .font(crate::theme::semibold_font(13.0))
                         .color(theme.text_primary),
                 );
-                if !state.preview_label.is_empty() && inner_rect.width() >= 480.0 {
+                if !state.preview_label.is_empty() {
                     widgets::truncated_badge_pill(
                         ui,
                         theme,
                         &state.preview_label,
-                        (inner_rect.width() * 0.28).clamp(64.0, 200.0),
+                        (inner_rect.width() * 0.25).clamp(64.0, 200.0),
                         theme.text_muted,
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let has_sel = state.selected_json.is_some();
-                    if widgets::primary_button(ui, theme, "In-Game Preview", has_sel).clicked() {
-                        if let Some(p) = &state.selected_json {
-                            actions.push(ImportAction::OpenInGamePreview(p.clone()));
-                        }
-                    }
-                    if widgets::small_button(ui, theme, "Crop JSON", has_sel).clicked() {
-                        if let Some(p) = &state.selected_json {
-                            actions.push(ImportAction::OpenCropJson(p.clone()));
-                        }
-                    }
+                    draw_action_btns(ui, state);
                     widgets::preview_bg_bar(
                         ui,
                         theme,
@@ -456,7 +507,38 @@ pub fn draw(
                     );
                 });
             });
-            ui.add_space(6.0);
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Selected JSON Preview")
+                        .font(crate::theme::semibold_font(13.0))
+                        .color(theme.text_primary),
+                );
+                if !state.preview_label.is_empty() {
+                    widgets::truncated_badge_pill(
+                        ui,
+                        theme,
+                        &state.preview_label,
+                        (inner_rect.width() - 160.0).max(64.0),
+                        theme.text_muted,
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                widgets::preview_bg_bar(
+                    ui,
+                    theme,
+                    "imp_preview_bg_picker",
+                    &mut state.preview_bg,
+                    &mut state.preview_custom_rgb,
+                );
+                draw_action_btns(ui, state);
+            });
+        }
+        ui.add_space(6.0);
             let stage_h = (inner_rect.bottom() - ui.cursor().top()).max(80.0);
             let stage_size = Vec2::new(inner_rect.width(), stage_h);
             let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_size, Sense::click());
@@ -551,5 +633,4 @@ pub fn draw(
                 }
             }
         });
-    });
 }

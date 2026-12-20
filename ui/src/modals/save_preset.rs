@@ -33,6 +33,11 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SavePresetModal) -> 
             ui.allocate_rect(screen, egui::Sense::click());
         });
 
+    let screen = ctx.screen_rect();
+    let max_w = (screen.width() - 48.0).max(240.0);
+    let max_h = (screen.height() - 48.0).max(120.0);
+    let win_size = egui::vec2(380.0_f32.min(max_w), 150.0_f32.min(max_h));
+
     egui::Window::new("Save Custom Preset")
         .id(egui::Id::new("save_preset_win"))
         .order(egui::Order::Foreground)
@@ -41,7 +46,7 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SavePresetModal) -> 
         .resizable(false)
         .title_bar(false)
         .frame(widgets::modal_frame(theme))
-        .fixed_size(egui::vec2(380.0, 150.0))
+        .fixed_size(win_size)
         .show(ctx, |ui: &mut Ui| {
             widgets::card_header(ui, theme, "Save Custom Preset", |ui| {
                 if widgets::close_icon_button(ui, theme, 26.0).clicked() {

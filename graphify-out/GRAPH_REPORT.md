@@ -1,39 +1,47 @@
-# Graph Report - forza-painter-fh6-main  (2026-12-19)
+# Graph Report - forza-painter-fh6-enhanced  (2026-12-20)
 
 ## Corpus Check
-- 119 files · ~121,852 words
+- 118 files · ~124,024 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 24 file(s) not represented in the graph (top: .toml 9, .ini 7, (none) 4)
 
 ## Summary
-- 1592 nodes · 3273 edges · 98 communities (76 shown, 22 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 108 edges (avg confidence: 0.84)
+- 1607 nodes · 3428 edges · 106 communities (83 shown, 23 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 113 edges (avg confidence: 0.84)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ff340518`
+- Built from commit: `291686c1`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - theme.rs
-- AppPaths
+- gpu.rs
 - src/draw.rs
-- presets.rs
+- tabs/draw.rs
 - metrics.rs
-- paths.rs
+- preprocess.rs
 - app.rs
 - PrimitiveBandit
 - GenerateAction
 - ClKernel
 - ClProgram
 - cl_bitfield
-- BackendMsg
+- json
+- workspace.rs
+- lib.rs
+- src/text.rs
+- Path
+- SubjectTool
 - Implementation Plan: Turbo Subject Focus (`010-turbo-subject-focus`)
 - geometry.rs
 - widgets.rs
+- DrawTool
 - GpuShape
 - README.md
+- SubjectAction
+- apply_to_ctx_keeps_selected_dropdown_text_visible_and_slider_fill
 - Changelog
 - fh6_resources.rs
 - opencl_ffi.rs
@@ -112,60 +120,60 @@
 - ShapeType
 
 ## God Nodes (most connected - your core abstractions)
-1. `ForzaPainterApp` - 51 edges
-2. `Theme` - 49 edges
-3. `draw()` - 37 edges
-4. `OpenClApi` - 33 edges
-5. `Changelog` - 33 edges
-6. `semibold_font()` - 31 edges
+1. `Theme` - 85 edges
+2. `ForzaPainterApp` - 51 edges
+3. `semibold_font()` - 34 edges
+4. `draw_controls()` - 33 edges
+5. `OpenClApi` - 33 edges
+6. `Changelog` - 33 edges
 7. `run_single_job()` - 31 edges
-8. `draw()` - 29 edges
-9. `draw()` - 28 edges
-10. `ImageSlot` - 26 edges
+8. `draw()` - 28 edges
+9. `ImageSlot` - 26 edges
+10. `ClContext` - 26 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `enumerate_devices()` --calls--> `GetProcAddress()`  [INFERRED]
   core/src/gpu.rs → engine/src/opencl_ffi.rs
 - `enumerate_devices()` --calls--> `LoadLibraryA()`  [INFERRED]
   core/src/gpu.rs → engine/src/opencl_ffi.rs
-- `load_bundled_presets()` --references--> `SettingProfile`  [EXTRACTED]
-  ui/src/embedded_assets.rs → core/src/presets.rs
-- `NativeDispatcher` --references--> `AppPaths`  [EXTRACTED]
-  ui/src/native_dispatch.rs → core/src/paths.rs
 - `forza-painter-ui` --depends_on--> `forza-painter-core`  [EXTRACTED]
   ui/Cargo.toml → core/Cargo.toml
+- `ensure_engine_exe()` --references--> `AppPaths`  [EXTRACTED]
+  ui/src/embedded_assets.rs → core/src/paths.rs
+- `ensure_u2netp_model()` --references--> `AppPaths`  [EXTRACTED]
+  ui/src/embedded_assets.rs → core/src/paths.rs
 
 ## Import Cycles
 - 2-file cycle: `engine/src/batch_select.rs -> engine/src/gpu_engine.rs -> engine/src/batch_select.rs`
 
-## Communities (98 total, 22 thin omitted)
+## Communities (106 total, 23 thin omitted)
 
 ### Community 0 - "theme.rs"
-Cohesion: 0.10
+Cohesion: 0.09
 Nodes (16): ANIM_FAST, ANIM_MED, base_fonts_include_cjk_fallbacks_when_available(), build_base_fonts(), CARD_PAD, CJK_LOADED, FONT_SEMIBOLD, install_cjk_fonts_once() (+8 more)
 
-### Community 1 - "AppPaths"
-Cohesion: 0.15
-Nodes (9): AppPaths, EMBEDDED_ENGINE_EXE, EMBEDDED_PRESETS, EMBEDDED_U2NETP_ONNX, ensure_engine_exe(), ensure_u2netp_model(), label_from_filename(), load_bundled_presets() (+1 more)
+### Community 1 - "gpu.rs"
+Cohesion: 0.19
+Nodes (12): builds_multi_gpu_env_overrides(), device_env_overrides(), enumerate_devices(), find_device(), formats_label_and_classifies_vendor(), GPU_CACHE, GpuDevice, hide_env_value() (+4 more)
 
 ### Community 2 - "src/draw.rs"
 Cohesion: 0.22
 Nodes (8): decode_png_data_url(), DRAW_TMP_SEQ, PNG_PREFIX, PNG_SIG, sanitize_png_filename(), sanitizes_filenames_and_saves_unique_png(), save_drawing_png(), unique_path()
 
-### Community 3 - "presets.rs"
-Cohesion: 0.29
-Nodes (9): INI_TMP_SEQ, label_from_stem(), load_all_settings(), load_dir(), load_settings(), parse_ini(), parses_and_roundtrips_ini(), SettingProfile (+1 more)
+### Community 3 - "tabs/draw.rs"
+Cohesion: 0.20
+Nodes (3): DrawAction, Call, Log
 
 ### Community 4 - "metrics.rs"
 Cohesion: 0.38
 Nodes (9): compute_quality_metrics(), fully_transparent_target_returns_default_perfect(), identical_images_give_perfect_metrics(), lab_f(), QualityMetrics, reflect_101(), rgb_to_lab(), srgb_to_linear_lut() (+1 more)
 
-### Community 5 - "paths.rs"
-Cohesion: 0.36
-Nodes (8): APP_DATA_DIR_NAME, find_dev_root(), is_dev_checkout(), PORTABLE_FLAG_NAME, resolves_data_dir_override(), resolves_dev_checkout(), resolves_portable_mode(), temp_dir()
+### Community 5 - "preprocess.rs"
+Cohesion: 0.26
+Nodes (11): crop_image_file(), lab_f(), lab_f_inv(), lab_to_rgb(), linear_to_srgb(), luma_band(), luma_band_and_crop_work_without_opencv(), rgb_to_lab() (+3 more)
 
 ### Community 6 - "app.rs"
-Cohesion: 0.12
+Cohesion: 0.13
 Nodes (6): all_tabs_fit_without_horizontal_overflow_across_window_sizes(), raw_input(), read_json_canvas_dims(), SHELL_PAD_X, SHELL_PAD_Y, TOP_BAR_HEIGHT
 
 ### Community 7 - "PrimitiveBandit"
@@ -173,8 +181,8 @@ Cohesion: 0.42
 Nodes (4): bandit_caps_gradient_dominance(), bandit_relax_toward_prior_restores_diversity(), PrimitiveBandit, .PRIOR_WEIGHTS
 
 ### Community 8 - "GenerateAction"
-Cohesion: 0.22
-Nodes (10): GenerateAction, AddLocalImages, Call, OpenCropImage, OpenCropJson, OpenInGamePreview, OpenSavePresetModal, OpenSubjectModal (+2 more)
+Cohesion: 0.29
+Nodes (8): GenerateAction, AddLocalImages, Call, OpenCropJson, OpenSavePresetModal, OpenSubjectModal, SelectImage, open_image_picker()
 
 ### Community 9 - "ClKernel"
 Cohesion: 0.22
@@ -188,9 +196,25 @@ Nodes (3): cl_program, ClProgram, info_string()
 Cohesion: 0.29
 Nodes (7): cl_bitfield, CL_DEVICE_TYPE_ALL, CL_DEVICE_TYPE_GPU, CL_MEM_COPY_HOST_PTR, CL_MEM_READ_ONLY, CL_MEM_READ_WRITE, CL_MEM_WRITE_ONLY
 
-### Community 12 - "BackendMsg"
+### Community 12 - "json"
+Cohesion: 0.23
+Nodes (3): RegionCheckpoint, RegionWorkflowState, tracks_and_restores_region_checkpoints()
+
+### Community 13 - "workspace.rs"
+Cohesion: 0.30
+Nodes (10): build_image_manifest(), format_bytes(), generates_stable_workspace_ids_and_formats_bytes(), generator_json_output_base(), generator_live_preview_path(), hash8(), image_workspace_id(), read_manifest() (+2 more)
+
+### Community 14 - "lib.rs"
+Cohesion: 0.22
+Nodes (6): APP_DISPLAY_NAME, APP_VERSION, compares_semver_strings(), is_newer_version(), SemVer, UpdateState
+
+### Community 15 - "src/text.rs"
 Cohesion: 0.33
-Nodes (4): BackendMsg, Disconnected, Event, Response
+Nodes (10): boundary_mask_center_specs(), classifies_multilingual_scripts_and_masks(), detect_text_scripts(), estimate_text_layers(), is_cjk_char(), is_hangul_char(), is_rtl_char(), MASK_ROLE_BOUNDARY (+2 more)
+
+### Community 17 - "SubjectTool"
+Cohesion: 0.29
+Nodes (7): SubjectTool, BrushAdd, BrushSub, EllipseAdd, EllipseSub, RectAdd, RectSub
 
 ### Community 19 - "geometry.rs"
 Cohesion: 0.09
@@ -198,7 +222,11 @@ Nodes (37): clamp_byte(), crop_geometry_json_file(), CROP_TMP_SEQ, CropJsonResul
 
 ### Community 20 - "widgets.rs"
 Cohesion: 0.05
-Nodes (86): draw(), draw(), draw(), SavePresetModal, SavePresetResult, None, Save, validate_preset_name() (+78 more)
+Nodes (109): draw_checkerboard(), snap_rect_to_pixels(), draw(), draw(), draw(), SavePresetModal, SavePresetResult, None (+101 more)
+
+### Community 21 - "DrawTool"
+Cohesion: 0.29
+Nodes (7): DrawTool, Brush, Ellipse, Eraser, Fill, Line, Rect
 
 ### Community 22 - "GpuShape"
 Cohesion: 0.21
@@ -208,12 +236,16 @@ Nodes (4): adaptive_pad(), build_shape_precomp(), GpuSession<'a>, GpuShape
 Cohesion: 0.17
 Nodes (11): Architecture & Native Rust Roadmap, Build Rust Workspace (`engine` + `ui`), Building from Source & Testing, Features, License, Prerequisites, Presets (`config/settings/`), Quick Start (+3 more)
 
+### Community 25 - "SubjectAction"
+Cohesion: 0.40
+Nodes (5): SubjectAction, None, Redetect, Reset, Save
+
 ### Community 27 - "Changelog"
 Cohesion: 0.06
 Nodes (33): Changelog, v1.3.0 / 2026-05-21, v1.4.0 / 2026-05-21, v1.4.1 / 2026-05-21, v1.5.0 / 2026-05-22, v1.5.1 / 2026-05-22, v1.5.2 / 2026-05-22, v1.5.3 / 2026-05-22 (+25 more)
 
 ### Community 32 - "fh6_resources.rs"
-Cohesion: 0.26
+Cohesion: 0.29
 Nodes (6): classify_preview_style(), formats_type_codes_and_loads_catalog_csv(), load_vinyl_polygons_from_dir(), ShapeCatalog, ShapeCatalogEntry, type_code_to_resource()
 
 ### Community 37 - "opencl_ffi.rs"
@@ -225,28 +257,32 @@ Cohesion: 0.05
 Nodes (37): args, inputs, integration, spec, speckit_review_plan_verdict, speckit_review_spec_verdict, default, prompt (+29 more)
 
 ### Community 48 - "src/subject.rs"
-Cohesion: 0.06
-Nodes (52): builds_multi_gpu_env_overrides(), device_env_overrides(), enumerate_devices(), find_device(), formats_label_and_classifies_vendor(), GPU_CACHE, GpuDevice, hide_env_value() (+44 more)
+Cohesion: 0.07
+Nodes (39): AUTO_BG_MAX, AUTO_BG_MIN, auto_subject_detail_matches_python_formula(), AUTO_SUBJECT_MAX, AUTO_SUBJECT_MIN, box_blur_f32(), CachedPlan, clamp() (+31 more)
 
 ### Community 51 - "update.rs"
 Cohesion: 0.14
 Nodes (18): is_horizontal_rule(), MdSpan, Bold, Code, Italic, Link, Text, parse_inline_markdown() (+10 more)
 
+### Community 52 - "NativeDispatcher"
+Cohesion: 0.05
+Nodes (32): APP_DATA_DIR_NAME, AppPaths, find_dev_root(), is_dev_checkout(), PORTABLE_FLAG_NAME, resolves_data_dir_override(), resolves_dev_checkout(), resolves_portable_mode() (+24 more)
+
 ### Community 53 - "json_io.rs"
-Cohesion: 0.17
+Cohesion: 0.15
 Nodes (3): GeometryPayloadRef, load_resume_shapes(), roundtrips_geometry_json()
 
 ### Community 55 - "ForzaPainterApp"
-Cohesion: 0.05
-Nodes (36): ForzaPainterApp, PendingRpc, AsyncImageDecoder, CacheKey, decode_data_url(), decode_to_color_image(), DecodedImage, DecodeJob (+28 more)
+Cohesion: 0.06
+Nodes (35): ForzaPainterApp, PendingRpc, AsyncImageDecoder, CacheKey, decode_data_url(), decode_to_color_image(), DecodedImage, DecodeJob (+27 more)
 
 ### Community 63 - "engine/src/main.rs"
-Cohesion: 0.09
+Cohesion: 0.10
 Nodes (19): save_preview_rgba_png(), save_geometry_atomic(), BatchJob, BatchManifest, checkpoint_worker_saves_fifo_and_surfaces_errors(), CheckpointQueue, CheckpointWorker, default_output_prefix() (+11 more)
 
 ### Community 64 - "draw"
-Cohesion: 0.10
-Nodes (13): draw(), DrawAction, Call, Log, DrawState, DrawTool, Brush, Ellipse (+5 more)
+Cohesion: 0.21
+Nodes (3): draw(), draw_canvas(), DrawState
 
 ### Community 65 - "common.ps1"
 Cohesion: 0.16
@@ -341,16 +377,16 @@ Cohesion: 0.22
 Nodes (8): 1. OpenCL Kernels (`engine/kernels/`), 2. Rust Engine (`engine/src/`), 3. Python Backend & Presets, Architecture Overview, Implementation Plan: Turbo Quality v3, Phase 1: Perceptual Edge & Saliency Error Weighting (Current Implementation Scope), Phase 2: Contribution-Threshold Occlusion Pruning & Post-Pass Re-Optimization (Planned Next), Phase 3: Additional FH6 Primitives (Planned Future)
 
 ### Community 103 - "region.rs"
-Cohesion: 0.15
-Nodes (6): RegionAction, Call, RegionCheckpoint, RegionState, triangulate(), SPLIT_GAP
+Cohesion: 0.27
+Nodes (8): SettingProfile, draw(), draw_canvas(), RegionAction, Call, RegionCheckpoint, RegionState, triangulate()
 
 ### Community 106 - "Measured Results"
 Cohesion: 0.25
 Nodes (7): Conclusions & Preset Calibration, `image/jpg/albero.jpg` (Detailed photo), `image/png/melo 4k.png` (High-detail illustration), Measured Results, Phase 1 A/B Benchmark — Perceptual Edge & Saliency Error Weighting, Synthetic `logo` (1400x1400 sharp geometric), Synthetic `scene` (1400x1400 multi-frequency)
 
 ### Community 109 - "subject.rs"
-Cohesion: 0.12
-Nodes (17): draw(), load_mask_and_error_transitions(), mask_to_overlay_color(), open_for_image_is_safe_before_mask_loads(), SubjectAction, None, Redetect, Reset (+9 more)
+Cohesion: 0.23
+Nodes (5): draw(), load_mask_and_error_transitions(), mask_to_overlay_color(), open_for_image_is_safe_before_mask_loads(), SubjectModal
 
 ### Community 112 - "Feature Specification: Turbo Quality v3 (Perceptual Weighting, Occlusion Pruning & Additional FH6 Primitives)"
 Cohesion: 0.40
@@ -365,7 +401,7 @@ Cohesion: 0.06
 Nodes (37): AspectLock, Free, Ratio3x2, Ratio4x3, Square, Wide16x9, CropAction, ApplyImage (+29 more)
 
 ### Community 116 - "json_renderer.rs"
-Cohesion: 0.07
+Cohesion: 0.06
 Nodes (43): arc_segments(), build_vinyl_vector_mesh(), ellipse_uses_fh6_minus_90_angle_and_swapped_axes(), FH6_TYPE_CODE_BASE, is_typecode_payload(), map_uv_to_screen(), paint_vinyl_vector(), parse_color() (+35 more)
 
 ### Community 117 - "Benchmark Report — Turbo Intelligence v4 (`008-turbo-intelligence-v4`)"
@@ -373,8 +409,8 @@ Cohesion: 0.33
 Nodes (5): Benchmark Report — Turbo Intelligence v4 (`008-turbo-intelligence-v4`), Overall Summary Totals (All 9 Workloads), Per-Workload A/B Results (v0.3 vs v0.4 Pre-Opt vs v0.4 Final), Speed Optimizations Applied, Verification Gates
 
 ### Community 118 - "prefs.rs"
-Cohesion: 0.05
-Nodes (42): default_glass_mode(), default_subject_detail_mode(), default_ui_theme(), load_ui_preferences(), PREF_TMP_SEQ, roundtrips_preserving_unknown_fields(), sanitizes_invalid_values(), save_ui_preferences_atomic() (+34 more)
+Cohesion: 0.16
+Nodes (12): default_glass_mode(), default_subject_detail_mode(), default_ui_theme(), load_ui_preferences(), PREF_TMP_SEQ, roundtrips_preserving_unknown_fields(), sanitizes_invalid_values(), save_ui_preferences_atomic() (+4 more)
 
 ### Community 119 - "Feature Specification: 1-Click GitHub Auto-Update (`007-self-updater`)"
 Cohesion: 0.50
@@ -393,8 +429,8 @@ Cohesion: 0.32
 Nodes (6): cl_device_id, cl_platform_id, device_u32(), device_u64(), device_usize(), DeviceDescriptor
 
 ### Community 129 - "markdown_sections.py"
-Cohesion: 0.09
-Nodes (18): build_image_manifest(), format_bytes(), generates_stable_workspace_ids_and_formats_bytes(), generator_json_output_base(), generator_live_preview_path(), hash8(), image_workspace_id(), read_manifest() (+10 more)
+Cohesion: 0.14
+Nodes (8): _anchor(), _link_labels(), _main(), replace_section(), SectionCandidate, SectionDiagnostic, SectionReplacementError, validate_section_selector()
 
 ### Community 130 - "Feature Specification: Turbo Subject Focus (`010-turbo-subject-focus`)"
 Cohesion: 0.33
@@ -409,8 +445,8 @@ Cohesion: 0.40
 Nodes (4): Feature Specification: Turbo Quality v5 (`011-turbo-quality-v5`), Functional Requirements, Hard Gates, Summary
 
 ### Community 136 - "import.rs"
-Cohesion: 0.15
-Nodes (7): ImportAction, Call, OpenCropJson, OpenInGamePreview, SelectJson, ImportState, JsonEntry
+Cohesion: 0.28
+Nodes (4): ImportState, JsonEntry, SHELL_GAP, SPLIT_GAP
 
 ### Community 137 - "c_void"
 Cohesion: 0.52
@@ -421,19 +457,19 @@ Cohesion: 0.16
 Nodes (5): GpuEngine, GpuSession, PendingPreview, StagingSlot, StagingSlot<'a, T>
 
 ### Community 144 - "text.rs"
-Cohesion: 0.18
-Nodes (8): FontEntry, humanize_id(), script_label(), TextAction, Call, SendToImport, TextPresetEntry, TextState
+Cohesion: 0.20
+Nodes (10): draw(), draw_preview(), FontEntry, humanize_id(), script_label(), TextAction, Call, SendToImport (+2 more)
 
 ### Community 150 - "generate.rs"
-Cohesion: 0.14
-Nodes (8): CustomParams, GenerateState, GpuDevice, ImageEntry, SettingProfile, SubjectDetailMode, Auto, Manual
+Cohesion: 0.16
+Nodes (8): CustomParams, draw(), GenerateState, GpuDevice, ImageEntry, SubjectDetailMode, Auto, Manual
 
 ### Community 158 - "ProcessMemory"
-Cohesion: 0.14
+Cohesion: 0.15
 Nodes (10): all_profiles(), COMMON_SCAN_REGIONS, find_signature(), GameProfile, get_profile(), KNOWN_LIVERY_SIGNATURE, ProcessMemory, PROFILE_FH5 (+2 more)
 
 ### Community 159 - "super"
-Cohesion: 0.33
+Cohesion: 0.29
 Nodes (8): adaptive_pad_scales_with_shape_span(), BatchPolicy, caps_batch_at_save_at_milestone(), effective_batch_limit(), mk_shape(), resolve_post_hc_overlaps(), select_disjoint_batch(), selects_non_overlapping_within_threshold()
 
 ### Community 171 - "ActiveTab"
@@ -441,28 +477,28 @@ Cohesion: 0.25
 Nodes (8): ActiveTab, Draw, Export, Generate, Import, Region, Text, Tutorial
 
 ### Community 191 - "runner.rs"
-Cohesion: 0.13
-Nodes (10): parse_progress_line(), parses_progress_stdout_line(), RunnerEvent, Finished, Log, Preview, Progress, spawn_engine() (+2 more)
+Cohesion: 0.18
+Nodes (12): format_eta_clock(), format_progress_with_eta(), format_remaining(), parse_progress_counts(), parse_progress_line(), parses_progress_stdout_line(), RunnerEvent, Finished (+4 more)
 
 ## Knowledge Gaps
-- **111 isolated node(s):** `forza-painter-core`, `GenSource`, `GenLivePreview`, `GenPreviewVinyl`, `GenSubjectOverlay` (+106 more)
+- **113 isolated node(s):** `forza-painter-core`, `Rectangle`, `RotatedRectangle`, `RotatedTriangle`, `RotatedEllipse` (+108 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 528 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **22 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **23 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `ForzaPainterApp` connect `ForzaPainterApp` to `app.rs`, `widgets.rs`, `update.rs`, `NativeDispatcher`, `draw`, `region.rs`, `subject.rs`, `crop.rs`, `json_renderer.rs`, `import.rs`, `text.rs`, `generate.rs`, `ActiveTab`?**
-  _High betweenness centrality (0.038) - this node is a cross-community bridge._
-- **What connects `forza-painter-core`, `GenSource`, `GenLivePreview` to the rest of the system?**
-  _111 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `ForzaPainterApp` connect `ForzaPainterApp` to `theme.rs`, `app.rs`, `widgets.rs`, `update.rs`, `NativeDispatcher`, `draw`, `region.rs`, `subject.rs`, `crop.rs`, `json_renderer.rs`, `import.rs`, `text.rs`, `generate.rs`, `ActiveTab`?**
+  _High betweenness centrality (0.056) - this node is a cross-community bridge._
+- **Are the 24 inferred relationships involving `semibold_font()` (e.g. with `.draw_footer()` and `.draw_top_bar()`) actually correct?**
+  _`semibold_font()` has 24 INFERRED edges - model-reasoned connections that need verification._
+- **What connects `forza-painter-core`, `Rectangle`, `RotatedRectangle` to the rest of the system?**
+  _113 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `theme.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.09538461538461539 - nodes in this community are weakly interconnected._
-- **Why does `NativeDispatcher` connect `NativeDispatcher` to `AppPaths`, `app.rs`, `BackendMsg`, `ForzaPainterApp`?**
-  _High betweenness centrality (0.024) - this node is a cross-community bridge._
-- **Should `AppPaths` be split into smaller, more focused modules?**
-  _Cohesion score 0.14619883040935672 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.0873015873015873 - nodes in this community are weakly interconnected._
+- **Why does `Theme` connect `widgets.rs` to `theme.rs`, `tabs/draw.rs`, `app.rs`, `Stroke`, `apply_to_ctx_keeps_selected_dropdown_text_visible_and_slider_fill`, `update.rs`, `ForzaPainterApp`, `draw`, `region.rs`, `json_renderer.rs`, `import.rs`, `text.rs`, `generate.rs`?**
+  _High betweenness centrality (0.035) - this node is a cross-community bridge._
 - **Should `app.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.11764705882352941 - nodes in this community are weakly interconnected._
-- **Should `geometry.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.09302325581395349 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.13333333333333333 - nodes in this community are weakly interconnected._
+- **Why does `NativeDispatcher` connect `NativeDispatcher` to `app.rs`, `ForzaPainterApp`?**
+  _High betweenness centrality (0.027) - this node is a cross-community bridge._

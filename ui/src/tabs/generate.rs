@@ -296,34 +296,65 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 300.0);
+
+    match widgets::compute_split_layout(total_w, total_h, 300.0, 200.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+                draw_controls(ui, theme, state, generation_running, can_generate, left_w, total_h, actions);
+                draw_preview(ui, theme, state, generation_running, right_w, total_h, actions);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+                draw_preview(ui, theme, state, generation_running, width, preview_h, actions);
+                draw_controls(ui, theme, state, generation_running, can_generate, width, controls_h, actions);
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut GenerateState,
+    generation_running: bool,
+    can_generate: bool,
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<GenerateAction>,
+) {
     let scroll_bar_reserve = 10.0;
-    let card_outer_w = (left_w - scroll_bar_reserve).max(200.0);
+    let card_outer_w = (left_w - scroll_bar_reserve).max(120.0);
+    let queue_max_h = (total_h * 0.28).clamp(110.0, 240.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+    // LEFT COLUMN (scrollable cards + pinned action dock at bottom)
+    ui.allocate_ui_with_layout(
+        Vec2::new(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(left_w);
+            let action_bar_h = 58.0;
+            let scroll_h = (total_h - action_bar_h - SHELL_GAP).max(80.0);
 
-        // LEFT COLUMN (scrollable cards + pinned action dock at bottom)
-        ui.allocate_ui_with_layout(
-            Vec2::new(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(left_w);
-                let action_bar_h = 58.0;
-                let scroll_h = (total_h - action_bar_h - SHELL_GAP).max(120.0);
-
-                ui.allocate_ui(Vec2::new(left_w, scroll_h), |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("gen_left_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            // Card 1: Source Images
-                            widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                                widgets::card_header(ui, theme, "Step 1 - Choose images", |ui| {
-                                    if widgets::small_button(ui, theme, "Add images", true).clicked() {
-                                        open_image_picker(actions);
-                                    }
-                                });
+            ui.allocate_ui(Vec2::new(left_w, scroll_h), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("gen_left_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Card 1: Source Images
+                        widgets::left_column_card(ui, theme, card_outer_w, |ui| {
+                            widgets::card_header_actions(ui, theme, "Step 1 - Choose images", |ui| {
+                                if widgets::small_button(ui, theme, "Add images", true).clicked() {
+                                    open_image_picker(actions);
+                                }
+                            });
                                 ui.add_space(6.0);
 
                                 // Clickable dropzone (matches original UI behavior)
@@ -388,7 +419,7 @@ pub fn draw(
                                         let mut crop_p: Option<String> = None;
                                         egui::ScrollArea::vertical()
                                             .id_salt("gen_queue_scroll")
-                                            .max_height(180.0)
+                                            .max_height(queue_max_h)
                                             .show(ui, |ui| {
                                                 for item in &state.images {
                                                     let is_sel = state.selected_image.as_deref()
@@ -461,7 +492,7 @@ pub fn draw(
 
                             // Card 2: Quality & GPU
                             widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                                widgets::card_header(ui, theme, "Step 2 - Choose quality", |ui| {
+                                widgets::card_header_actions(ui, theme, "Step 2 - Choose quality", |ui| {
                                     if widgets::small_button(ui, theme, "Open preset folder", true)
                                         .clicked()
                                     {
@@ -526,7 +557,7 @@ pub fn draw(
                                         .font(semibold_font(12.0))
                                         .color(theme.text_secondary),
                                 );
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     let gpu_label = if state.selected_gpu_key.is_empty() {
                                         "Auto (best GPU)"
                                     } else {
@@ -548,7 +579,13 @@ pub fn draw(
                                         .size()
                                         .x
                                         + 20.0;
-                                    let combo_w = (ui.available_width() - refresh_btn_w - 8.0).max(100.0);
+                                    let avail_gpu_w = ui.available_width();
+                                    let combo_w = if avail_gpu_w >= refresh_btn_w + 130.0 {
+                                        avail_gpu_w - refresh_btn_w - 8.0
+                                    } else {
+                                        avail_gpu_w
+                                    }
+                                    .max(80.0);
                                     egui::ComboBox::from_id_salt("gen_gpu")
                                         .selected_text(gpu_label)
                                         .width(combo_w)
@@ -610,62 +647,88 @@ pub fn draw(
                                         .collect();
                                     let seg_w = widgets::segmented_control_width(ui, &opts);
                                     let row_w = ui.available_width();
-                                    let row_h = 38.0;
-                                    let (row_rect, _) =
-                                        ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+                                    if row_w >= seg_w + 140.0 {
+                                        let row_h = 38.0;
+                                        let (row_rect, _) =
+                                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
 
-                                    let seg_rect = egui::Rect::from_min_max(
-                                        egui::pos2(
-                                            (row_rect.right() - seg_w).max(row_rect.left() + 80.0),
-                                            row_rect.top(),
-                                        ),
-                                        row_rect.max,
-                                    );
-                                    let text_rect = egui::Rect::from_min_max(
-                                        row_rect.min,
-                                        egui::pos2(
-                                            (seg_rect.left() - 12.0).max(row_rect.left() + 40.0),
-                                            row_rect.bottom(),
-                                        ),
-                                    );
+                                        let seg_rect = egui::Rect::from_min_max(
+                                            egui::pos2(
+                                                (row_rect.right() - seg_w).max(row_rect.left() + 80.0),
+                                                row_rect.top(),
+                                            ),
+                                            row_rect.max,
+                                        );
+                                        let text_rect = egui::Rect::from_min_max(
+                                            row_rect.min,
+                                            egui::pos2(
+                                                (seg_rect.left() - 12.0).max(row_rect.left() + 40.0),
+                                                row_rect.bottom(),
+                                            ),
+                                        );
 
-                                    ui.allocate_new_ui(
-                                        egui::UiBuilder::new()
-                                            .max_rect(text_rect)
-                                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new("Parallel images")
-                                                    .font(semibold_font(12.0))
-                                                    .color(theme.text_primary),
-                                            );
-                                            ui.label(
-                                                RichText::new("Only helps with several images queued.")
-                                                    .small()
-                                                    .color(theme.text_muted),
-                                            );
-                                        },
-                                    );
+                                        ui.allocate_new_ui(
+                                            egui::UiBuilder::new()
+                                                .max_rect(text_rect)
+                                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new("Parallel images")
+                                                        .font(semibold_font(12.0))
+                                                        .color(theme.text_primary),
+                                                );
+                                                ui.label(
+                                                    RichText::new("Only helps with several images queued.")
+                                                        .small()
+                                                        .color(theme.text_muted),
+                                                );
+                                            },
+                                        );
 
-                                    ui.allocate_new_ui(
-                                        egui::UiBuilder::new()
-                                            .max_rect(seg_rect)
-                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                        |ui| {
-                                            if widgets::segmented_control(
-                                                ui,
-                                                theme,
-                                                "gen_parallel_seg",
-                                                &opts,
-                                                &mut state.parallel_jobs,
-                                            ) {
-                                                actions.push(GenerateAction::Call {
-                                                    method: "set_parallel_jobs",
-                                                    args: json!([state.parallel_jobs]),
-                                                });
-                                            }
-                                        },
-                                    );
+                                        ui.allocate_new_ui(
+                                            egui::UiBuilder::new()
+                                                .max_rect(seg_rect)
+                                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                            |ui| {
+                                                if widgets::segmented_control(
+                                                    ui,
+                                                    theme,
+                                                    "gen_parallel_seg",
+                                                    &opts,
+                                                    &mut state.parallel_jobs,
+                                                ) {
+                                                    actions.push(GenerateAction::Call {
+                                                        method: "set_parallel_jobs",
+                                                        args: json!([state.parallel_jobs]),
+                                                    });
+                                                }
+                                            },
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Parallel images")
+                                                .font(semibold_font(12.0))
+                                                .color(theme.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new("Only helps with several images queued.")
+                                                .small()
+                                                .color(theme.text_muted),
+                                        );
+                                        ui.add_space(4.0);
+                                        if widgets::segmented_control(
+                                            ui,
+                                            theme,
+                                            "gen_parallel_seg",
+                                            &opts,
+                                            &mut state.parallel_jobs,
+                                        ) {
+                                            actions.push(GenerateAction::Call {
+                                                method: "set_parallel_jobs",
+                                                args: json!([state.parallel_jobs]),
+                                            });
+                                        }
+                                    }
                                 }
                             });
 
@@ -795,18 +858,23 @@ pub fn draw(
 
                                     ui.add_space(8.0);
                                     let col_gap = 10.0;
-                                    let half_w = ((ui.available_width() - col_gap) * 0.5).max(80.0);
+                                    let avail_subj_w = ui.available_width();
+                                    let two_col_subj = avail_subj_w >= 270.0;
+                                    let half_w = if two_col_subj {
+                                        ((avail_subj_w - col_gap) * 0.5).max(80.0)
+                                    } else {
+                                        avail_subj_w.max(80.0)
+                                    };
                                     let sl_w = (half_w - 46.0).max(48.0);
                                     ui.add_enabled_ui(
                                         state.subject_detail_mode == SubjectDetailMode::Manual,
                                         |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                            let draw_subj_slider = |ui: &mut Ui, w: f32, val: &mut f32| {
                                                 ui.allocate_ui_with_layout(
-                                                    Vec2::new(half_w, 46.0),
+                                                    Vec2::new(w, 46.0),
                                                     egui::Layout::top_down(egui::Align::Min),
                                                     |ui| {
-                                                        ui.set_max_width(half_w);
+                                                        ui.set_max_width(w);
                                                         ui.label(
                                                             RichText::new("Subject detail")
                                                                 .font(semibold_font(11.8))
@@ -815,11 +883,11 @@ pub fn draw(
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().slider_width = sl_w;
                                                             ui.add(
-                                                                egui::Slider::new(&mut state.subject_detail, 1.0..=3.5)
+                                                                egui::Slider::new(val, 1.0..=3.5)
                                                                     .show_value(false),
                                                             );
                                                             ui.label(
-                                                                RichText::new(format!("{:.2}x", state.subject_detail))
+                                                                RichText::new(format!("{:.2}x", *val))
                                                                     .monospace()
                                                                     .size(11.0)
                                                                     .color(theme.text_muted),
@@ -827,11 +895,13 @@ pub fn draw(
                                                         });
                                                     },
                                                 );
+                                            };
+                                            let draw_bg_slider = |ui: &mut Ui, w: f32, val: &mut f32| {
                                                 ui.allocate_ui_with_layout(
-                                                    Vec2::new(half_w, 46.0),
+                                                    Vec2::new(w, 46.0),
                                                     egui::Layout::top_down(egui::Align::Min),
                                                     |ui| {
-                                                        ui.set_max_width(half_w);
+                                                        ui.set_max_width(w);
                                                         ui.label(
                                                             RichText::new("Background detail")
                                                                 .font(semibold_font(11.8))
@@ -840,11 +910,11 @@ pub fn draw(
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().slider_width = sl_w;
                                                             ui.add(
-                                                                egui::Slider::new(&mut state.bg_detail, 0.2..=1.0)
+                                                                egui::Slider::new(val, 0.2..=1.0)
                                                                     .show_value(false),
                                                             );
                                                             ui.label(
-                                                                RichText::new(format!("{:.2}x", state.bg_detail))
+                                                                RichText::new(format!("{:.2}x", *val))
                                                                     .monospace()
                                                                     .size(11.0)
                                                                     .color(theme.text_muted),
@@ -852,7 +922,18 @@ pub fn draw(
                                                         });
                                                     },
                                                 );
-                                            });
+                                            };
+                                            if two_col_subj {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = col_gap;
+                                                    draw_subj_slider(ui, half_w, &mut state.subject_detail);
+                                                    draw_bg_slider(ui, half_w, &mut state.bg_detail);
+                                                });
+                                            } else {
+                                                draw_subj_slider(ui, half_w, &mut state.subject_detail);
+                                                ui.add_space(4.0);
+                                                draw_bg_slider(ui, half_w, &mut state.bg_detail);
+                                            }
                                         },
                                     );
                                 }
@@ -909,56 +990,52 @@ pub fn draw(
                                     });
                                     ui.add_space(8.0);
                                     let col_gap = 10.0;
-                                    let half_w = ((ui.available_width() - col_gap) * 0.5).max(90.0);
+                                    let avail_custom_w = ui.available_width();
+                                    let two_col_custom = avail_custom_w >= 280.0;
+                                    let half_w = if two_col_custom {
+                                        ((avail_custom_w - col_gap) * 0.5).max(90.0)
+                                    } else {
+                                        avail_custom_w.max(90.0)
+                                    };
 
                                     let field_pair = |ui: &mut Ui,
                                                       l1: &str,
                                                       v1: &mut String,
                                                       l2: &str,
                                                       v2: &mut String| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = col_gap;
+                                        let draw_one = |ui: &mut Ui, lbl: &str, val: &mut String| {
                                             ui.allocate_ui_with_layout(
                                                 Vec2::new(half_w, 50.0),
                                                 egui::Layout::top_down(egui::Align::Min),
                                                 |ui| {
                                                     ui.set_max_width(half_w);
                                                     ui.label(
-                                                        RichText::new(l1)
+                                                        RichText::new(lbl)
                                                             .font(semibold_font(11.8))
                                                             .color(theme.text_secondary),
                                                     );
                                                     widgets::styled_text_edit(
                                                         ui,
                                                         theme,
-                                                        v1,
+                                                        val,
                                                         "",
                                                         true,
                                                         half_w,
                                                     );
                                                 },
                                             );
-                                            ui.allocate_ui_with_layout(
-                                                Vec2::new(half_w, 50.0),
-                                                egui::Layout::top_down(egui::Align::Min),
-                                                |ui| {
-                                                    ui.set_max_width(half_w);
-                                                    ui.label(
-                                                        RichText::new(l2)
-                                                            .font(semibold_font(11.8))
-                                                            .color(theme.text_secondary),
-                                                    );
-                                                    widgets::styled_text_edit(
-                                                        ui,
-                                                        theme,
-                                                        v2,
-                                                        "",
-                                                        true,
-                                                        half_w,
-                                                    );
-                                                },
-                                            );
-                                        });
+                                        };
+                                        if two_col_custom {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                draw_one(ui, l1, v1);
+                                                draw_one(ui, l2, v2);
+                                            });
+                                        } else {
+                                            draw_one(ui, l1, v1);
+                                            ui.add_space(4.0);
+                                            draw_one(ui, l2, v2);
+                                        }
                                         ui.add_space(6.0);
                                     };
 
@@ -966,13 +1043,12 @@ pub fn draw(
                                     field_pair(ui, "Random samples", &mut state.custom.random_samples, "Mutated samples", &mut state.custom.mutated_samples);
 
                                     // Save checkpoints + Preprocess mode
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = col_gap;
+                                    let draw_save_ckpt = |ui: &mut Ui, w: f32, val: &mut String| {
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(half_w, 50.0),
+                                            Vec2::new(w, 50.0),
                                             egui::Layout::top_down(egui::Align::Min),
                                             |ui| {
-                                                ui.set_max_width(half_w);
+                                                ui.set_max_width(w);
                                                 ui.label(
                                                     RichText::new("Save checkpoints")
                                                         .font(semibold_font(11.8))
@@ -981,31 +1057,33 @@ pub fn draw(
                                                 widgets::styled_text_edit(
                                                     ui,
                                                     theme,
-                                                    &mut state.custom.save_at,
+                                                    val,
                                                     "300,600,...",
                                                     true,
-                                                    half_w,
+                                                    w,
                                                 );
                                             },
                                         );
+                                    };
+                                    let draw_preproc = |ui: &mut Ui, w: f32, val: &mut String| {
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(half_w, 50.0),
+                                            Vec2::new(w, 50.0),
                                             egui::Layout::top_down(egui::Align::Min),
                                             |ui| {
-                                                ui.set_max_width(half_w);
+                                                ui.set_max_width(w);
                                                 ui.label(
                                                     RichText::new("Preprocess mode")
                                                         .font(semibold_font(11.8))
                                                         .color(theme.text_secondary),
                                                 );
                                                 egui::ComboBox::from_id_salt("gen_preprocess_mode")
-                                                    .selected_text(&state.custom.preprocess_mode)
-                                                    .width(half_w)
+                                                    .selected_text(val.as_str())
+                                                    .width(w)
                                                     .show_ui(ui, |ui| {
                                                         widgets::compact_popup_spacing(ui);
                                                         for pm in ["none", "luma_band"] {
                                                             ui.selectable_value(
-                                                                &mut state.custom.preprocess_mode,
+                                                                val,
                                                                 pm.to_string(),
                                                                 pm,
                                                             );
@@ -1013,17 +1091,27 @@ pub fn draw(
                                                     });
                                             },
                                         );
-                                    });
+                                    };
+                                    if two_col_custom {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = col_gap;
+                                            draw_save_ckpt(ui, half_w, &mut state.custom.save_at);
+                                            draw_preproc(ui, half_w, &mut state.custom.preprocess_mode);
+                                        });
+                                    } else {
+                                        draw_save_ckpt(ui, half_w, &mut state.custom.save_at);
+                                        ui.add_space(4.0);
+                                        draw_preproc(ui, half_w, &mut state.custom.preprocess_mode);
+                                    }
                                     ui.add_space(6.0);
 
                                     // Shape mode + Batch K
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = col_gap;
+                                    let draw_shape_mode = |ui: &mut Ui, w: f32, val: &mut String| {
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(half_w, 50.0),
+                                            Vec2::new(w, 50.0),
                                             egui::Layout::top_down(egui::Align::Min),
                                             |ui| {
-                                                ui.set_max_width(half_w);
+                                                ui.set_max_width(w);
                                                 ui.label(
                                                     RichText::new("Shape mode")
                                                         .font(semibold_font(11.8))
@@ -1045,14 +1133,14 @@ pub fn draw(
                                                             ("gradients", "Soft Gradients only"),
                                                         ]
                                                         .iter()
-                                                        .find(|(v, _)| *v == state.custom.shape_mode)
+                                                        .find(|(v, _)| *v == val.as_str())
                                                         .map(|(_, l)| (*l).to_string())
-                                                        .unwrap_or_else(|| state.custom.shape_mode.clone()),
+                                                        .unwrap_or_else(|| val.clone()),
                                                     )
-                                                    .width(half_w)
+                                                    .width(w)
                                                     .show_ui(ui, |ui| {
                                                         widgets::compact_popup_spacing(ui);
-                                                        for (val, label) in [
+                                                        for (v, label) in [
                                                             ("dynamic", "Dynamic (All Primitives)"),
                                                             ("solid_dynamic", "Solid Dynamic (No Gradients)"),
                                                             ("ellipses", "Ellipses only"),
@@ -1066,37 +1154,39 @@ pub fn draw(
                                                             ("gradients", "Soft Gradients only"),
                                                         ] {
                                                             ui.selectable_value(
-                                                                &mut state.custom.shape_mode,
-                                                                val.to_string(),
+                                                                val,
+                                                                v.to_string(),
                                                                 label,
                                                             );
                                                         }
                                                     });
                                             },
                                         );
+                                    };
+                                    let draw_batch_k = |ui: &mut Ui, w: f32, val: &mut String| {
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(half_w, 50.0),
+                                            Vec2::new(w, 50.0),
                                             egui::Layout::top_down(egui::Align::Min),
                                             |ui| {
-                                                ui.set_max_width(half_w);
+                                                ui.set_max_width(w);
                                                 ui.label(
                                                     RichText::new("Batch K (parallel shapes)")
                                                         .font(semibold_font(11.8))
                                                         .color(theme.text_secondary),
                                                 );
-                                                let batch_disp = if state.custom.batch_k == "0" {
+                                                let batch_disp = if val == "0" {
                                                     "Auto (1-12)".to_string()
-                                                } else if state.custom.batch_k == "1" {
+                                                } else if val == "1" {
                                                     "1 (Sequential)".to_string()
                                                 } else {
-                                                    state.custom.batch_k.clone()
+                                                    val.clone()
                                                 };
                                                 egui::ComboBox::from_id_salt("gen_batch_k")
                                                     .selected_text(batch_disp)
-                                                    .width(half_w)
+                                                    .width(w)
                                                     .show_ui(ui, |ui| {
                                                         widgets::compact_popup_spacing(ui);
-                                                        for (val, label) in [
+                                                        for (v, label) in [
                                                             ("0", "Auto (1-12)"),
                                                             ("1", "1 (Sequential / Max quality)"),
                                                             ("2", "2"),
@@ -1105,15 +1195,26 @@ pub fn draw(
                                                             ("12", "12"),
                                                         ] {
                                                             ui.selectable_value(
-                                                                &mut state.custom.batch_k,
-                                                                val.to_string(),
+                                                                val,
+                                                                v.to_string(),
                                                                 label,
                                                             );
                                                         }
                                                     });
                                             },
                                         );
-                                    });
+                                    };
+                                    if two_col_custom {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = col_gap;
+                                            draw_shape_mode(ui, half_w, &mut state.custom.shape_mode);
+                                            draw_batch_k(ui, half_w, &mut state.custom.batch_k);
+                                        });
+                                    } else {
+                                        draw_shape_mode(ui, half_w, &mut state.custom.shape_mode);
+                                        ui.add_space(4.0);
+                                        draw_batch_k(ui, half_w, &mut state.custom.batch_k);
+                                    }
                                     ui.add_space(6.0);
 
                                     // Full-width Perceptual edge weight slider
@@ -1165,20 +1266,31 @@ pub fn draw(
                 // Pinned bottom action dock matching HTML reference (aligned to card_outer_w)
                 ui.add_space(SHELL_GAP);
                 widgets::sticky_dock_frame(theme).show(ui, |ui| {
-                    let inner_w = (card_outer_w - 24.0).max(180.0);
+                    let inner_w = (card_outer_w - 24.0).max(120.0);
                     ui.set_min_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let folder_w = 36.0;
-                        let rem = (inner_w - folder_w - 16.0).max(160.0);
+                        let rem = (inner_w - folder_w - 16.0).max(80.0);
+                        let compact_dock = inner_w < 385.0;
+                        let prim_lbl = if compact_dock {
+                            "Generate"
+                        } else {
+                            "Generate with current settings"
+                        };
+                        let stop_lbl = if compact_dock {
+                            "Stop"
+                        } else {
+                            "Stop current generation"
+                        };
                         let prim_w = rem * 0.56;
                         let stop_w = rem * 0.44;
                         let can_start = !generation_running && !state.images.is_empty() && can_generate;
                         if widgets::primary_button_expanded(
                             ui,
                             theme,
-                            "Generate with current settings",
+                            prim_lbl,
                             can_start,
                             prim_w,
                         )
@@ -1211,7 +1323,7 @@ pub fn draw(
                         if widgets::danger_button_expanded(
                             ui,
                             theme,
-                            "Stop current generation",
+                            stop_lbl,
                             generation_running,
                             stop_w,
                         )
@@ -1235,42 +1347,60 @@ pub fn draw(
                 });
             },
         );
+}
 
-        // RIGHT COLUMN: strictly bounded Preview card (never overflows into status bar!)
-        widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+#[allow(clippy::too_many_arguments)]
+fn draw_preview(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut GenerateState,
+    generation_running: bool,
+    right_w: f32,
+    total_h: f32,
+    actions: &mut Vec<GenerateAction>,
+) {
+    // RIGHT COLUMN: strictly bounded Preview card (never overflows into status bar!)
+    widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+        let wide_hdr = inner_rect.width() >= 560.0;
+        let has_img = state.selected_image.is_some();
+        let has_json = state.last_generated_json.is_some();
+
+        let mut draw_action_btns = |ui: &mut Ui, state: &mut GenerateState| {
+            if widgets::primary_button(ui, theme, "In-Game Preview", has_img).clicked() {
+                if let Some(p) = &state.selected_image {
+                    actions.push(GenerateAction::OpenInGamePreview(p.clone()));
+                }
+            }
+            if has_json && widgets::small_button(ui, theme, "Crop JSON", true).clicked() {
+                if let Some(jp) = &state.last_generated_json {
+                    actions.push(GenerateAction::OpenCropJson(jp.clone()));
+                }
+            }
+            if widgets::small_button(ui, theme, "Crop", has_img).clicked() {
+                if let Some(p) = &state.selected_image {
+                    actions.push(GenerateAction::OpenCropImage(p.clone()));
+                }
+            }
+        };
+
+        if wide_hdr {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Preview")
                         .font(semibold_font(13.0))
                         .color(theme.text_primary),
                 );
-                if !state.preview_label.is_empty() && inner_rect.width() >= 480.0 {
+                if !state.preview_label.is_empty() {
                     widgets::truncated_badge_pill(
                         ui,
                         theme,
                         &state.preview_label,
-                        (inner_rect.width() * 0.30).clamp(64.0, 220.0),
+                        (inner_rect.width() * 0.28).clamp(64.0, 220.0),
                         theme.text_muted,
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let has_img = state.selected_image.is_some();
-                    let has_json = state.last_generated_json.is_some();
-                    if widgets::primary_button(ui, theme, "In-Game Preview", has_img).clicked() {
-                        if let Some(p) = &state.selected_image {
-                            actions.push(GenerateAction::OpenInGamePreview(p.clone()));
-                        }
-                    }
-                    if has_json && widgets::small_button(ui, theme, "Crop JSON", true).clicked() {
-                        if let Some(jp) = &state.last_generated_json {
-                            actions.push(GenerateAction::OpenCropJson(jp.clone()));
-                        }
-                    }
-                    if widgets::small_button(ui, theme, "Crop", has_img).clicked() {
-                        if let Some(p) = &state.selected_image {
-                            actions.push(GenerateAction::OpenCropImage(p.clone()));
-                        }
-                    }
+                    draw_action_btns(ui, state);
                     widgets::preview_bg_bar(
                         ui,
                         theme,
@@ -1280,7 +1410,38 @@ pub fn draw(
                     );
                 });
             });
-            ui.add_space(6.0);
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Preview")
+                        .font(semibold_font(13.0))
+                        .color(theme.text_primary),
+                );
+                if !state.preview_label.is_empty() {
+                    widgets::truncated_badge_pill(
+                        ui,
+                        theme,
+                        &state.preview_label,
+                        (inner_rect.width() - 90.0).max(64.0),
+                        theme.text_muted,
+                    );
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                widgets::preview_bg_bar(
+                    ui,
+                    theme,
+                    "gen_preview_bg_picker",
+                    &mut state.preview_bg,
+                    &mut state.preview_custom_rgb,
+                );
+                draw_action_btns(ui, state);
+            });
+        }
+        ui.add_space(6.0);
 
             let stage_h = (inner_rect.bottom() - ui.cursor().top()).max(80.0);
             let stage_size = Vec2::new(inner_rect.width(), stage_h);
@@ -1390,5 +1551,4 @@ pub fn draw(
                 }
             }
         });
-    });
 }

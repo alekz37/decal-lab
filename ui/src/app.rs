@@ -54,8 +54,6 @@ pub struct ForzaPainterApp {
 
     active_tab: ActiveTab,
     version: String,
-    lang: String,
-    languages: Vec<(String, String)>,
     is_admin: bool,
     processes: Vec<String>,
     selected_process_idx: usize,
@@ -154,8 +152,6 @@ impl ForzaPainterApp {
             icon_texture,
             active_tab: ActiveTab::Generate,
             version: forza_painter_core::updater::APP_VERSION.to_string(),
-            lang: "en".to_string(),
-            languages: vec![("English".to_string(), "en".to_string())],
             is_admin: forza_painter_core::system::is_admin(),
             processes: forza_painter_core::system::list_game_processes()
                 .into_iter()
@@ -725,11 +721,6 @@ impl ForzaPainterApp {
                     self.apply_settings_array(arr, result.get("selected_profile_label").and_then(Value::as_str));
                 }
             }
-            "set_language" => {
-                if let Some(code) = result.get("lang").and_then(Value::as_str) {
-                    self.lang = code.to_string();
-                }
-            }
             _ => {}
         }
     }
@@ -946,25 +937,9 @@ impl ForzaPainterApp {
         if let Some(v) = state.get("version").and_then(Value::as_str) {
             self.version = v.to_string();
         }
-        if let Some(lang) = state.get("lang").and_then(Value::as_str) {
-            self.lang = lang.to_string();
-        }
         self.is_admin = state.get("is_admin").and_then(Value::as_bool).unwrap_or(false);
         if let Some(url) = state.get("release_url").and_then(Value::as_str) {
             self.release_url = url.to_string();
-        }
-        if let Some(arr) = state.get("languages").and_then(Value::as_array) {
-            let parsed: Vec<(String, String)> = arr
-                .iter()
-                .filter_map(|l| {
-                    let name = l.get("name")?.as_str()?;
-                    let code = l.get("code")?.as_str()?;
-                    Some((name.to_string(), code.to_string()))
-                })
-                .collect();
-            if !parsed.is_empty() {
-                self.languages = parsed;
-            }
         }
         self.generator_available = state
             .get("generator_available")
@@ -1441,13 +1416,9 @@ impl ForzaPainterApp {
     }
 
     fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
-        let bar_rect = egui::Rect::from_min_size(
-            ui.cursor().min,
-            egui::vec2(ui.available_width(), TOP_BAR_HEIGHT),
-        );
-        ui.allocate_exact_size(bar_rect.size(), egui::Sense::hover());
+        let total_w = ui.available_width();
 
-        let tabs = [
+        let tabs_full = [
             (ActiveTab::Generate, "Generate JSON"),
             (ActiveTab::Import, "Import"),
             (ActiveTab::Region, "Region Paint"),
@@ -1456,15 +1427,85 @@ impl ForzaPainterApp {
             (ActiveTab::Export, "Export"),
             (ActiveTab::Tutorial, "Tutorial"),
         ];
+        let tabs_compact = [
+            (ActiveTab::Generate, "Generate"),
+            (ActiveTab::Import, "Import"),
+            (ActiveTab::Region, "Region"),
+            (ActiveTab::Draw, "Draw"),
+            (ActiveTab::Text, "Text"),
+            (ActiveTab::Export, "Export"),
+            (ActiveTab::Tutorial, "Tutorial"),
+        ];
 
-        // Track actual bounds of left brand and right controls to avoid any overlap
+        // Estimate right pills & left brand widths so we can pick the exact layout tier
+        // with zero overlap at any window width.
+        let proc_text = self
+            .processes
+            .get(self.selected_process_idx)
+            .cloned()
+            .unwrap_or_else(|| "No game".to_string());
+        let pill_font = semibold_font(11.8);
+        let updates_w = ui
+            .painter()
+            .layout_no_wrap("Updates".to_string(), pill_font.clone(), self.theme.text_primary)
+            .size()
+            .x
+            + 24.0
+            + if self.update_modal.has_update { 13.0 } else { 0.0 };
+        let proc_w = ui
+            .painter()
+            .layout_no_wrap(proc_text.clone(), pill_font, self.theme.text_primary)
+            .size()
+            .x
+            + 37.0;
+        let right_est_w = updates_w + 8.0 + proc_w;
+
+        let brand_font = semibold_font(13.5);
+        let title_w = ui
+            .painter()
+            .layout_no_wrap(
+                "Forza Painter FH6".to_string(),
+                brand_font,
+                self.theme.text_primary,
+            )
+            .size()
+            .x;
+        let ver_w = ui
+            .painter()
+            .layout_no_wrap(
+                self.version.clone(),
+                egui::FontId::monospace(11.0),
+                self.theme.text_muted,
+            )
+            .size()
+            .x
+            + 8.0;
+        let brand_full_w = 28.0 + 8.0 + title_w + ver_w;
+        let brand_compact_w = 28.0 + 8.0 + title_w;
+
+        let dock_full_w = widgets::nav_dock_width_padded(ui, &tabs_full, 18.0);
+        let dock_compact_w = widgets::nav_dock_width_padded(ui, &tabs_compact, 12.0);
+        let gap = 16.0;
+
+        let fits_single_full = brand_full_w + gap + dock_full_w + gap + right_est_w <= total_w;
+        let fits_single_compact =
+            !fits_single_full && (brand_compact_w + gap + dock_compact_w + gap + right_est_w <= total_w);
+        let two_row = !fits_single_full && !fits_single_compact;
+        let show_version = fits_single_full || (two_row && brand_full_w + gap + right_est_w <= total_w);
+
+        let bar_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(total_w, TOP_BAR_HEIGHT),
+        );
+        ui.allocate_exact_size(bar_rect.size(), egui::Sense::hover());
+
+        // Track actual bounds of left brand and right controls to guarantee zero overlap
         let left_end_x = ui
             .allocate_new_ui(
                 egui::UiBuilder::new()
                     .max_rect(bar_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    // Fixed strictly-square 28x28 logo box (independent of nav dock layout)
                     let (logo_rect, _) =
                         ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
                     ui.painter().rect_filled(
@@ -1491,12 +1532,14 @@ impl ForzaPainterApp {
                             .font(semibold_font(13.5))
                             .color(self.theme.text_primary),
                     );
-                    ui.label(
-                        RichText::new(&self.version)
-                            .monospace()
-                            .size(11.0)
-                            .color(self.theme.text_muted),
-                    );
+                    if show_version {
+                        ui.label(
+                            RichText::new(&self.version)
+                                .monospace()
+                                .size(11.0)
+                                .color(self.theme.text_muted),
+                        );
+                    }
                     ui.min_rect().right()
                 },
             )
@@ -1524,34 +1567,6 @@ impl ForzaPainterApp {
                         self.update_modal.open = true;
                     }
 
-                    let cur_lang = self
-                        .languages
-                        .iter()
-                        .find(|(_, c)| c == &self.lang)
-                        .map(|(n, _)| n.as_str())
-                        .unwrap_or("English");
-                    let mut next_lang: Option<String> = None;
-                    egui::ComboBox::from_id_salt("top_lang_pill")
-                        .selected_text(cur_lang)
-                        .width(104.0)
-                        .show_ui(ui, |ui| {
-                            widgets::compact_popup_spacing(ui);
-                            for (name, code) in &self.languages {
-                                if ui.selectable_label(&self.lang == code, name).clicked() {
-                                    next_lang = Some(code.clone());
-                                }
-                            }
-                        });
-                    if let Some(code) = next_lang {
-                        self.lang = code.clone();
-                        self.call("set_language", json!([code]));
-                    }
-
-                    let proc_text = self
-                        .processes
-                        .get(self.selected_process_idx)
-                        .map(String::as_str)
-                        .unwrap_or("No game");
                     let has_proc = !self.processes.is_empty();
                     let resp = widgets::pill_button(
                         ui,
@@ -1561,7 +1576,7 @@ impl ForzaPainterApp {
                         } else {
                             self.theme.text_muted
                         }),
-                        proc_text,
+                        &proc_text,
                         false,
                     );
                     let popup_id = ui.make_persistent_id("proc_pill_popup");
@@ -1606,32 +1621,67 @@ impl ForzaPainterApp {
             )
             .inner;
 
-        // Horizontally centered Floating Capsule Tab Dock (clamped safely between left and right groups)
-        let dock_w = widgets::nav_dock_width(ui, &tabs);
-        let min_x = left_end_x + 12.0;
-        let max_x = (right_start_x - 12.0 - dock_w).max(min_x);
-        let ideal_x = bar_rect.center().x - dock_w * 0.5;
-        let dock_x = ideal_x.clamp(min_x, max_x);
-        let dock_rect = egui::Rect::from_min_size(
-            egui::pos2(dock_x, bar_rect.top()),
-            egui::vec2(dock_w + 8.0, bar_rect.height()),
-        );
-        ui.allocate_new_ui(
-            egui::UiBuilder::new()
-                .max_rect(dock_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                widgets::nav_dock(ui, &self.theme, &tabs, &mut self.active_tab);
-            },
-        );
+        if !two_row {
+            let (tabs, dock_w, pad_x) = if fits_single_full {
+                (&tabs_full, dock_full_w, 18.0)
+            } else {
+                (&tabs_compact, dock_compact_w, 12.0)
+            };
+            let min_x = left_end_x + 12.0;
+            let max_x = (right_start_x - 12.0 - dock_w).max(min_x);
+            let ideal_x = bar_rect.center().x - dock_w * 0.5;
+            let dock_x = ideal_x.clamp(min_x, max_x);
+            let dock_rect = egui::Rect::from_min_size(
+                egui::pos2(dock_x, bar_rect.top()),
+                egui::vec2(dock_w + 8.0, bar_rect.height()),
+            );
+            ui.allocate_new_ui(
+                egui::UiBuilder::new()
+                    .max_rect(dock_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    widgets::nav_dock_with_pad(ui, &self.theme, tabs, &mut self.active_tab, pad_x);
+                },
+            );
+        } else {
+            // Narrow window: clean second row for the navigation capsule (scrollable if ultra-narrow)
+            ui.add_space(4.0);
+            let use_pad = if dock_compact_w <= total_w { 12.0 } else { 10.0 };
+            let eff_dock_w = widgets::nav_dock_width_padded(ui, &tabs_compact, use_pad);
+            if eff_dock_w <= total_w {
+                ui.vertical_centered(|ui| {
+                    widgets::nav_dock_with_pad(
+                        ui,
+                        &self.theme,
+                        &tabs_compact,
+                        &mut self.active_tab,
+                        use_pad,
+                    );
+                });
+            } else {
+                egui::ScrollArea::horizontal()
+                    .id_salt("top_nav_scroll")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        widgets::nav_dock_with_pad(
+                            ui,
+                            &self.theme,
+                            &tabs_compact,
+                            &mut self.active_tab,
+                            use_pad,
+                        );
+                    });
+            }
+        }
     }
 
     fn draw_footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         widgets::card_frame(&self.theme).show(ui, |ui| {
             // Drawer renders ABOVE the pinned status bar so logs open UPWARDS
             if self.logs_open {
+                let drawer_max_h = (ctx.screen_rect().height() * 0.24).clamp(72.0, 180.0);
                 widgets::recessed_frame(&self.theme).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let eta_txt = if !self.progress_text.is_empty() {
                             format!("{} · {} lines", self.progress_text, self.logs.len())
                         } else {
@@ -1659,7 +1709,7 @@ impl ForzaPainterApp {
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
                         .id_salt("footer_log_scroll")
-                        .max_height(150.0)
+                        .max_height(drawer_max_h)
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1678,6 +1728,8 @@ impl ForzaPainterApp {
 
             let total_w = ui.available_width();
             let status_kind = self.status_kind();
+            let show_gpu_badge = total_w >= 680.0;
+            let show_inline_progress = !self.progress_text.is_empty() && total_w >= 760.0;
 
             let logs_label = if self.logs.is_empty() {
                 "Logs".to_string()
@@ -1695,19 +1747,20 @@ impl ForzaPainterApp {
             } else {
                 "GPU missing"
             };
-            let gpu_w = ui
-                .painter()
-                .layout_no_wrap(
-                    gpu_label.to_string(),
-                    egui::FontId::proportional(11.0),
-                    self.theme.text_primary,
-                )
-                .size()
-                .x
-                + 14.0;
-            let progress_txt_w = if self.progress_text.is_empty() {
-                0.0
+            let gpu_w = if show_gpu_badge {
+                ui.painter()
+                    .layout_no_wrap(
+                        gpu_label.to_string(),
+                        egui::FontId::proportional(11.0),
+                        self.theme.text_primary,
+                    )
+                    .size()
+                    .x
+                    + 22.0
             } else {
+                0.0
+            };
+            let progress_txt_w = if show_inline_progress {
                 ui.painter()
                     .layout_no_wrap(
                         self.progress_text.clone(),
@@ -1717,10 +1770,13 @@ impl ForzaPainterApp {
                     .size()
                     .x
                     + 12.0
+            } else {
+                0.0
             };
 
-            let right_w = logs_w + 8.0 + 36.0 + gpu_w + 8.0 + progress_txt_w;
-            let status_label_w = ui
+            let right_w = logs_w + 8.0 + 36.0 + gpu_w + progress_txt_w;
+            let max_status_w = ((total_w - right_w - 110.0).max(56.0)).min(260.0);
+            let measured_status_w = ui
                 .painter()
                 .layout_no_wrap(
                     self.status_text.clone(),
@@ -1728,17 +1784,29 @@ impl ForzaPainterApp {
                     self.theme.text_primary,
                 )
                 .size()
-                .x
-                .max(48.0);
+                .x;
+            let status_label_w = measured_status_w.clamp(48.0, max_status_w);
             let left_w = 16.0 + 8.0 + status_label_w + 10.0;
-            let bar_w = (total_w - left_w - right_w - 20.0).max(80.0);
+            let bar_w = (total_w - left_w - right_w - 20.0).max(56.0);
 
             ui.horizontal(|ui| {
                 widgets::status_dot(ui, &self.theme, status_kind);
-                ui.label(
-                    RichText::new(&self.status_text)
-                        .font(semibold_font(12.2))
-                        .color(self.theme.text_primary),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(status_label_w, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let resp = ui.add(
+                            egui::Label::new(
+                                RichText::new(&self.status_text)
+                                    .font(semibold_font(12.2))
+                                    .color(self.theme.text_primary),
+                            )
+                            .truncate(),
+                        );
+                        if measured_status_w > status_label_w {
+                            resp.on_hover_text(&self.status_text);
+                        }
+                    },
                 );
                 ui.add_space(4.0);
                 widgets::progress_bar(ui, &self.theme, self.progress_pct, bar_w, 8.0);
@@ -1765,17 +1833,19 @@ impl ForzaPainterApp {
                         let theme_name = if self.oled_mode { "oled" } else { "glass" };
                         self.call("set_ui_theme", json!([theme_name]));
                     }
-                    widgets::badge_pill(
-                        ui,
-                        &self.theme,
-                        gpu_label,
-                        if self.generator_available {
-                            self.theme.text_muted
-                        } else {
-                            self.theme.coral
-                        },
-                    );
-                    if !self.progress_text.is_empty() {
+                    if show_gpu_badge {
+                        widgets::badge_pill(
+                            ui,
+                            &self.theme,
+                            gpu_label,
+                            if self.generator_available {
+                                self.theme.text_muted
+                            } else {
+                                self.theme.coral
+                            },
+                        );
+                    }
+                    if show_inline_progress {
                         ui.label(
                             RichText::new(&self.progress_text)
                                 .monospace()

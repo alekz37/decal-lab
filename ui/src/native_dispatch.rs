@@ -698,6 +698,152 @@ impl NativeDispatcher {
                 self.cancel_flag.store(true, Ordering::SeqCst);
                 self.respond_ok(id, json!({ "ok": true }), ctx);
             }
+            "get_ingame_preview_data" => {
+                let kind = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let raw_path = args.get(1).and_then(Value::as_str).unwrap_or("");
+                let path = PathBuf::from(raw_path);
+                if raw_path.is_empty() || !path.is_file() {
+                    self.respond_ok(
+                        id,
+                        json!({
+                            "ok": false,
+                            "error": format!("Preview file not found: {raw_path}"),
+                        }),
+                        ctx,
+                    );
+                } else {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(raw_path)
+                        .to_string();
+                    if kind == "json"
+                        || (kind.is_empty()
+                            && raw_path.to_ascii_lowercase().ends_with(".json"))
+                    {
+                        match crate::json_renderer::parse_vinyl_json_file(&path) {
+                            Some(vinyl) => {
+                                let shapes: Vec<Value> = vinyl
+                                    .shapes
+                                    .iter()
+                                    .map(|s| {
+                                        json!([
+                                            s.shape_type,
+                                            s.r,
+                                            s.g,
+                                            s.b,
+                                            s.a,
+                                            s.x,
+                                            s.y,
+                                            s.w,
+                                            s.h,
+                                            s.rot_deg,
+                                            s.skew,
+                                        ])
+                                    })
+                                    .collect();
+                                self.respond_ok(
+                                    id,
+                                    json!({
+                                        "ok": true,
+                                        "kind": "json",
+                                        "mode": "vector",
+                                        "path": raw_path,
+                                        "name": name,
+                                        "width": vinyl.width,
+                                        "height": vinyl.height,
+                                        "background": [vinyl.bg[0], vinyl.bg[1], vinyl.bg[2], vinyl.bg[3]],
+                                        "shapes": shapes,
+                                    }),
+                                    ctx,
+                                );
+                            }
+                            None => {
+                                self.respond_ok(
+                                    id,
+                                    json!({
+                                        "ok": false,
+                                        "error": format!("Could not parse vinyl JSON: {name}"),
+                                    }),
+                                    ctx,
+                                );
+                            }
+                        }
+                    } else {
+                        match std::fs::read(&path) {
+                            Ok(bytes) => {
+                                use base64::Engine as _;
+                                let ext = path
+                                    .extension()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                let mime = match ext.as_str() {
+                                    "png" => "image/png",
+                                    "jpg" | "jpeg" => "image/jpeg",
+                                    "bmp" => "image/bmp",
+                                    "webp" => "image/webp",
+                                    _ => "application/octet-stream",
+                                };
+                                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                let (w, h) = image::image_dimensions(&path).unwrap_or((0, 0));
+                                let linked_json = {
+                                    let candidate =
+                                        forza_painter_core::workspace::generator_json_output_base(
+                                            &self.paths.output_dir(),
+                                            &path,
+                                            None,
+                                        )
+                                        .with_extension("json");
+                                    if candidate.is_file() {
+                                        Some(candidate.to_string_lossy().to_string())
+                                    } else {
+                                        let stem = path
+                                            .file_stem()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("")
+                                            .to_ascii_lowercase();
+                                        self.json_files
+                                            .iter()
+                                            .find(|jp| {
+                                                jp.file_stem()
+                                                    .and_then(|s| s.to_str())
+                                                    .map(|s| s.to_ascii_lowercase() == stem)
+                                                    .unwrap_or(false)
+                                            })
+                                            .map(|jp| jp.to_string_lossy().to_string())
+                                    }
+                                };
+                                self.respond_ok(
+                                    id,
+                                    json!({
+                                        "ok": true,
+                                        "kind": "image",
+                                        "mode": "raster",
+                                        "path": raw_path,
+                                        "name": name,
+                                        "linked_json": linked_json,
+                                        "width": w,
+                                        "height": h,
+                                        "data_url": format!("data:{mime};base64,{b64}"),
+                                    }),
+                                    ctx,
+                                );
+                            }
+                            Err(e) => {
+                                self.respond_ok(
+                                    id,
+                                    json!({
+                                        "ok": false,
+                                        "error": format!("Failed to read image '{name}': {e}"),
+                                    }),
+                                    ctx,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 self.respond_ok(
                     id,

@@ -114,24 +114,52 @@ pub fn draw(
 ) {
     let total_w = ui.available_width();
     let total_h = ui.available_height().max(220.0);
-    let (left_w, right_w) = widgets::responsive_split_widths(total_w, 280.0);
-    let card_outer_w = (left_w - 10.0).max(200.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+    match widgets::compute_split_layout(total_w, total_h, 280.0, 180.0) {
+        widgets::SplitLayout::SideBySide { left_w, right_w } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPLIT_GAP;
+                draw_controls(ui, theme, state, profiles, left_w, total_h, actions);
+                draw_canvas(ui, theme, state, right_w, total_h);
+            });
+        }
+        widgets::SplitLayout::Stacked {
+            width,
+            preview_h,
+            controls_h,
+        } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+                draw_canvas(ui, theme, state, width, preview_h);
+                draw_controls(ui, theme, state, profiles, width, controls_h, actions);
+            });
+        }
+    }
+}
 
-        // Left column: controls (scrollable so nothing clips on shorter screens)
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_w, total_h),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(left_w);
-                egui::ScrollArea::vertical()
-                    .id_salt("reg_left_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+fn draw_controls(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut RegionState,
+    profiles: &[SettingProfile],
+    left_w: f32,
+    total_h: f32,
+    actions: &mut Vec<RegionAction>,
+) {
+    let card_outer_w = (left_w - 10.0).max(120.0);
+
+    // Left column: controls (scrollable so nothing clips on shorter screens)
+    ui.allocate_ui_with_layout(
+        egui::vec2(left_w, total_h),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_max_width(left_w);
+            egui::ScrollArea::vertical()
+                .id_salt("reg_left_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
                 widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                    widgets::card_header(ui, theme, "Region Paint", |ui| {
+                    widgets::card_header_actions(ui, theme, "Region Paint", |ui| {
                         if widgets::small_button(ui, theme, "Pick image", true).clicked() {
                             if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
@@ -168,7 +196,7 @@ pub fn draw(
                             });
                     }
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let has_img = !state.image_path.is_empty();
                         if widgets::primary_button(
                             ui,
@@ -226,7 +254,7 @@ pub fn draw(
                         );
                     });
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if widgets::small_button(ui, theme, "Undo vertex", !state.polygon.is_empty()).clicked() {
                             state.polygon.pop();
                             if state.polygon.len() < 3 {
@@ -242,7 +270,7 @@ pub fn draw(
                         }
                     });
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Pass layers").small().color(theme.text_secondary));
                         widgets::styled_text_edit(ui, theme, &mut state.pass_layers, "300", true, 84.0);
                     });
@@ -279,7 +307,7 @@ pub fn draw(
                 ui.add_space(SHELL_GAP);
 
                 widgets::left_column_card(ui, theme, card_outer_w, |ui| {
-                    widgets::card_header(ui, theme, "Checkpoints & Save", |ui| {
+                    widgets::card_header_actions(ui, theme, "Checkpoints & Save", |ui| {
                         if widgets::small_button(ui, theme, "Folder", true).clicked() {
                             actions.push(RegionAction::Call {
                                 method: "region_open_result_folder",
@@ -330,9 +358,17 @@ pub fn draw(
                 });
             },
         );
+}
 
-        // Right column: strictly bounded Interactive polygon canvas
-        widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
+fn draw_canvas(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: &mut RegionState,
+    right_w: f32,
+    total_h: f32,
+) {
+    // Right column: strictly bounded Interactive polygon canvas
+    widgets::bounded_right_card(ui, theme, Vec2::new(right_w, total_h), |ui, inner_rect| {
             widgets::card_header(ui, theme, "Region Canvas", |_| {});
             ui.add_space(6.0);
             let avail_h = (inner_rect.bottom() - ui.cursor().top()).max(120.0);
@@ -460,5 +496,4 @@ pub fn draw(
                     }
                 }
         });
-    });
 }
