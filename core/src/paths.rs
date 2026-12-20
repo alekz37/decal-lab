@@ -129,7 +129,7 @@ impl AppPaths {
     pub fn engine_exe(&self) -> PathBuf {
         self.resource_root
             .join("bin")
-            .join("forza-painter-engine.exe")
+            .join("decallab-engine.exe")
     }
 }
 
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn resolves_portable_mode() {
         let dir = temp_dir("portable");
-        let exe = dir.join("forza-painter-ui.exe");
+        let exe = dir.join("decallab-ui.exe");
         fs::write(&exe, b"").unwrap();
         fs::write(dir.join(PORTABLE_FLAG_NAME), b"").unwrap();
         let env = HashMap::new();
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn resolves_data_dir_override() {
         let dir = temp_dir("override");
-        let exe = dir.join("forza-painter-ui.exe");
+        let exe = dir.join("decallab-ui.exe");
         let custom = dir.join("custom_data");
         fs::write(&exe, b"").unwrap();
         let mut env = HashMap::new();

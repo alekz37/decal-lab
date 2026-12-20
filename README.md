@@ -16,7 +16,7 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 ## Features
 
-- **Native Rust + OpenCL GPU Engine (`forza-painter-engine.exe`)**
+- **Native Rust + OpenCL GPU Engine (`decallab-engine.exe`)**
   - VRAM-resident pipeline with on-GPU `PCG32` RNG and prefix-sum CDF importance sampling.
   - Sobel edge-aligned sampling, perceptual weighting, multi-round hill-climbing with Oklab color polish, disjoint spatial batching (`batchK`), GPU occlusion culling, and alpha contour protection.
   - Dynamically loads `OpenCL.dll` at runtime (no GPU SDK needed to build), chunks dispatches to avoid Windows TDR resets, saves previews asynchronously, and supports `-resume` checkpoints and `-batch-manifest` multi-job runs.
@@ -46,7 +46,7 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 ## Quick Start
 
-1. Launch `forza-painter-ui.exe` (keep `forza-painter-engine.exe` in `bin/` or next to the UI executable). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
+1. Launch `decallab-ui.exe` (keep `decallab-engine.exe` in `bin/` or next to the UI executable). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
 2. In Forza Horizon 6, open **Create Vinyl Group / Vinyl Group Editor**, place a plain white circle/sphere template, and **Ungroup** it. Note the exact layer count shown in-game.
 3. In the **Generate JSON** tab, add PNG/JPG/BMP images, choose a preset and GPU if needed, and start generation.
 4. In the **Import** tab, select `forzahorizon6.exe`, enter the exact template layer count, and import the generated JSON.
@@ -55,9 +55,9 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 The project is a Windows-only Cargo workspace with three crates:
 
-- **`engine/`** (`forza-painter-engine`): Native Rust + OpenCL GPU generator with embedded `.cl` kernels (`engine/kernels/`).
-- **`core/`** (`forza-painter-core`): Shared library for image preprocessing, presets, GPU discovery, subject masking (`tract-onnx`), region painting, text tracing, draw canvas, workspace state, and Win32 FH6 memory I/O.
-- **`ui/`** (`forza-painter-ui`): Native desktop interface built with `egui` / `eframe` (`glow` backend), `rfd` native file dialogs, and zero browser/WebView2 dependency.
+- **`engine/`** (`decallab-engine`): Native Rust + OpenCL GPU generator with embedded `.cl` kernels (`engine/kernels/`).
+- **`core/`** (`decallab-core`): Shared library for image preprocessing, presets, GPU discovery, subject masking (`tract-onnx`), region painting, text tracing, draw canvas, workspace state, and Win32 FH6 memory I/O.
+- **`ui/`** (`decallab-ui`): Native desktop interface built with `egui` / `eframe` (`glow` backend), `rfd` native file dialogs, and zero browser/WebView2 dependency.
 
 ## Building from Source
 
@@ -68,12 +68,12 @@ The project is a Windows-only Cargo workspace with three crates:
 ### Build
 ```powershell
 cargo build --release --workspace
-Copy-Item target\release\forza-painter-engine.exe bin\forza-painter-engine.exe -Force
+Copy-Item target\release\decallab-engine.exe bin\decallab-engine.exe -Force
 ```
 
 ### Run
 ```powershell
-.\target\release\forza-painter-ui.exe
+.\target\release\decallab-ui.exe
 ```
 
 ### Test

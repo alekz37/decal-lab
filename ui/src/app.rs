@@ -135,7 +135,7 @@ impl ForzaPainterApp {
         )
         .map(|(t, _)| t);
 
-        let app_paths = forza_painter_core::paths::AppPaths::resolve();
+        let app_paths = decallab_core::paths::AppPaths::resolve();
         let native = NativeDispatcher::new(app_paths);
         let engine_available = native.engine_exe().is_file();
         let bridge_status = "Native Rust".to_string();
@@ -151,9 +151,9 @@ impl ForzaPainterApp {
             oled_mode: true,
             icon_texture,
             active_tab: ActiveTab::Generate,
-            version: forza_painter_core::updater::APP_VERSION.to_string(),
-            is_admin: forza_painter_core::system::is_admin(),
-            processes: forza_painter_core::system::list_game_processes()
+            version: decallab_core::updater::APP_VERSION.to_string(),
+            is_admin: decallab_core::system::is_admin(),
+            processes: decallab_core::system::list_game_processes()
                 .into_iter()
                 .map(|p| p.label)
                 .collect(),
@@ -213,7 +213,7 @@ impl ForzaPainterApp {
 
     fn export_logs_to_file(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_file_name("forza-painter-log.txt")
+            .set_file_name("decallab-log.txt")
             .add_filter("Text files", &["txt"])
             .add_filter("Log files", &["log"])
             .save_file()
@@ -1354,7 +1354,7 @@ impl ForzaPainterApp {
         if true {
             self.call("refresh_processes", json!([]));
         } else {
-            self.processes = forza_painter_core::system::list_game_processes()
+            self.processes = decallab_core::system::list_game_processes()
                 .into_iter()
                 .map(|p| p.label)
                 .collect();

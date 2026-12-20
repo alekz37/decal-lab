@@ -1,5 +1,5 @@
 [package]
-name = "forza-painter-core"
+name = "decallab-core"
 version = "2.1.0"
 edition = "2021"
 

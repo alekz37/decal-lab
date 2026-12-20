@@ -617,6 +617,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "decallab-core"
+version = "2.1.0"
+dependencies = [
+ "base64",
+ "image",
+ "serde",
+ "serde_json",
+ "tract-onnx",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "decallab-engine"
+version = "2.1.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "decallab-ui"
+version = "2.1.0"
+dependencies = [
+ "base64",
+ "decallab-core",
+ "eframe",
+ "egui",
+ "image",
+ "rfd",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
 name = "derive-new"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1013,41 +1048,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "forza-painter-core"
-version = "2.1.0"
-dependencies = [
- "base64",
- "image",
- "serde",
- "serde_json",
- "tract-onnx",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "forza-painter-engine"
-version = "2.1.0"
-dependencies = [
- "image",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "forza-painter-ui"
-version = "2.1.0"
-dependencies = [
- "base64",
- "eframe",
- "egui",
- "forza-painter-core",
- "image",
- "rfd",
- "serde_json",
- "winresource",
 ]
 
 [[package]]
