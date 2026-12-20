@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 pub const APP_VERSION: &str = "2.1.0";
-pub const APP_DISPLAY_NAME: &str = "DecalLab";
+pub const APP_DISPLAY_NAME: &str = "Decal Lab";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SemVer {

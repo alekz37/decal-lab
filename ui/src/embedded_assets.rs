@@ -1,13 +1,13 @@
-//! Embedded runtime assets so a single downloaded `decallab-ui.exe`
+//! Embedded runtime assets so a single downloaded `decal-lab-ui.exe`
 //! works out of the box with zero Python and zero extra downloads.
 
-use decallab_core::paths::AppPaths;
-use decallab_core::presets::SettingProfile;
+use decal_lab_core::paths::AppPaths;
+use decal_lab_core::presets::SettingProfile;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-pub const EMBEDDED_ENGINE_EXE: &[u8] = include_bytes!("../../bin/decallab-engine.exe");
+pub const EMBEDDED_ENGINE_EXE: &[u8] = include_bytes!("../../bin/decal-lab-engine.exe");
 pub const EMBEDDED_U2NETP_ONNX: &[u8] = include_bytes!("../../runtime/models/u2netp.onnx");
 
 pub const EMBEDDED_PRESETS: &[(&str, &str)] = &[
@@ -76,7 +76,7 @@ fn label_from_filename(name: &str) -> String {
 
 /// Load bundled presets from disk if available, otherwise fall back to the embedded copies.
 pub fn load_bundled_presets(paths: &AppPaths) -> Vec<SettingProfile> {
-    let on_disk = decallab_core::presets::load_all_settings(
+    let on_disk = decal_lab_core::presets::load_all_settings(
         &paths.settings_dir(),
         &paths.user_settings_dir(),
     );
@@ -97,22 +97,22 @@ pub fn load_bundled_presets(paths: &AppPaths) -> Vec<SettingProfile> {
             values,
         });
     }
-    out.extend(decallab_core::presets::load_all_settings(
+    out.extend(decal_lab_core::presets::load_all_settings(
         &PathBuf::from("__nonexistent__"),
         &paths.user_settings_dir(),
     ));
     out
 }
 
-/// Return the path to `decallab-engine.exe`, extracting the embedded binary
-/// into `%LOCALAPPDATA%\ForzaPainterFH6\bin\` if it is not already present beside the app.
+/// Return the path to `decal-lab-engine.exe`, extracting the embedded binary
+/// into `%LOCALAPPDATA%\decal-lab\bin\` if it is not already present beside the app.
 pub fn ensure_engine_exe(paths: &AppPaths) -> PathBuf {
     let local = paths.engine_exe();
     if local.is_file() {
         return local;
     }
 
-    let extracted = paths.data_root.join("bin").join("decallab-engine.exe");
+    let extracted = paths.data_root.join("bin").join("decal-lab-engine.exe");
     let up_to_date = fs::metadata(&extracted)
         .map(|m| m.len() == EMBEDDED_ENGINE_EXE.len() as u64)
         .unwrap_or(false);
@@ -131,7 +131,7 @@ pub fn ensure_engine_exe(paths: &AppPaths) -> PathBuf {
 }
 
 /// Return the path to `u2netp.onnx`, extracting the embedded model into
-/// `%LOCALAPPDATA%\ForzaPainterFH6\runtime\models\` if not already present.
+/// `%LOCALAPPDATA%\decal-lab\runtime\models\` if not already present.
 pub fn ensure_u2netp_model(paths: &AppPaths) -> PathBuf {
     let local = paths
         .resource_root

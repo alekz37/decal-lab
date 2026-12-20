@@ -1,5 +1,5 @@
 [package]
-name = "decallab-engine"
+name = "decal-lab-engine"
 version = "2.1.0"
 edition = "2021"
 

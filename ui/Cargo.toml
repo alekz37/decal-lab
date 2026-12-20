@@ -1,5 +1,5 @@
 [package]
-name = "decallab-ui"
+name = "decal-lab-ui"
 version = "2.1.0"
 edition = "2021"
 
@@ -7,7 +7,7 @@ edition = "2021"
 base64 = "0.22"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 egui = "0.31"
-decallab-core = { path = "../core" }
+decal-lab-core = { path = "../core" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.15"
 serde_json = "1"

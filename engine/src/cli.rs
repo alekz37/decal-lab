@@ -38,8 +38,8 @@ pub struct CliArgs {
 }
 
 pub fn print_usage() {
-    println!("Version: decallab-engine v0.4.0");
-    println!("Usage: decallab-engine.exe <image> [OPTIONS]");
+    println!("Version: decal-lab-engine v0.4.0");
+    println!("Usage: decal-lab-engine.exe <image> [OPTIONS]");
     println!("  -backend string          GPU backend: opencl (default \"opencl\")");
     println!("  -output string           Output path prefix (default: input image path)");
     println!("  -preview string          Optional preview PNG output path");
@@ -118,7 +118,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     return Ok(None);
                 }
                 "version" => {
-                    println!("Version: decallab-engine v0.4.0");
+                    println!("Version: decal-lab-engine v0.4.0");
                     return Ok(None);
                 }
                 "render-only" => {

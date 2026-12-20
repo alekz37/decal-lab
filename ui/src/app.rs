@@ -39,7 +39,7 @@ struct PendingRpc {
     target_path: Option<String>,
 }
 
-pub struct ForzaPainterApp {
+pub struct DecalLabApp {
     native: NativeDispatcher,
     egui_ctx: egui::Context,
     img_decoder: AsyncImageDecoder,
@@ -119,7 +119,7 @@ fn read_json_canvas_dims(path: &Path) -> [u32; 2] {
     [1024, 1024]
 }
 
-impl ForzaPainterApp {
+impl DecalLabApp {
     pub fn new(cc: &eframe::CreationContext<'_>, standalone: bool, bench_target: Option<usize>) -> Self {
         theme::install_system_fonts(&cc.egui_ctx);
         let initial_theme = Theme::default();
@@ -135,7 +135,7 @@ impl ForzaPainterApp {
         )
         .map(|(t, _)| t);
 
-        let app_paths = decallab_core::paths::AppPaths::resolve();
+        let app_paths = decal_lab_core::paths::AppPaths::resolve();
         let native = NativeDispatcher::new(app_paths);
         let engine_available = native.engine_exe().is_file();
         let bridge_status = "Native Rust".to_string();
@@ -151,9 +151,9 @@ impl ForzaPainterApp {
             oled_mode: true,
             icon_texture,
             active_tab: ActiveTab::Generate,
-            version: decallab_core::updater::APP_VERSION.to_string(),
-            is_admin: decallab_core::system::is_admin(),
-            processes: decallab_core::system::list_game_processes()
+            version: decal_lab_core::updater::APP_VERSION.to_string(),
+            is_admin: decal_lab_core::system::is_admin(),
+            processes: decal_lab_core::system::list_game_processes()
                 .into_iter()
                 .map(|p| p.label)
                 .collect(),
@@ -213,7 +213,7 @@ impl ForzaPainterApp {
 
     fn export_logs_to_file(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_file_name("decallab-log.txt")
+            .set_file_name("decal-lab-log.txt")
             .add_filter("Text files", &["txt"])
             .add_filter("Log files", &["log"])
             .save_file()
@@ -1354,7 +1354,7 @@ impl ForzaPainterApp {
         if true {
             self.call("refresh_processes", json!([]));
         } else {
-            self.processes = decallab_core::system::list_game_processes()
+            self.processes = decal_lab_core::system::list_game_processes()
                 .into_iter()
                 .map(|p| p.label)
                 .collect();
@@ -1464,7 +1464,7 @@ impl ForzaPainterApp {
         let title_w = ui
             .painter()
             .layout_no_wrap(
-                "Forza Painter FH6".to_string(),
+                "Decal Lab".to_string(),
                 brand_font,
                 self.theme.text_primary,
             )
@@ -1528,7 +1528,7 @@ impl ForzaPainterApp {
                         );
                     }
                     ui.label(
-                        RichText::new("Forza Painter FH6")
+                        RichText::new("Decal Lab")
                             .font(semibold_font(13.5))
                             .color(self.theme.text_primary),
                     );
@@ -1859,7 +1859,7 @@ impl ForzaPainterApp {
     }
 }
 
-impl eframe::App for ForzaPainterApp {
+impl eframe::App for DecalLabApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let frame_start = self.bench_target.map(|_| std::time::Instant::now());
         self.drain_backend(ctx);

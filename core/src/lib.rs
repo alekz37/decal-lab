@@ -14,7 +14,7 @@
 //! - `text`: multilingual Text-to-Vinyl script classification & boundary mask specs
 //! - `updater`: semver parsing & self-updater state
 //! - `system`: native Win32 process enumeration, admin check, and shell open
-//! - `runner`: direct `decallab-engine.exe` runner with progress/ETA parsing
+//! - `runner`: direct `decal-lab-engine.exe` runner with progress/ETA parsing
 
 pub mod draw;
 pub mod fh6_resources;

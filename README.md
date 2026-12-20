@@ -1,4 +1,4 @@
-<h1 align="center">DecalLab</h1>
+<h1 align="center">decal-lab</h1>
 
 <p align="center">
   Native Windows image-to-vinyl generator, studio editor, and Vinyl Group importer for Forza Horizon 5 &amp; 6, built in Rust and OpenCL.
@@ -10,13 +10,13 @@
 
 ---
 
-**DecalLab** converts PNG, JPG, and BMP images—along with text and freehand drawings—into Forza Horizon 5 &amp; 6 Vinyl Group layers and writes them directly into the active Vinyl Group Editor.
+**decal-lab** converts PNG, JPG, and BMP images—along with text and freehand drawings—into Forza Horizon 5 &amp; 6 Vinyl Group layers and writes them directly into the active Vinyl Group Editor.
 
 This is an independent repository based on [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6). It keeps the same core goal and JSON/FH6 compatibility, rebuilt as a standalone Rust workspace with a native GPU engine and desktop UI instead of the Python + WebView2 stack.
 
 ## Features
 
-- **Native Rust + OpenCL GPU Engine (`decallab-engine.exe`)**
+- **Native Rust + OpenCL GPU Engine (`decal-lab-engine.exe`)**
   - VRAM-resident pipeline with on-GPU `PCG32` RNG and prefix-sum CDF importance sampling.
   - Sobel edge-aligned sampling, perceptual weighting, multi-round hill-climbing with Oklab color polish, disjoint spatial batching (`batchK`), GPU occlusion culling, and alpha contour protection.
   - Dynamically loads `OpenCL.dll` at runtime (no GPU SDK needed to build), chunks dispatches to avoid Windows TDR resets, saves previews asynchronously, and supports `-resume` checkpoints and `-batch-manifest` multi-job runs.
@@ -46,7 +46,7 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 ## Quick Start
 
-1. Launch `decallab-ui.exe` (keep `decallab-engine.exe` in `bin/` or next to the UI executable). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
+1. Launch `decal-lab-ui.exe` (keep `decal-lab-engine.exe` in `bin/` or next to the UI executable). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
 2. In Forza Horizon 6, open **Create Vinyl Group / Vinyl Group Editor**, place a plain white circle/sphere template, and **Ungroup** it. Note the exact layer count shown in-game.
 3. In the **Generate JSON** tab, add PNG/JPG/BMP images, choose a preset and GPU if needed, and start generation.
 4. In the **Import** tab, select `forzahorizon6.exe`, enter the exact template layer count, and import the generated JSON.
@@ -55,9 +55,9 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 The project is a Windows-only Cargo workspace with three crates:
 
-- **`engine/`** (`decallab-engine`): Native Rust + OpenCL GPU generator with embedded `.cl` kernels (`engine/kernels/`).
-- **`core/`** (`decallab-core`): Shared library for image preprocessing, presets, GPU discovery, subject masking (`tract-onnx`), region painting, text tracing, draw canvas, workspace state, and Win32 FH6 memory I/O.
-- **`ui/`** (`decallab-ui`): Native desktop interface built with `egui` / `eframe` (`glow` backend), `rfd` native file dialogs, and zero browser/WebView2 dependency.
+- **`engine/`** (`decal-lab-engine`): Native Rust + OpenCL GPU generator with embedded `.cl` kernels (`engine/kernels/`).
+- **`core/`** (`decal-lab-core`): Shared library for image preprocessing, presets, GPU discovery, subject masking (`tract-onnx`), region painting, text tracing, draw canvas, workspace state, and Win32 FH6 memory I/O.
+- **`ui/`** (`decal-lab-ui`): Native desktop interface built with `egui` / `eframe` (`glow` backend), `rfd` native file dialogs, and zero browser/WebView2 dependency.
 
 ## Building from Source
 
@@ -68,12 +68,12 @@ The project is a Windows-only Cargo workspace with three crates:
 ### Build
 ```powershell
 cargo build --release --workspace
-Copy-Item target\release\decallab-engine.exe bin\decallab-engine.exe -Force
+Copy-Item target\release\decal-lab-engine.exe bin\decal-lab-engine.exe -Force
 ```
 
 ### Run
 ```powershell
-.\target\release\decallab-ui.exe
+.\target\release\decal-lab-ui.exe
 ```
 
 ### Test

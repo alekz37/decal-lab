@@ -11,7 +11,7 @@ mod tabs;
 mod theme;
 mod widgets;
 
-use app::ForzaPainterApp;
+use app::DecalLabApp;
 
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
         .and_then(|w| w[1].parse().ok());
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Forza Painter FH6")
+        .with_title("Decal Lab")
         .with_inner_size([1320.0, 800.0])
         .with_min_inner_size([720.0, 480.0]);
     if let Some(icon) = load_app_icon() {
@@ -52,8 +52,8 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Forza Painter FH6",
+        "Decal Lab",
         options,
-        Box::new(move |cc| Ok(Box::new(ForzaPainterApp::new(cc, standalone, bench_target)))),
+        Box::new(move |cc| Ok(Box::new(DecalLabApp::new(cc, standalone, bench_target)))),
     )
 }

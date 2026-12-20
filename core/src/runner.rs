@@ -1,4 +1,4 @@
-//! Direct native runner for `bin/decallab-engine.exe` (zero Python needed for generation).
+//! Direct native runner for `bin/decal-lab-engine.exe` (zero Python needed for generation).
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

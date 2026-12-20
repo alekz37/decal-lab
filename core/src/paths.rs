@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub const APP_DATA_DIR_NAME: &str = "ForzaPainterFH6";
+pub const APP_DATA_DIR_NAME: &str = "decal-lab";
 pub const PORTABLE_FLAG_NAME: &str = "portable.flag";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ impl AppPaths {
         let resource_root = root.clone();
 
         if let Some(override_dir) = env
-            .get("FORZA_PAINTER_DATA_DIR")
+            .get("DECAL_LAB_DATA_DIR")
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
         {
@@ -129,7 +129,7 @@ impl AppPaths {
     pub fn engine_exe(&self) -> PathBuf {
         self.resource_root
             .join("bin")
-            .join("decallab-engine.exe")
+            .join("decal-lab-engine.exe")
     }
 }
 
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn resolves_portable_mode() {
         let dir = temp_dir("portable");
-        let exe = dir.join("decallab-ui.exe");
+        let exe = dir.join("decal-lab-ui.exe");
         fs::write(&exe, b"").unwrap();
         fs::write(dir.join(PORTABLE_FLAG_NAME), b"").unwrap();
         let env = HashMap::new();
@@ -202,12 +202,12 @@ mod tests {
     #[test]
     fn resolves_data_dir_override() {
         let dir = temp_dir("override");
-        let exe = dir.join("decallab-ui.exe");
+        let exe = dir.join("decal-lab-ui.exe");
         let custom = dir.join("custom_data");
         fs::write(&exe, b"").unwrap();
         let mut env = HashMap::new();
         env.insert(
-            "FORZA_PAINTER_DATA_DIR".to_string(),
+            "DECAL_LAB_DATA_DIR".to_string(),
             custom.to_string_lossy().into_owned(),
         );
         let p = AppPaths::resolve_with_env(None, Some(&exe), &env);

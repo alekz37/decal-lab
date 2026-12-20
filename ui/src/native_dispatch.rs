@@ -2,8 +2,8 @@
 
 use crate::embedded_assets;
 use crate::rpc::BackendMsg;
-use decallab_core::paths::AppPaths;
-use decallab_core::runner::RunnerEvent;
+use decal_lab_core::paths::AppPaths;
+use decal_lab_core::runner::RunnerEvent;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ impl NativeDispatcher {
                 json!({
                     "path": p.to_string_lossy(),
                     "name": p.file_name().and_then(|s| s.to_str()).unwrap_or("vinyl.json"),
-                    "layers": decallab_core::geometry::drawable_shape_count(p),
+                    "layers": decal_lab_core::geometry::drawable_shape_count(p),
                 })
             })
             .collect();
@@ -125,8 +125,8 @@ impl NativeDispatcher {
     }
 
     fn build_initial_state(&self) -> Value {
-        let prefs = decallab_core::prefs::load_ui_preferences(&self.paths.preferences_path());
-        let procs: Vec<Value> = decallab_core::system::list_game_processes()
+        let prefs = decal_lab_core::prefs::load_ui_preferences(&self.paths.preferences_path());
+        let procs: Vec<Value> = decal_lab_core::system::list_game_processes()
             .into_iter()
             .map(|p| json!({ "pid": p.pid, "profile": p.profile, "label": p.label }))
             .collect();
@@ -134,11 +134,11 @@ impl NativeDispatcher {
         // blocks window startup; `start_background_checks` populates it asynchronously.
         let settings = self.serialized_settings();
         json!({
-            "version": decallab_core::updater::APP_VERSION,
+            "version": decal_lab_core::updater::APP_VERSION,
             "lang": if prefs.ui_language.is_empty() { "en" } else { &prefs.ui_language },
             "languages": [{"name": "English", "code": "en"}],
-            "is_admin": decallab_core::system::is_admin(),
-            "release_url": "https://github.com/alekz37/decallab/releases",
+            "is_admin": decal_lab_core::system::is_admin(),
+            "release_url": "https://github.com/alekz37/decal-lab/releases",
             "generator_available": self.engine_exe.is_file(),
             "generation_running": self.generation_running.load(Ordering::Relaxed),
             "parallel_jobs": prefs.generator_parallel_jobs.max(1),
@@ -169,7 +169,7 @@ impl NativeDispatcher {
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
-                    let devices: Vec<Value> = decallab_core::gpu::list_gpu_devices(true)
+                    let devices: Vec<Value> = decal_lab_core::gpu::list_gpu_devices(true)
                         .into_iter()
                         .map(|d| d.to_json_value())
                         .collect();
@@ -186,29 +186,29 @@ impl NativeDispatcher {
             }
             "open_url" => {
                 let url = args.get(0).and_then(Value::as_str).unwrap_or("");
-                match decallab_core::system::open_url(url) {
+                match decal_lab_core::system::open_url(url) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
             }
             "open_output_folder" => {
-                match decallab_core::system::open_folder(&self.paths.output_dir()) {
+                match decal_lab_core::system::open_folder(&self.paths.output_dir()) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
             }
             "open_preset_folder" => {
-                match decallab_core::system::open_folder(&self.paths.user_settings_dir()) {
+                match decal_lab_core::system::open_folder(&self.paths.user_settings_dir()) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
             }
             "refresh_processes" => {
-                let procs: Vec<Value> = decallab_core::system::list_game_processes()
+                let procs: Vec<Value> = decal_lab_core::system::list_game_processes()
                     .into_iter()
                     .map(|p| json!({ "pid": p.pid, "profile": p.profile, "label": p.label }))
                     .collect();
-                let is_admin = decallab_core::system::is_admin();
+                let is_admin = decal_lab_core::system::is_admin();
                 self.emit("processes_updated", json!({ "processes": procs }), ctx);
                 self.respond_ok(id, json!({ "ok": true, "is_admin": is_admin }), ctx);
             }
@@ -216,7 +216,7 @@ impl NativeDispatcher {
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
-                    let devices: Vec<Value> = decallab_core::gpu::list_gpu_devices(true)
+                    let devices: Vec<Value> = decal_lab_core::gpu::list_gpu_devices(true)
                         .into_iter()
                         .map(|d| d.to_json_value())
                         .collect();
@@ -239,9 +239,9 @@ impl NativeDispatcher {
                     "glass"
                 };
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.ui_theme = theme.to_string();
-                match decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
+                match decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true, "ui_theme": theme }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
@@ -254,9 +254,9 @@ impl NativeDispatcher {
                     "full"
                 };
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.ui_glass_mode = mode.to_string();
-                match decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
+                match decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true, "glass_mode": mode }), ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
@@ -264,25 +264,25 @@ impl NativeDispatcher {
             "set_language" => {
                 let code = args.get(0).and_then(Value::as_str).unwrap_or("en");
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.ui_language = code.to_string();
-                let _ = decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                let _ = decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
                 self.respond_ok(id, json!({ "ok": true, "lang": code }), ctx);
             }
             "set_gpu_device" => {
                 let key = args.get(0).and_then(Value::as_str).unwrap_or("");
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.generator_gpu_device = key.to_string();
-                let _ = decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                let _ = decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
                 self.respond_ok(id, json!({ "ok": true, "selected_gpu_key": key }), ctx);
             }
             "set_parallel_jobs" => {
                 let jobs = args.get(0).and_then(Value::as_i64).unwrap_or(1).clamp(1, 4) as i32;
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.generator_parallel_jobs = jobs;
-                let _ = decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
+                let _ = decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs);
                 self.respond_ok(id, json!({ "ok": true, "parallel_jobs": jobs }), ctx);
             }
             "set_subject_focus_prefs" => {
@@ -294,10 +294,10 @@ impl NativeDispatcher {
                     "auto"
                 };
                 let prefs_path = self.paths.preferences_path();
-                let mut prefs = decallab_core::prefs::load_ui_preferences(&prefs_path);
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
                 prefs.subject_focus_enabled = enabled;
                 prefs.subject_detail_mode = mode.to_string();
-                match decallab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
+                match decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
                     Ok(()) => self.respond_ok(
                         id,
                         json!({
@@ -315,7 +315,7 @@ impl NativeDispatcher {
                 let settings = args.get(0).and_then(Value::as_object).unwrap_or(&empty);
                 let cov = args.get(1).and_then(Value::as_f64);
                 let (fg, bg, ratio) =
-                    decallab_core::subject::compute_auto_subject_detail(settings, cov);
+                    decal_lab_core::subject::compute_auto_subject_detail(settings, cov);
                 self.respond_ok(
                     id,
                     json!({ "subject_detail": fg, "bg_detail": bg, "ratio": ratio }),
@@ -330,7 +330,7 @@ impl NativeDispatcher {
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
-                    match decallab_core::subject::detect_subject_mask_json(
+                    match decal_lab_core::subject::detect_subject_mask_json(
                         &cache_dir,
                         Path::new(&path_str),
                         Some(&model_path),
@@ -363,7 +363,7 @@ impl NativeDispatcher {
                 let tx = self.tx.clone();
                 let ctx_bg = ctx.clone();
                 thread::spawn(move || {
-                    match decallab_core::subject::detect_subject_mask_json(
+                    match decal_lab_core::subject::detect_subject_mask_json(
                         &cache_dir,
                         Path::new(&path_str),
                         Some(&model_path),
@@ -393,7 +393,7 @@ impl NativeDispatcher {
                 let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
                 let mask_url = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
                 let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
-                match decallab_core::subject::save_subject_mask_edits_json(
+                match decal_lab_core::subject::save_subject_mask_edits_json(
                     &cache_dir,
                     Path::new(&path_str),
                     &mask_url,
@@ -454,7 +454,7 @@ impl NativeDispatcher {
                 let data_url = args.get(0).and_then(Value::as_str).unwrap_or("");
                 let filename = args.get(1).and_then(Value::as_str);
                 let add_to_generate = args.get(2).and_then(Value::as_bool).unwrap_or(false);
-                match decallab_core::draw::save_drawing_png(
+                match decal_lab_core::draw::save_drawing_png(
                     &self.paths.drawings_dir(),
                     data_url,
                     filename,
@@ -489,7 +489,7 @@ impl NativeDispatcher {
                 let y = args.get(2).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u32;
                 let w = args.get(3).and_then(Value::as_f64).unwrap_or(1.0).max(1.0) as u32;
                 let h = args.get(4).and_then(Value::as_f64).unwrap_or(1.0).max(1.0) as u32;
-                match decallab_core::preprocess::crop_image_file(Path::new(path_s), x, y, w, h) {
+                match decal_lab_core::preprocess::crop_image_file(Path::new(path_s), x, y, w, h) {
                     Ok(out_path) => {
                         if !self.images.contains(&out_path) {
                             self.images.push(out_path.clone());
@@ -516,7 +516,7 @@ impl NativeDispatcher {
                 let w = args.get(3).and_then(Value::as_f64).unwrap_or(1.0);
                 let h = args.get(4).and_then(Value::as_f64).unwrap_or(1.0);
                 let mode = args.get(5).and_then(Value::as_str).unwrap_or("mask_edge");
-                match decallab_core::geometry::crop_geometry_json_file(
+                match decal_lab_core::geometry::crop_geometry_json_file(
                     Path::new(path_s),
                     x,
                     y,
@@ -541,7 +541,7 @@ impl NativeDispatcher {
             }
             "save_custom_preset" => {
                 let name_raw = args.get(0).and_then(Value::as_str).unwrap_or("user-preset");
-                let clean = decallab_core::workspace::safe_stem(name_raw, 48);
+                let clean = decal_lab_core::workspace::safe_stem(name_raw, 48);
                 let out_path = self.paths.user_settings_dir().join(format!("{clean}.ini"));
                 let mut map: HashMap<String, String> = HashMap::new();
                 if let Some(obj) = args.get(2).and_then(Value::as_object) {
@@ -553,7 +553,7 @@ impl NativeDispatcher {
                         map.insert(k.clone(), s);
                     }
                 }
-                match decallab_core::presets::write_ini_atomic(&out_path, &map) {
+                match decal_lab_core::presets::write_ini_atomic(&out_path, &map) {
                     Ok(()) => {
                         let settings = self.serialized_settings();
                         self.respond_ok(
@@ -571,7 +571,7 @@ impl NativeDispatcher {
                     .and_then(|v| v.get("text"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let est = decallab_core::text::estimate_text_layers(txt, 14);
+                let est = decal_lab_core::text::estimate_text_layers(txt, 14);
                 self.respond_ok(
                     id,
                     json!({
@@ -615,14 +615,14 @@ impl NativeDispatcher {
                         ini_map = p.values;
                     }
                 }
-                let _ = decallab_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
+                let _ = decal_lab_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
 
-                let out_base = decallab_core::workspace::generator_json_output_base(
+                let out_base = decal_lab_core::workspace::generator_json_output_base(
                     &self.paths.output_dir(),
                     &first_img,
                     ini_map.get("preprocessMode").map(String::as_str),
                 );
-                let preview_path = decallab_core::workspace::generator_live_preview_path(
+                let preview_path = decal_lab_core::workspace::generator_live_preview_path(
                     &self.paths.output_dir(),
                     &first_img,
                 );
@@ -633,7 +633,7 @@ impl NativeDispatcher {
                 let tx_ui = self.tx.clone();
                 let ctx_bg = ctx.clone();
 
-                let _ = decallab_core::runner::spawn_engine(
+                let _ = decal_lab_core::runner::spawn_engine(
                     engine_exe,
                     first_img,
                     tmp_ini,
@@ -789,7 +789,7 @@ impl NativeDispatcher {
                                 let (w, h) = image::image_dimensions(&path).unwrap_or((0, 0));
                                 let linked_json = {
                                     let candidate =
-                                        decallab_core::workspace::generator_json_output_base(
+                                        decal_lab_core::workspace::generator_json_output_base(
                                             &self.paths.output_dir(),
                                             &path,
                                             None,

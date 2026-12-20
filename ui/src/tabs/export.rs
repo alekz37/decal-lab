@@ -241,7 +241,7 @@ fn draw_controls(
                                 {
                                     if let Some(save_path) = rfd::FileDialog::new()
                                         .add_filter("ZIP archive", &["zip"])
-                                        .set_file_name("forza-painter-fh6-full-shape-report.zip")
+                                        .set_file_name("decal-lab-full-shape-report.zip")
                                         .save_file()
                                     {
                                         actions.push(ExportAction::Call {

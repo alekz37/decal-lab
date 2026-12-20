@@ -1,5 +1,5 @@
 //! Message envelope shared between the UI and the native Rust dispatcher.
-//! (Python RPC bridge removed — Forza Painter FH6 is now 100% native Rust.)
+//! (Python RPC bridge removed — decal-lab is now 100% native Rust.)
 
 use serde_json::Value;
 

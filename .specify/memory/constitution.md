@@ -1,9 +1,9 @@
-# Forza Painter FH6 Constitution
+# decal-lab Constitution
 
 ## Core Principles
 
 ### I. Single Native GPU Engine & FH6 Compatibility
-The sole generation engine is the native Rust + OpenCL binary `forza-painter-engine.exe` (Windows-only). All outputs MUST maintain exact CLI, INI, JSON schema, `-resume` prefix immutability, and Forza Horizon 6 rotated-ellipse rasterization conventions (`cv2.ellipse` with `(-90 + rot_deg)` and `(h, w)` axes).
+The sole generation engine is the native Rust + OpenCL binary `decal-lab-engine.exe` (Windows-only). All outputs MUST maintain exact CLI, INI, JSON schema, `-resume` prefix immutability, and Forza Horizon 6 rotated-ellipse rasterization conventions (`cv2.ellipse` with `(-90 + rot_deg)` and `(h, w)` axes).
 
 ### II. Windows-Only Native Rust Direction (`egui` / `eframe`)
 The project targets **Windows** exclusively and is migrating incrementally from Python + `pywebview`/WebView2 to a **100% native Rust** application using `egui`/`eframe` inside a Cargo workspace (`engine/` + `ui/`), with zero browser runtime and minimal binary/RAM footprint while preserving 100% of existing features (all 7 tabs, 5 interactive canvases/modals, and full CJK/RTL + IME text support).
