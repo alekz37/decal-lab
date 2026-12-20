@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Exclude generated Graphify output from GitHub language statistics
+graphify-out/** linguist-generated=true
