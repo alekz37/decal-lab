@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const NATIVE_ID_BASE: u64 = 1;
@@ -25,6 +25,7 @@ pub struct NativeDispatcher {
     json_files: Vec<PathBuf>,
     cancel_flag: Arc<AtomicBool>,
     generation_running: Arc<AtomicBool>,
+    latest_release: Arc<Mutex<Option<decal_lab_core::updater::ReleaseInfo>>>,
 }
 
 impl NativeDispatcher {
@@ -43,6 +44,7 @@ impl NativeDispatcher {
             json_files: Vec::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             generation_running: Arc::new(AtomicBool::new(false)),
+            latest_release: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -138,7 +140,7 @@ impl NativeDispatcher {
             "lang": if prefs.ui_language.is_empty() { "en" } else { &prefs.ui_language },
             "languages": [{"name": "English", "code": "en"}],
             "is_admin": decal_lab_core::system::is_admin(),
-            "release_url": "https://github.com/alekz37/decal-lab/releases",
+            "release_url": decal_lab_core::updater::RELEASES_URL,
             "generator_available": self.engine_exe.is_file(),
             "generation_running": self.generation_running.load(Ordering::Relaxed),
             "parallel_jobs": prefs.generator_parallel_jobs.max(1),
@@ -182,6 +184,37 @@ impl NativeDispatcher {
                     });
                     ctx_bg.request_repaint();
                 });
+
+                let tx_upd = self.tx.clone();
+                let ctx_upd = ctx.clone();
+                let rel_cache = Arc::clone(&self.latest_release);
+                thread::spawn(move || {
+                    if let Ok(info) = decal_lab_core::updater::check_latest_release() {
+                        let has_update = decal_lab_core::updater::is_newer_version(
+                            decal_lab_core::updater::APP_VERSION,
+                            &info.tag_name,
+                        );
+                        let can_auto = has_update && info.asset_url.is_some();
+                        let payload = json!({
+                            "status": if has_update { "available" } else { "up_to_date" },
+                            "current_version": decal_lab_core::updater::APP_VERSION,
+                            "latest_version": info.tag_name,
+                            "release_url": info.html_url,
+                            "notes": info.body,
+                            "can_auto_install": can_auto,
+                            "update_available": has_update,
+                        });
+                        if let Ok(mut guard) = rel_cache.lock() {
+                            *guard = Some(info);
+                        }
+                        let _ = tx_upd.send(BackendMsg::Event {
+                            event: "update_status".to_string(),
+                            payload,
+                        });
+                        ctx_upd.request_repaint();
+                    }
+                });
+
                 self.respond_ok(id, json!({ "ok": true }), ctx);
             }
             "open_url" => {
@@ -843,6 +876,184 @@ impl NativeDispatcher {
                         }
                     }
                 }
+            }
+            "check_updates" => {
+                self.emit(
+                    "update_status",
+                    json!({
+                        "status": "checking",
+                        "current_version": decal_lab_core::updater::APP_VERSION,
+                        "release_url": decal_lab_core::updater::RELEASES_URL,
+                        "can_auto_install": false,
+                    }),
+                    ctx,
+                );
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                let rel_cache = Arc::clone(&self.latest_release);
+                thread::spawn(move || {
+                    let payload = match decal_lab_core::updater::check_latest_release() {
+                        Ok(info) => {
+                            let has_update = decal_lab_core::updater::is_newer_version(
+                                decal_lab_core::updater::APP_VERSION,
+                                &info.tag_name,
+                            );
+                            let can_auto = has_update && info.asset_url.is_some();
+                            let p = json!({
+                                "status": if has_update { "available" } else { "up_to_date" },
+                                "current_version": decal_lab_core::updater::APP_VERSION,
+                                "latest_version": info.tag_name,
+                                "release_url": info.html_url,
+                                "notes": info.body,
+                                "can_auto_install": can_auto,
+                                "update_available": has_update,
+                            });
+                            if let Ok(mut guard) = rel_cache.lock() {
+                                *guard = Some(info);
+                            }
+                            p
+                        }
+                        Err(err) => json!({
+                            "status": "error",
+                            "current_version": decal_lab_core::updater::APP_VERSION,
+                            "release_url": decal_lab_core::updater::RELEASES_URL,
+                            "can_auto_install": false,
+                            "error": err,
+                        }),
+                    };
+                    let _ = tx.send(BackendMsg::Event {
+                        event: "update_status".to_string(),
+                        payload,
+                    });
+                    ctx_bg.request_repaint();
+                });
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
+            "install_update" => {
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                let rel_cache = Arc::clone(&self.latest_release);
+                self.emit(
+                    "update_status",
+                    json!({
+                        "status": "downloading",
+                        "current_version": decal_lab_core::updater::APP_VERSION,
+                        "progress": 0.0,
+                    }),
+                    ctx,
+                );
+                thread::spawn(move || {
+                    let info = {
+                        let cached = rel_cache.lock().ok().and_then(|g| g.clone());
+                        match cached {
+                            Some(i) => Ok(i),
+                            None => decal_lab_core::updater::check_latest_release(),
+                        }
+                    };
+                    let info = match info {
+                        Ok(i) => i,
+                        Err(err) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "update_status".to_string(),
+                                payload: json!({
+                                    "status": "error",
+                                    "current_version": decal_lab_core::updater::APP_VERSION,
+                                    "error": err,
+                                }),
+                            });
+                            ctx_bg.request_repaint();
+                            return;
+                        }
+                    };
+                    let Some(url) = info.asset_url.clone() else {
+                        let _ = tx.send(BackendMsg::Event {
+                            event: "update_status".to_string(),
+                            payload: json!({
+                                "status": "error",
+                                "current_version": decal_lab_core::updater::APP_VERSION,
+                                "release_url": info.html_url,
+                                "error": "No downloadable Windows .exe asset found in the latest release.",
+                            }),
+                        });
+                        ctx_bg.request_repaint();
+                        return;
+                    };
+                    let target_exe = match std::env::current_exe() {
+                        Ok(p) => p,
+                        Err(err) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "update_status".to_string(),
+                                payload: json!({
+                                    "status": "error",
+                                    "current_version": decal_lab_core::updater::APP_VERSION,
+                                    "error": format!("Cannot locate current executable: {err}"),
+                                }),
+                            });
+                            ctx_bg.request_repaint();
+                            return;
+                        }
+                    };
+                    let staged = std::env::temp_dir()
+                        .join(format!("decal-lab-update-{}.exe", std::process::id()));
+                    let tx_prog = tx.clone();
+                    let ctx_prog = ctx_bg.clone();
+                    let dl = decal_lab_core::updater::download_update_exe(
+                        &url,
+                        &staged,
+                        info.asset_size,
+                        move |pct| {
+                            let _ = tx_prog.send(BackendMsg::Event {
+                                event: "update_status".to_string(),
+                                payload: json!({
+                                    "status": "downloading",
+                                    "current_version": decal_lab_core::updater::APP_VERSION,
+                                    "latest_version": info.tag_name,
+                                    "progress": pct,
+                                }),
+                            });
+                            ctx_prog.request_repaint();
+                        },
+                    );
+                    if let Err(err) = dl {
+                        let _ = tx.send(BackendMsg::Event {
+                            event: "update_status".to_string(),
+                            payload: json!({
+                                "status": "error",
+                                "current_version": decal_lab_core::updater::APP_VERSION,
+                                "release_url": info.html_url,
+                                "error": err,
+                            }),
+                        });
+                        ctx_bg.request_repaint();
+                        return;
+                    }
+                    let _ = tx.send(BackendMsg::Event {
+                        event: "update_status".to_string(),
+                        payload: json!({
+                            "status": "restarting",
+                            "current_version": decal_lab_core::updater::APP_VERSION,
+                            "progress": 100.0,
+                        }),
+                    });
+                    ctx_bg.request_repaint();
+                    if let Err(err) =
+                        decal_lab_core::updater::spawn_replace_and_restart(&staged, &target_exe)
+                    {
+                        let _ = std::fs::remove_file(&staged);
+                        let _ = tx.send(BackendMsg::Event {
+                            event: "update_status".to_string(),
+                            payload: json!({
+                                "status": "error",
+                                "current_version": decal_lab_core::updater::APP_VERSION,
+                                "error": err,
+                            }),
+                        });
+                        ctx_bg.request_repaint();
+                        return;
+                    }
+                    ctx_bg.send_viewport_cmd(egui::ViewportCommand::Close);
+                });
+                self.respond_ok(id, json!({ "ok": true }), ctx);
             }
             _ => {
                 self.respond_ok(
