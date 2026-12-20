@@ -1,4 +1,4 @@
-<h1 align="center">decal-lab</h1>
+<h1 align="center">Decal Lab</h1>
 
 <p align="center">
   Native Windows image-to-vinyl generator, studio editor, and Vinyl Group importer for Forza Horizon 5 &amp; 6, built in Rust and OpenCL.
@@ -10,7 +10,7 @@
 
 ---
 
-**decal-lab** converts PNG, JPG, and BMP images—along with text and freehand drawings—into Forza Horizon 5 &amp; 6 Vinyl Group layers and writes them directly into the active Vinyl Group Editor.
+**Decal Lab** converts PNG, JPG, and BMP images—along with text and freehand drawings—into Forza Horizon 5 &amp; 6 Vinyl Group layers and writes them directly into the active Vinyl Group Editor.
 
 This is an independent repository based on [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6). It keeps the same core goal and JSON/FH6 compatibility, rebuilt as a standalone Rust workspace with a native GPU engine and desktop UI instead of the Python + WebView2 stack.
 
