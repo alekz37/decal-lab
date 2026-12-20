@@ -1,102 +1,94 @@
-<h1 align="center">Forza Painter FH6</h1>
+<h1 align="center">DecalLab</h1>
 
 <p align="center">
-  <strong>Native GPU (Rust + OpenCL) image-to-vinyl generator, interactive studio tools, and Forza Horizon 6 Vinyl Group importer for Windows.</strong>
+  Native Windows image-to-vinyl generator, studio editor, and Vinyl Group importer for Forza Horizon 5 &amp; 6, built in Rust and OpenCL.
 </p>
 
 <p align="center">
-  <code>Windows</code> · <code>Forza Horizon 6</code> · <code>Rust + OpenCL GPU</code> · <code>egui Native UI (in progress)</code>
+  <code>Windows x64</code> · <code>Forza Horizon 5 / 6</code> · <code>Rust</code> · <code>OpenCL GPU</code> · <code>egui / eframe</code>
 </p>
 
 ---
 
-**Forza Painter FH6** converts PNG, JPG, and BMP images—as well as multi-script Unicode text and pixel art—into Forza Horizon 6 Vinyl Group layers and writes them directly into the active FH6 Vinyl Group Editor.
+**DecalLab** converts PNG, JPG, and BMP images—along with text and freehand drawings—into Forza Horizon 5 &amp; 6 Vinyl Group layers and writes them directly into the active Vinyl Group Editor.
+
+This is an independent repository based on [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6). It keeps the same core goal and JSON/FH6 compatibility, rebuilt as a standalone Rust workspace with a native GPU engine and desktop UI instead of the Python + WebView2 stack.
 
 ## Features
 
-- **Native Rust + OpenCL GPU Engine (`forza-painter-engine.exe`)**:
-  - 100% VRAM-resident pipeline with on-GPU `PCG32` RNG and prefix-sum CDF importance sampling (`80%` error-weighted + `20%` exploration).
-  - Sobel edge-aligned sampling, perceptual edge/saliency pixel weighting (`perceptualWeight`), multi-round hill-climbing with Oklab micro-polish, disjoint spatial batching (`batchK`), atomic GPU occlusion culling, and distance-weighted alpha contour protection.
-  - Loads `OpenCL.dll` dynamically at runtime (zero build-time GPU SDK dependencies), chunks dispatches under `< 50 ms` to avoid Windows TDR resets, writes previews asynchronously, and supports `-resume` checkpoints and `-batch-manifest` multi-job runs.
-- **Dynamic Multi-Shape Primitives**:
-  - Automatically selects the optimal primitive per layer (`dynamic`) or locks to `ellipses`, `rectangles`, `triangles`, `semicircles`, `right_triangles`, `quarter_circles`, `concave_corners`, `quarter_arcs`, or soft `gradients`, with optional native FH6 shape skew.
-- **Subject Focus**:
-  - Automatic or manual subject-mask detection (`CV` / `ONNX`) with interactive brush/rectangle/ellipse mask editor, feathering, inversion, and separate `subject_detail` / `bg_detail` weighting.
-- **Region Paint**:
-  - Interactive polygon region selector for targeted multi-pass generation with checkpoints, restore, and quality profiles.
-- **Draw Studio**:
-  - Built-in raster drawing canvas with brush, eraser, shapes, color swatches, reference image overlay, undo/redo history, and direct queue export.
-- **Text Vinyl (Multi-Script CJK / RTL)**:
-  - Converts Latin, Hanzi, Hiragana/Katakana, Hangul, and RTL text into FH6 vinyl layers with system font discovery, glyph coverage checks, font previews, layer-count estimation, and presets.
-- **In-Game Preview & Direct FH6 Memory Import / Full-Shape Export**:
-  - Interactive pan/zoom preview matching FH6 vinyl coordinates and bounds, automatic memory address detection, direct layer import into `forzahorizon6.exe`, and full-shape export/reporting.
+- **Native Rust + OpenCL GPU Engine (`forza-painter-engine.exe`)**
+  - VRAM-resident pipeline with on-GPU `PCG32` RNG and prefix-sum CDF importance sampling.
+  - Sobel edge-aligned sampling, perceptual weighting, multi-round hill-climbing with Oklab color polish, disjoint spatial batching (`batchK`), GPU occlusion culling, and alpha contour protection.
+  - Dynamically loads `OpenCL.dll` at runtime (no GPU SDK needed to build), chunks dispatches to avoid Windows TDR resets, saves previews asynchronously, and supports `-resume` checkpoints and `-batch-manifest` multi-job runs.
+- **Dynamic Multi-Shape Primitives**
+  - Selects the best primitive per layer (`dynamic`) or locks to `ellipses`, `rectangles`, `triangles`, `semicircles`, `right_triangles`, `quarter_circles`, `concave_corners`, `quarter_arcs`, or soft `gradients`, with optional FH6 shape skew.
+- **Subject Focus**
+  - Automatic (CV / pure-Rust `tract-onnx` `u2netp.onnx`) or manual subject masking with brush, rectangle, and ellipse tools, feathering, inversion, and separate `subject_detail` / `bg_detail` weighting.
+- **Region Paint**
+  - Polygon region selection with include/exclude zones for targeted multi-pass generation, non-destructive checkpoints, and rollback.
+- **Draw Studio**
+  - Built-in raster canvas with brush, eraser, shapes, symmetry, swatches, reference image overlay, undo/redo history, and direct queue export.
+- **Text Vinyl (Multi-Script CJK / RTL)**
+  - Converts Latin, Hanzi, Hiragana/Katakana, Hangul, and RTL text into FH6 vinyl layers with system font discovery, glyph coverage checks, previews, and layer-budget estimation.
+- **In-Game Preview, Direct Import & Full-Shape Export**
+  - Interactive pan/zoom preview aligned to FH6 coordinates, Crop Studio, automatic process/address detection, direct memory import into `forzahorizon6.exe`, and full-shape export/reporting.
 
 ## Presets (`config/settings/`)
 
 | Preset | Output Layers | Max Resolution | Random Samples | `batchK` | `shapeMode` | Use Case |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
-| **1. Draft** | `800` | `1024 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview (pruning & polish off) |
-| **2. Compact** | `1200` | `1600 px` | `80,000` | `4` | `dynamic` | Conserve layers for logos & multi-group liveries |
-| **3. Balanced** | `1800` | `1800 px` | `112,000` | `0` (auto) | `dynamic` | Recommended default |
+| **1. Draft** | `800` | `1024 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview |
+| **2. Compact** | `1200` | `1600 px` | `80,000` | `4` | `dynamic` | Lower layer count for logos & multi-group liveries |
+| **3. Balanced** | `1800` | `1800 px` | `112,000` | `0` (auto) | `dynamic` | Default preset |
 | **4. High** | `2400` | `2048 px` | `160,000` | `4` | `dynamic` | Crisp final export |
-| **5. Ultra** | `2800` | `2560 px` | `212,000` | `2` | `dynamic` | Fine detail (anime, portraits, fine art) |
-| **6. Master** | `2950` | `3000 px` | `262,144` | `1` (sequential) | `dynamic` | Maximum quality with 50-layer headroom under FH6's 3000-layer cap |
-
-Custom overrides and user-saved presets are stored in `config/settings/`.
+| **5. Ultra** | `2800` | `2560 px` | `212,000` | `2` | `dynamic` | Fine detail (anime, portraits, illustrations) |
+| **6. Master** | `2950` | `3000 px` | `262,144` | `1` (sequential) | `dynamic` | Maximum quality with headroom under FH6's 3000-layer limit |
 
 ## Quick Start
 
-1. Run `start_app.bat` (or launch the built executable in `bin/` / `dist/`). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
+1. Launch `forza-painter-ui.exe` (keep `forza-painter-engine.exe` in `bin/` or next to the UI executable). Run as **Administrator** if Windows blocks process memory access during FH6 import or export.
 2. In Forza Horizon 6, open **Create Vinyl Group / Vinyl Group Editor**, place a plain white circle/sphere template, and **Ungroup** it. Note the exact layer count shown in-game.
-3. On the **Generate JSON** tab, add PNG/JPG/BMP images (file picker or drag & drop), pick a preset or customize parameters, select a GPU if needed, and start generation.
-4. Switch to **Import**, select `forzahorizon6.exe`, enter the exact template layer count, and import your generated JSON.
+3. In the **Generate JSON** tab, add PNG/JPG/BMP images, choose a preset and GPU if needed, and start generation.
+4. In the **Import** tab, select `forzahorizon6.exe`, enter the exact template layer count, and import the generated JSON.
 
-## Architecture & Native Rust Roadmap
+## Architecture
 
-The repository is structured as a Windows-only Cargo workspace moving incrementally toward a 100% native Rust application with minimal disk footprint, RAM usage, and startup latency:
+The project is a Windows-only Cargo workspace with three crates:
 
-- **`engine/`** (`forza-painter-engine.exe`): Native Rust + OpenCL GPU generator engine with embedded `.cl` kernels (`engine/kernels/`).
-- **`ui/`** (`forza-painter-ui.exe`): Native Rust desktop UI built with **`egui` / `eframe`** (zero browser/WebView2 runtime).
-  - *Milestone 1 (current)*: Native workspace, Header, 7-tab shell, live **Generate JSON** workflow, collapsible progress/log footer, OS drag & drop, native Win32 file dialogs (`rfd`), communicating with the existing Python backend over a thin JSON-RPC stdio bridge (`src/ui_bridge/rpc_server.py`).
-  - *Milestone 2 (planned)*: Migrate remaining tabs (`Import`, `Region Paint`, `Draw`, `Text` with CJK/RTL + IME, `Export`, `Tutorial`) and interactive modals/canvases (`Crop`, `Subject Mask`, `In-Game Preview`, `Save Preset`, `Update`).
-  - *Milestone 3 (planned)*: Port remaining Python modules (image preprocessing, FH6 Win32 memory I/O, text/region pipelines) into Rust to eliminate Python and OpenCV completely.
-- **`src/`**: Existing Python application logic, FH6 memory import/export, text/region pipelines, and current web UI (`src/webui/`).
+- **`engine/`** (`forza-painter-engine`): Native Rust + OpenCL GPU generator with embedded `.cl` kernels (`engine/kernels/`).
+- **`core/`** (`forza-painter-core`): Shared library for image preprocessing, presets, GPU discovery, subject masking (`tract-onnx`), region painting, text tracing, draw canvas, workspace state, and Win32 FH6 memory I/O.
+- **`ui/`** (`forza-painter-ui`): Native desktop interface built with `egui` / `eframe` (`glow` backend), `rfd` native file dialogs, and zero browser/WebView2 dependency.
 
-## Building from Source & Testing
+## Building from Source
 
 ### Prerequisites
 - Windows 10/11 (x64)
 - Rust toolchain (`cargo` / `rustc`)
-- Python 3.10+ (for the Python backend and tests while the migration is in progress)
 
-### Build Rust Workspace (`engine` + `ui`)
+### Build
 ```powershell
 cargo build --release --workspace
 Copy-Item target\release\forza-painter-engine.exe bin\forza-painter-engine.exe -Force
 ```
 
-### Run Tests
+### Run
 ```powershell
-# Rust unit tests (engine + ui)
-cargo test --workspace
-
-# Python unit & contract tests
-.\.venv\Scripts\pytest.exe -q
-```
-
-### Run Native Rust UI Prototype
-```powershell
-# Connected to the Python backend via JSON-RPC stdio
 .\target\release\forza-painter-ui.exe
-
-# Pure UI startup / memory benchmark (no Python sidecar)
-.\target\release\forza-painter-ui.exe --standalone
 ```
 
-### Run Existing WebView2 App
+### Test
 ```powershell
-.\.venv\Scripts\python.exe src\app.py
+cargo test --workspace
 ```
+
+## Credits
+
+This project started from and builds upon the work of:
+
+- **[bvzrays/forza-painter-fh6](https://github.com/bvzrays/forza-painter-fh6)** — original Forza Horizon 6 painter repository.
+- **[forza-painter/forza-painter](https://github.com/forza-painter/forza-painter)** — original Forza painter and importer (MIT).
+- **[geometrize-lib](https://samcodes.co.uk/)** by Sam Twidale and **[Primitive](https://github.com/fogleman/primitive)** by Michael Fogleman (MIT).
+- **forza-painter-geometrize-gpu** by 神龟 (MIT).
 
 ## License
 

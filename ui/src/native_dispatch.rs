@@ -138,7 +138,7 @@ impl NativeDispatcher {
             "lang": if prefs.ui_language.is_empty() { "en" } else { &prefs.ui_language },
             "languages": [{"name": "English", "code": "en"}],
             "is_admin": forza_painter_core::system::is_admin(),
-            "release_url": "https://github.com/forza-painter/forza-painter-fh6/releases",
+            "release_url": "https://github.com/alekz37/decallab/releases",
             "generator_available": self.engine_exe.is_file(),
             "generation_running": self.generation_running.load(Ordering::Relaxed),
             "parallel_jobs": prefs.generator_parallel_jobs.max(1),
