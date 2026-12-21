@@ -22,3 +22,5 @@ guided-memory-*.jsonl
 target/
 engine/target/
 graphify-out/cache/
+
+Decal Lab.exe
