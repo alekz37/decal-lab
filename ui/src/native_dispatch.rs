@@ -18,6 +18,7 @@ pub struct NativeDispatcher {
     paths: AppPaths,
     engine_exe: PathBuf,
     u2netp_model: PathBuf,
+    edgesam_emb: Arc<Mutex<Option<decal_lab_core::ai_seg::EdgeSamEmbedding>>>,
     tx: Sender<BackendMsg>,
     rx: Receiver<BackendMsg>,
     next_id: u64,
@@ -39,6 +40,7 @@ impl NativeDispatcher {
             paths,
             engine_exe,
             u2netp_model,
+            edgesam_emb: Arc::new(Mutex::new(None)),
             tx,
             rx,
             next_id: NATIVE_ID_BASE,
@@ -430,15 +432,152 @@ impl NativeDispatcher {
             "save_subject_mask_edits" => {
                 let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
                 let mask_url = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+                let feather_px = args.get(2).and_then(Value::as_u64).unwrap_or(0) as u32;
                 let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
                 match decal_lab_core::subject::save_subject_mask_edits_json(
                     &cache_dir,
                     Path::new(&path_str),
                     &mask_url,
+                    feather_px,
                 ) {
                     Ok(val) => self.respond_ok(id, val, ctx),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
+            }
+            "edgesam_prepare" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+                let models_dir = self
+                    .u2netp_model
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.paths.data_root.join("runtime").join("models"));
+                let emb_cache = Arc::clone(&self.edgesam_emb);
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                thread::spawn(move || {
+                    let res = (|| -> Result<Value, String> {
+                        let p = Path::new(&path_str);
+                        if !p.is_file() {
+                            return Err("Image file not found".to_string());
+                        }
+                        if let Ok(g) = emb_cache.lock() {
+                            if let Some(ref e) = *g {
+                                if e.image_path == p {
+                                    return Ok(json!({ "ok": true, "path": path_str, "ready": true }));
+                                }
+                            }
+                        }
+                        let (enc, _dec) = decal_lab_core::ai_seg::ensure_edgesam_models(&models_dir)?;
+                        let img = image::open(p).map_err(|e| format!("Failed to open image: {e}"))?;
+                        let emb = decal_lab_core::ai_seg::encode_edgesam_image(&img, p, &enc)?;
+                        if let Ok(mut g) = emb_cache.lock() {
+                            *g = Some(emb);
+                        }
+                        Ok(json!({ "ok": true, "path": path_str, "ready": true }))
+                    })();
+                    match res {
+                        Ok(val) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: true,
+                                result: val,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: false,
+                                result: Value::Null,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                    ctx_bg.request_repaint();
+                });
+            }
+            "edgesam_predict" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+                let pts_val = args.get(1).and_then(Value::as_array).cloned().unwrap_or_default();
+                let out_w = args.get(2).and_then(Value::as_u64).unwrap_or(512).max(16) as u32;
+                let out_h = args.get(3).and_then(Value::as_u64).unwrap_or(512).max(16) as u32;
+                let models_dir = self
+                    .u2netp_model
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.paths.data_root.join("runtime").join("models"));
+                let emb_cache = Arc::clone(&self.edgesam_emb);
+                let tx = self.tx.clone();
+                let ctx_bg = ctx.clone();
+                thread::spawn(move || {
+                    let res = (|| -> Result<Value, String> {
+                        let pts: Vec<decal_lab_core::ai_seg::SamPoint> = pts_val
+                            .iter()
+                            .filter_map(|v| {
+                                Some(decal_lab_core::ai_seg::SamPoint {
+                                    x: v.get("x")?.as_f64()? as f32,
+                                    y: v.get("y")?.as_f64()? as f32,
+                                    label: v.get("label")?.as_f64()? as f32,
+                                })
+                            })
+                            .collect();
+                        if pts.is_empty() {
+                            return Err("No EdgeSAM prompt points".to_string());
+                        }
+                        let (enc, dec) = decal_lab_core::ai_seg::ensure_edgesam_models(&models_dir)?;
+                        let emb = {
+                            let existing = emb_cache
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.clone())
+                                .filter(|e| e.image_path == Path::new(&path_str));
+                            match existing {
+                                Some(e) => e,
+                                None => {
+                                    let img = image::open(&path_str)
+                                        .map_err(|e| format!("Failed to open image: {e}"))?;
+                                    let e = decal_lab_core::ai_seg::encode_edgesam_image(
+                                        &img,
+                                        Path::new(&path_str),
+                                        &enc,
+                                    )?;
+                                    if let Ok(mut g) = emb_cache.lock() {
+                                        *g = Some(e.clone());
+                                    }
+                                    e
+                                }
+                            }
+                        };
+                        let mask = decal_lab_core::ai_seg::decode_edgesam_prompts(
+                            &emb, &pts, out_w, out_h, &dec,
+                        )?;
+                        let url = decal_lab_core::subject::encode_mask_data_url(&mask)?;
+                        Ok(json!({
+                            "ok": true,
+                            "path": path_str,
+                            "mask_data_url": url,
+                        }))
+                    })();
+                    match res {
+                        Ok(val) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: true,
+                                result: val,
+                                error: None,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Response {
+                                id,
+                                ok: false,
+                                result: Value::Null,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                    ctx_bg.request_repaint();
+                });
             }
             "add_image_paths" => {
                 if let Some(arr) = args.get(0).and_then(Value::as_array) {
@@ -654,6 +793,78 @@ impl NativeDispatcher {
                         ini_map = p.values;
                     }
                 }
+
+                // Resolve Subject Focus mask & detail balance weights and forward to the engine.
+                let sf_obj = payload.get("subject_focus").and_then(Value::as_object);
+                let sf_enabled = sf_obj
+                    .and_then(|m| m.get("enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let subject_focus_args = if sf_enabled {
+                    let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                    match decal_lab_core::subject::ensure_subject_mask_file(
+                        &cache_dir,
+                        &first_img,
+                        Some(&self.u2netp_model),
+                    ) {
+                        Ok((mask_path, cov)) => {
+                            let settings_map: serde_json::Map<String, Value> = ini_map
+                                .iter()
+                                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                                .collect();
+                            let resolved = decal_lab_core::subject::resolve_subject_detail_values(
+                                sf_obj,
+                                &settings_map,
+                                Some(cov),
+                            );
+                            ini_map.insert("subjectFocusEnabled".to_string(), "true".to_string());
+                            ini_map.insert("subjectDetailMode".to_string(), resolved.mode.clone());
+                            ini_map.insert(
+                                "subjectDetail".to_string(),
+                                format!("{:.2}", resolved.subject_detail),
+                            );
+                            ini_map.insert(
+                                "bgDetail".to_string(),
+                                format!("{:.2}", resolved.bg_detail),
+                            );
+                            self.emit(
+                                "log",
+                                json!({
+                                    "line": format!(
+                                        "[subject] Active ({}): subject={:.2}x bg={:.2}x (ratio {:.2}x, cov {:.0}%, mask={})",
+                                        resolved.mode,
+                                        resolved.subject_detail,
+                                        resolved.bg_detail,
+                                        resolved.ratio,
+                                        cov * 100.0,
+                                        mask_path.file_name().and_then(|s| s.to_str()).unwrap_or("mask.png")
+                                    )
+                                }),
+                                ctx,
+                            );
+                            Some(decal_lab_core::runner::SubjectFocusArgs {
+                                mask_path,
+                                subject_detail: resolved.subject_detail as f32,
+                                bg_detail: resolved.bg_detail as f32,
+                            })
+                        }
+                        Err(e) => {
+                            ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
+                            self.emit(
+                                "log",
+                                json!({
+                                    "line": format!("[subject] Warning: mask unavailable ({e}); running without subject focus")
+                                }),
+                                ctx,
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
+                    None
+                };
+
                 let _ = decal_lab_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
 
                 let out_base = decal_lab_core::workspace::generator_json_output_base(
@@ -684,6 +895,7 @@ impl NativeDispatcher {
                     tmp_ini,
                     out_base.clone(),
                     preview_path,
+                    subject_focus_args,
                     cancel,
                     pause,
                     cmd_rx,
@@ -729,6 +941,12 @@ impl NativeDispatcher {
                                     payload: json!({ "path": path.to_string_lossy() }),
                                 });
                             }
+                            RunnerEvent::PausedJson(path) => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "paused_json_updated".to_string(),
+                                    payload: json!({ "path": path.to_string_lossy() }),
+                                });
+                            }
                             RunnerEvent::Paused => {
                                 let _ = tx_ui.send(BackendMsg::Event {
                                     event: "status".to_string(),
@@ -756,6 +974,21 @@ impl NativeDispatcher {
                                 if let Ok(mut slot) = cmd_slot.lock() {
                                     *slot = None;
                                 }
+                                let out_json = out_base.with_extension("json");
+                                if ok && out_json.is_file() {
+                                    let out_str = out_json.to_string_lossy().to_string();
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "outputs_updated".to_string(),
+                                        payload: json!({
+                                            "outputs": [{ "path": out_str }],
+                                            "show_preview": true,
+                                        }),
+                                    });
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "log".to_string(),
+                                        payload: json!({ "line": format!("[output] {}", out_json.display()) }),
+                                    });
+                                }
                                 let _ = tx_ui.send(BackendMsg::Event {
                                     event: "status".to_string(),
                                     payload: json!({
@@ -765,13 +998,6 @@ impl NativeDispatcher {
                                         "generation_paused": false,
                                     }),
                                 });
-                                let out_json = out_base.with_extension("json");
-                                if ok && out_json.is_file() {
-                                    let _ = tx_ui.send(BackendMsg::Event {
-                                        event: "log".to_string(),
-                                        payload: json!({ "line": format!("[output] {}", out_json.display()) }),
-                                    });
-                                }
                             }
                         }
                         ctx_bg.request_repaint();

@@ -1,5 +1,7 @@
 mod batch_select;
 mod cli;
+mod cuda_ffi;
+mod gpu_backend;
 mod gpu_engine;
 mod image_io;
 mod ini;
@@ -11,7 +13,7 @@ use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -29,7 +31,7 @@ use image_io::{load_subject_mask, load_target_image_with_dims, save_preview_rgba
 use ini::GeneratorSettings;
 use json_io::{load_resume_shapes, save_geometry_atomic, ShapeRecord};
 use metrics::{compute_quality_metrics, QualityMetrics};
-use opencl_ffi::ClProgram;
+use gpu_backend::GpuProgram;
 use serde::{Deserialize, Serialize};
 
 fn flush_stdout() {
@@ -180,12 +182,27 @@ impl PauseController {
         Self { state }
     }
 
-    fn wait_if_paused(&self, cur_layer: u32, stop_at: u32) {
+    fn wait_if_paused(
+        &self,
+        cur_layer: u32,
+        stop_at: u32,
+        out_prefix: &Path,
+        shapes: &[ShapeRecord],
+    ) {
         let Ok(mut paused) = self.state.0.lock() else {
             return;
         };
         if !*paused {
             return;
+        }
+        let pause_json = PathBuf::from(format!("{}.pause.json", out_prefix.display()));
+        match save_geometry_atomic(&pause_json, shapes) {
+            Ok(()) => {
+                println!("[paused_json] {}", pause_json.display());
+            }
+            Err(err) => {
+                eprintln!("Warning: could not save pause snapshot JSON: {err}");
+            }
         }
         println!("[paused] layer {cur_layer}/{stop_at}");
         flush_stdout();
@@ -569,7 +586,7 @@ struct JobResult {
 
 fn run_single_job(
     engine: &GpuEngine,
-    program: &ClProgram<'_>,
+    program: &GpuProgram<'_>,
     args: &CliArgs,
     job_id: Option<String>,
 ) -> Result<JobResult, String> {
@@ -791,7 +808,7 @@ fn run_single_job(
     let pause_ctrl = PauseController::spawn_stdin_listener();
 
     while cur_layer < stop_at {
-        pause_ctrl.wait_if_paused(cur_layer, stop_at);
+        pause_ctrl.wait_if_paused(cur_layer, stop_at, &out_prefix, &shapes);
         if pending_preview.as_ref().is_some_and(|p| p.is_ready()) {
             if let Some(prev) = pending_preview.take() {
                 let (pw, ph, rgba, pl, ps) = prev.finish()?;
@@ -1246,6 +1263,10 @@ fn run_single_job(
     }
     let final_json = PathBuf::from(format!("{}.json", out_prefix.display()));
     save_geometry_atomic(&final_json, &shapes)?;
+    let pause_json = PathBuf::from(format!("{}.pause.json", out_prefix.display()));
+    if pause_json.is_file() {
+        let _ = std::fs::remove_file(&pause_json);
+    }
 
     if let Some(ref mut worker) = preview_worker {
         if last_preview_layer != Some(cur_layer) {
@@ -1305,9 +1326,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     };
 
-    if args.backend != "opencl" && args.backend != "auto" {
+    if args.backend != "opencl" && args.backend != "cuda" && args.backend != "auto" {
         return Err(format!(
-            "unsupported backend '{}'; decal-lab-engine supports 'opencl'",
+            "unsupported backend '{}'; decal-lab-engine supports 'auto', 'opencl', 'cuda'",
             args.backend
         ));
     }
@@ -1315,7 +1336,7 @@ fn run() -> Result<(), String> {
     println!("Version: decal-lab-engine v0.4.0");
     flush_stdout();
 
-    let engine = GpuEngine::new()?;
+    let engine = GpuEngine::new(&args.backend)?;
     let program = engine.build_program()?;
 
     if let Some(ref manifest_path) = args.batch_manifest {

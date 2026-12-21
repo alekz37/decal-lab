@@ -170,7 +170,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         int qx = clamp(l_x0 + (int)(rng_f01(&prng) * (float)l_cw), 0, img_w - 1);
         int qy = clamp(l_y0 + (int)(rng_f01(&prng) * (float)l_ch), 0, img_h - 1);
         int qidx = qy * img_w + qx;
-        float qtw = target_lab[qidx].w;
+        float qtw = LDG_F4(target_lab, qidx).w;
         float qerr = (qtw > 0.0f) ? (canvas_lab[qidx].w / max(0.25f, qtw)) : -1.0f;
 #ifdef USE_SUBGROUPS
         float max_err = sub_group_reduce_max(qerr);
@@ -209,8 +209,8 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             float progress = (stop_at > 0) ? clamp((float)cur_layer / (float)stop_at, 0.0f, 1.0f) : 0.0f;
             float max_dim = (float)max(img_w, img_h);
             int p_idx = l_cy * img_w + l_cx;
-            float4 st = struct_tensor[p_idx];
-            l_ref_lab = target_lab[p_idx].xyz;
+            float4 st = LDG_F4(struct_tensor, p_idx);
+            l_ref_lab = XYZ(LDG_F4(target_lab, p_idx));
             float base_ang = (st.z > 0.35f) ? st.x : ((st.y > 2.0f) ? st.w : (rng_f01(&rng) * 360.0f));
             if (rng_f01(&rng) < 0.20f) {
                 base_ang += (rng_f01(&rng) * 2.0f - 1.0f) * 18.0f;
@@ -240,8 +240,8 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             bool ok = false;
             if (qx >= 0 && qx < img_w && qy >= 0 && qy < img_h) {
                 int qidx = qy * img_w + qx;
-                float4 qtl = target_lab[qidx];
-                if (qtl.w > 0.0f && oklab_dist(qtl.xyz, l_ref_lab) <= l_tol) {
+                float4 qtl = LDG_F4(target_lab, qidx);
+                if (qtl.w > 0.0f && oklab_dist(XYZ(qtl), l_ref_lab) <= l_tol) {
                     ok = true;
                 }
             }
@@ -259,7 +259,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         int cx = l_cx;
         int cy = l_cy;
         int p_idx = cy * img_w + cx;
-        float4 st = struct_tensor[p_idx];
+        float4 st = LDG_F4(struct_tensor, p_idx);
         float coh = st.z;
         float gmag = st.y;
         float progress = (stop_at > 0) ? clamp((float)cur_layer / (float)stop_at, 0.0f, 1.0f) : 0.0f;
@@ -298,7 +298,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             cx = clamp(cx + (int)round(shift_par * cb - shift_perp * sb), 0, img_w - 1);
             cy = clamp(cy + (int)round(shift_par * sb + shift_perp * cb), 0, img_h - 1);
             p_idx = cy * img_w + cx;
-            st = struct_tensor[p_idx];
+            st = LDG_F4(struct_tensor, p_idx);
             coh = st.z;
 
             float fit_w = max(r_min, 0.5f * (rays[0] + rays[4]) * mix(0.75f, 1.35f, rng_f01(&rng)));
@@ -470,7 +470,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         l_stride = eff_stride;
         l_nx = nx;
         l_sample_count = nx * ny;
-        l_ref_lab = target_lab[p_idx].xyz;
+        l_ref_lab = XYZ(LDG_F4(target_lab, p_idx));
         float dudx, dudy, u0, dvdx, dvdy, v0;
         shape_affine_from_params(stype, cx, cy, ew, eh, sn, cs, skew, &dudx, &dudy, &u0, &dvdx, &dvdy, &v0);
         l_dudx = dudx;
@@ -543,13 +543,13 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                     cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
-                    tl = target_lab[idx];
+                    tl = LDG_F4(target_lab, idx);
                     cl = canvas_lab[idx];
                 }
                 if (tl.w > 0.0f) {
                     float w = tl.w;
-                    float3 t = tl.xyz - ref_lab;
-                    float3 c = cl.xyz - ref_lab;
+                    float3 t = XYZ(tl) - ref_lab;
+                    float3 c = XYZ(cl) - ref_lab;
                     float3 d = t - c;
                     s_w += w;
                     s_mdX += w * d.x;
@@ -596,13 +596,13 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                     cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
-                    tl = target_lab[idx];
+                    tl = LDG_F4(target_lab, idx);
                     cl = canvas_lab[idx];
                 }
                 if (tl.w > 0.0f) {
                     float w = tl.w;
-                    float3 t = tl.xyz - ref_lab;
-                    float3 c = cl.xyz - ref_lab;
+                    float3 t = XYZ(tl) - ref_lab;
+                    float3 c = XYZ(cl) - ref_lab;
                     float3 d = t - c;
                     float wm = w * m;
                     float wm2 = wm * m;
@@ -707,14 +707,14 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         return;
     }
 
-    float3 S_md = (float3)(S_mdX, S_mdY, S_mdZ);
-    float3 S_m2c = (float3)(S_m2cX, S_m2cY, S_m2cZ);
+    float3 S_md = F3(S_mdX, S_mdY, S_mdZ);
+    float3 S_m2c = F3(S_m2cX, S_m2cY, S_m2cZ);
     float v_spill = l_v_spill;
     float sliver_pen = (min(l_w, l_h) <= 1 && (is_grad || stype == 67 || fabs(skew) > 0.35f)) ? 600.0f : 0.0f;
     float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
 
     float best_delta = 1e30f;
-    float3 best_rgb = (float3)(0.0f, 0.0f, 0.0f);
+    float3 best_rgb = F3(0.0f, 0.0f, 0.0f);
     float best_a = 255.0f;
 
     if (force_opaque != 0) {
@@ -730,7 +730,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         float min_screen_a = (is_coarse != 0 || is_grad) ? 48.0f : 12.0f;
 #ifdef USE_SUBGROUPS
         float d_lane = 1e30f;
-        float3 rgb_lane = (float3)(0.0f, 0.0f, 0.0f);
+        float3 rgb_lane = F3(0.0f, 0.0f, 0.0f);
         if (lid < 10 && cand_a[lid] >= min_screen_a) {
             d_lane = eval_masked_oklab_delta(
                 cand_a[lid], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
@@ -745,7 +745,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         float best_rz = sub_group_broadcast(rgb_lane.z, (uint)best_idx);
         if (lid == 0) {
             best_delta = min_d;
-            best_rgb = (float3)(best_rx, best_ry, best_rz);
+            best_rgb = F3(best_rx, best_ry, best_rz);
             best_a = cand_a[best_idx];
             float lo_a = (best_idx > 0) ? fmax(min_screen_a, cand_a[best_idx - 1]) : min_screen_a;
             float hi_a = (best_idx < 9) ? cand_a[best_idx + 1] : 255.0f;
@@ -793,7 +793,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                 float d = smem[0][m];
                 if (d < best_delta) {
                     best_delta = d;
-                    best_rgb = (float3)(smem[1][m], smem[2][m], smem[3][m]);
+                    best_rgb = F3(smem[1][m], smem[2][m], smem[3][m]);
                     best_a = cand_a[m];
                     best_idx = m;
                 }
@@ -839,7 +839,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         out_sh.bx1 = l_bx1;
         out_sh.by1 = l_by1;
         out_sh.skew = skew;
-        out_sh._pad0 = (int)round(struct_tensor[cy * img_w + cx].z * 1000.0f);
+        out_sh._pad0 = (int)round(LDG_F4(struct_tensor, cy * img_w + cx).z * 1000.0f);
         out_sh._pad1 = 0;
         out_sh._pad2 = 0;
         candidates_out[cand_id] = out_sh;

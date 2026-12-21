@@ -93,6 +93,7 @@ pub struct GenerateState {
     pub showing_live_preview: bool,
     pub preview_label: String,
     pub last_generated_json: Option<String>,
+    pub paused_preview_json: Option<String>,
     pub preview_bg: widgets::PreviewBgMode,
     pub preview_custom_rgb: [u8; 3],
 }
@@ -123,6 +124,7 @@ impl Default for GenerateState {
             showing_live_preview: false,
             preview_label: String::new(),
             last_generated_json: None,
+            paused_preview_json: None,
             preview_bg: widgets::PreviewBgMode::Checker,
             preview_custom_rgb: [0x24, 0x63, 0xeb],
         }
@@ -313,7 +315,16 @@ pub fn draw(
                     total_h,
                     actions,
                 );
-                draw_preview(ui, theme, state, generation_running, right_w, total_h, actions);
+                draw_preview(
+                    ui,
+                    theme,
+                    state,
+                    generation_running,
+                    generation_paused,
+                    right_w,
+                    total_h,
+                    actions,
+                );
             });
         }
         widgets::SplitLayout::Stacked {
@@ -323,7 +334,16 @@ pub fn draw(
         } => {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = SPLIT_GAP;
-                draw_preview(ui, theme, state, generation_running, width, preview_h, actions);
+                draw_preview(
+                    ui,
+                    theme,
+                    state,
+                    generation_running,
+                    generation_paused,
+                    width,
+                    preview_h,
+                    actions,
+                );
                 draw_controls(
                     ui,
                     theme,
@@ -1392,6 +1412,7 @@ fn draw_preview(
     theme: &Theme,
     state: &mut GenerateState,
     generation_running: bool,
+    generation_paused: bool,
     right_w: f32,
     total_h: f32,
     actions: &mut Vec<GenerateAction>,
@@ -1501,7 +1522,7 @@ fn draw_preview(
                 StrokeKind::Inside,
             );
 
-            let show_vector = !generation_running
+            let show_vector = (!generation_running || generation_paused)
                 && state.showing_live_preview
                 && state.preview_vinyl.is_some();
             let active_tex = if !generation_running

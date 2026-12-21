@@ -8,6 +8,7 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ort = { version = "2.0.0-rc.10", features = ["copy-dylibs"] }
 tract-onnx = "0.23.12"
 
 [target.'cfg(windows)'.dependencies]

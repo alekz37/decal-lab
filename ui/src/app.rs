@@ -468,6 +468,8 @@ impl DecalLabApp {
                             .round() as i32;
                         let m_tag = if result.get("edited").and_then(Value::as_bool).unwrap_or(false) {
                             "Edited"
+                        } else if result.get("method").and_then(Value::as_str) == Some("birefnet") {
+                            "BiRefNet"
                         } else if result.get("method").and_then(Value::as_str) == Some("onnx") {
                             "ONNX"
                         } else {
@@ -511,6 +513,38 @@ impl DecalLabApp {
                     if matches_modal {
                         self.subject_modal.set_error(err.to_string());
                     }
+                }
+            }
+            "edgesam_prepare" => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if ok {
+                    self.subject_modal.set_sam_ready(true, None);
+                } else {
+                    let err = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("EdgeSAM unavailable")
+                        .to_string();
+                    self.subject_modal.set_sam_ready(false, Some(err));
+                }
+            }
+            "edgesam_predict" => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if ok {
+                    if let Some(url) = result.get("mask_data_url").and_then(Value::as_str) {
+                        self.subject_modal.apply_sam_mask_data_url(url);
+                        self.subject_modal.sam_ready = true;
+                        self.subject_modal.sam_error = None;
+                    } else {
+                        self.subject_modal.sam_loading = false;
+                    }
+                } else {
+                    let err = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("EdgeSAM prediction failed")
+                        .to_string();
+                    self.subject_modal.set_sam_ready(false, Some(err));
                 }
             }
             "crop_image" => {
@@ -752,6 +786,7 @@ impl DecalLabApp {
                 if let Some(running) = payload.get("generation_running").and_then(Value::as_bool) {
                     let was_running = self.generation_running;
                     if running && !was_running {
+                        self.gen_state.paused_preview_json = None;
                         self.gen_state.preview_vinyl = None;
                         self.gen_state.preview_vinyl_for = None;
                         self.gen_state.preview_vinyl_mtime = None;
@@ -759,13 +794,21 @@ impl DecalLabApp {
                     self.generation_running = running;
                     if !running {
                         self.generation_paused = false;
+                        self.gen_state.paused_preview_json = None;
                     }
                     if !running && was_running {
                         self.maybe_load_gen_preview_vinyl();
                     }
                 }
                 if let Some(paused) = payload.get("generation_paused").and_then(Value::as_bool) {
+                    let was_paused = self.generation_paused;
                     self.generation_paused = paused && self.generation_running;
+                    if was_paused && !self.generation_paused && self.generation_running {
+                        self.gen_state.paused_preview_json = None;
+                        self.gen_state.preview_vinyl = None;
+                        self.gen_state.preview_vinyl_for = None;
+                        self.gen_state.preview_vinyl_mtime = None;
+                    }
                 }
             }
             "images_updated" => self.apply_images(payload, ctx),
@@ -779,6 +822,16 @@ impl DecalLabApp {
                         .collect();
                     if self.selected_process_idx >= self.processes.len() {
                         self.selected_process_idx = 0;
+                    }
+                }
+            }
+            "paused_json_updated" => {
+                if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                    if self.generation_running {
+                        self.generation_paused = true;
+                        self.gen_state.paused_preview_json = Some(path.to_string());
+                        self.gen_state.showing_live_preview = true;
+                        self.maybe_load_gen_preview_vinyl();
                     }
                 }
             }
@@ -798,7 +851,7 @@ impl DecalLabApp {
                     );
                 } else if let Some(path) = payload.get("path").and_then(Value::as_str) {
                     self.img_decoder
-                        .request_path(ImageSlot::GenLivePreview, Path::new(path), 1280);
+                        .request_path(ImageSlot::GenLivePreview, Path::new(path), 1920);
                 }
             }
             "region_preview" => {
@@ -1095,10 +1148,18 @@ impl DecalLabApp {
     }
 
     fn maybe_load_gen_preview_vinyl(&mut self) {
-        if self.generation_running || !self.gen_state.showing_live_preview {
+        if !self.gen_state.showing_live_preview {
             return;
         }
-        let Some(p_str) = self.gen_state.last_generated_json.clone() else {
+        let target_path = if self.generation_running {
+            if !self.generation_paused {
+                return;
+            }
+            self.gen_state.paused_preview_json.clone()
+        } else {
+            self.gen_state.last_generated_json.clone()
+        };
+        let Some(p_str) = target_path else {
             return;
         };
         let mtime = std::fs::metadata(&p_str).and_then(|m| m.modified()).ok();
@@ -1121,6 +1182,9 @@ impl DecalLabApp {
             if let Some(last) = outs.last() {
                 if let Some(p) = last.get("path").and_then(Value::as_str) {
                     self.gen_state.last_generated_json = Some(p.to_string());
+                    if val.get("show_preview").and_then(Value::as_bool) == Some(true) {
+                        self.gen_state.showing_live_preview = true;
+                    }
                     self.maybe_load_gen_preview_vinyl();
                 }
             }
@@ -1212,6 +1276,9 @@ impl DecalLabApp {
                             }
                         }
                         ImageSlot::GenPreviewVinyl => {
+                            if self.generation_running && !self.generation_paused {
+                                continue;
+                            }
                             if let Some(v) = dec.parsed_vinyl {
                                 self.gen_state.preview_vinyl = Some(v);
                                 if let Some(p) = &self.gen_state.preview_vinyl_for {
@@ -1952,6 +2019,7 @@ impl eframe::App for DecalLabApp {
                                 self.subject_modal.open_for_image(p.clone(), img_tex);
                                 if true {
                                     self.call("detect_subject_mask", json!([p, false]));
+                                    self.call("edgesam_prepare", json!([p]));
                                 } else {
                                     self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
                                 }
@@ -2164,6 +2232,18 @@ impl eframe::App for DecalLabApp {
                 } else {
                     self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
                 }
+            }
+            SubjectAction::SamPredict {
+                path,
+                points,
+                mask_w,
+                mask_h,
+            } => {
+                let pts_json: Vec<Value> = points
+                    .into_iter()
+                    .map(|p| json!({ "x": p.x, "y": p.y, "label": p.label }))
+                    .collect();
+                self.call("edgesam_predict", json!([path, pts_json, mask_w, mask_h]));
             }
             SubjectAction::Save {
                 path,

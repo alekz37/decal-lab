@@ -605,10 +605,75 @@ pub fn encode_composited_overlay_data_url(
     Ok(format!("data:image/png;base64,{}", B64.encode(buf.into_inner())))
 }
 
-/// Versioned mask cache path so older heuristic CV masks are never mistaken for `u2netp.onnx` masks.
-fn mask_cache_path(cache_dir: &Path, image_path: &Path) -> PathBuf {
+/// Versioned mask cache path so older heuristic/u2netp masks upgrade cleanly to `BiRefNet_lite`.
+pub fn mask_cache_path(cache_dir: &Path, image_path: &Path) -> PathBuf {
     let id = crate::workspace::image_workspace_id(image_path);
-    cache_dir.join(format!("{id}.onnx_v2.mask.png"))
+    cache_dir.join(format!("{id}.birefnet_v3.mask.png"))
+}
+
+/// Apply soft separable box-blur feathering (`2` passes approximates a Gaussian kernel).
+pub fn apply_feather(mask: &GrayImage, feather_px: u32) -> GrayImage {
+    let radius = feather_px.min(24) as usize;
+    if radius == 0 || mask.width() == 0 || mask.height() == 0 {
+        return mask.clone();
+    }
+    let w = mask.width() as usize;
+    let h = mask.height() as usize;
+    let src: Vec<f32> = mask.as_raw().iter().map(|&v| v as f32).collect();
+    let pass1 = box_blur_f32(&src, w, h, radius);
+    let pass2 = box_blur_f32(&pass1, w, h, radius);
+    let raw: Vec<u8> = pass2
+        .into_iter()
+        .map(|v| v.round().clamp(0.0, 255.0) as u8)
+        .collect();
+    GrayImage::from_raw(mask.width(), mask.height(), raw).unwrap_or_else(|| mask.clone())
+}
+
+/// Try BiRefNet_lite (via `ort`) first when available under `model_path`'s parent directory,
+/// falling back cleanly to `u2netp.onnx` (`tract-onnx`) and then pure-Rust CV saliency.
+fn detect_best_subject_mask(
+    source_img: &DynamicImage,
+    model_path: Option<&Path>,
+) -> (GrayImage, &'static str) {
+    if let Some(mp) = model_path {
+        if let Some(models_dir) = mp.parent() {
+            let bi_path = crate::ai_seg::birefnet_model_path(models_dir);
+            if bi_path.is_file() {
+                if let Ok(m) = crate::ai_seg::detect_subject_mask_birefnet(source_img, &bi_path) {
+                    return (m, "birefnet");
+                }
+            }
+        }
+        if mp.is_file() {
+            if let Ok(m) = detect_subject_mask_onnx(source_img, mp) {
+                return (m, "onnx");
+            }
+        }
+    }
+    (detect_subject_mask_native(source_img), "cv")
+}
+
+/// Ensure a mask PNG file exists on disk for `image_path` (using cache if fresh, else detecting now).
+pub fn ensure_subject_mask_file(
+    cache_dir: &Path,
+    image_path: &Path,
+    model_path: Option<&Path>,
+) -> Result<(PathBuf, f64), String> {
+    fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
+    let cache_path = mask_cache_path(cache_dir, image_path);
+    if is_cache_fresh(&cache_path, image_path) {
+        if let Ok(img) = image::open(&cache_path) {
+            let m = img.to_luma8();
+            return Ok((cache_path, mask_coverage(&m)));
+        }
+    }
+    let source_img = image::open(image_path)
+        .map_err(|e| format!("Failed to open '{}': {e}", image_path.display()))?;
+    let (mask, _) = detect_best_subject_mask(&source_img, model_path);
+    mask.save_with_format(&cache_path, ImageFormat::Png)
+        .map_err(|e| format!("Failed to save subject mask '{}': {e}", cache_path.display()))?;
+    Ok((cache_path, mask_coverage(&mask)))
 }
 
 fn is_cache_fresh(cache_path: &Path, source_path: &Path) -> bool {
@@ -641,23 +706,28 @@ pub fn detect_subject_mask_json(
     };
 
     let (mask, method) = match cached {
-        Some(m) => (m, if model_path.is_some() { "onnx" } else { "cv" }),
+        Some(m) => {
+            let has_bi = model_path
+                .and_then(|p| p.parent())
+                .map(|d| crate::ai_seg::birefnet_model_path(d).is_file())
+                .unwrap_or(false);
+            (
+                m,
+                if has_bi {
+                    "birefnet"
+                } else if model_path.is_some() {
+                    "onnx"
+                } else {
+                    "cv"
+                },
+            )
+        }
         None => {
-            if let Some(mp) = model_path.filter(|p| p.is_file()) {
-                match detect_subject_mask_onnx(&source_img, mp) {
-                    Ok(m) => {
-                        let _ = m.save_with_format(&cache_path, ImageFormat::Png);
-                        (m, "onnx")
-                    }
-                    Err(_) => {
-                        let m = detect_subject_mask_native(&source_img);
-                        (m, "cv")
-                    }
-                }
-            } else {
-                let m = detect_subject_mask_native(&source_img);
-                (m, "cv")
+            let (m, meth) = detect_best_subject_mask(&source_img, model_path);
+            if meth != "cv" {
+                let _ = m.save_with_format(&cache_path, ImageFormat::Png);
             }
+            (m, meth)
         }
     };
 
@@ -679,15 +749,17 @@ pub fn save_subject_mask_edits_json(
     cache_dir: &Path,
     image_path: &Path,
     mask_data_url: &str,
+    feather_px: u32,
 ) -> Result<Value, String> {
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("Failed to create mask cache dir: {e}"))?;
     let source_img = image::open(image_path)
         .map_err(|e| format!("Failed to open '{}': {e}", image_path.display()))?;
     let png_bytes = crate::draw::decode_png_data_url(mask_data_url)?;
-    let mask = image::load_from_memory(&png_bytes)
+    let raw_mask = image::load_from_memory(&png_bytes)
         .map_err(|e| format!("Failed to decode edited mask PNG: {e}"))?
         .to_luma8();
+    let mask = apply_feather(&raw_mask, feather_px);
     let cache_path = mask_cache_path(cache_dir, image_path);
     mask.save_with_format(&cache_path, ImageFormat::Png)
         .map_err(|e| format!("Failed to save edited mask '{}': {e}", cache_path.display()))?;
@@ -752,5 +824,19 @@ mod tests {
         assert_eq!(mask.dimensions(), (128, 128));
         assert!(mask.get_pixel(64, 64)[0] > 128);
         assert!(mask.get_pixel(4, 4)[0] < 128);
+    }
+
+    #[test]
+    fn feather_softens_hard_edge() {
+        let mut mask = GrayImage::from_pixel(32, 32, Luma([0]));
+        for y in 8..24 {
+            for x in 8..24 {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        let feathered = apply_feather(&mask, 2);
+        let edge_val = feathered.get_pixel(7, 15)[0];
+        assert!(edge_val > 0 && edge_val < 255, "expected soft edge, got {edge_val}");
+        assert!(feathered.get_pixel(15, 15)[0] > 200);
     }
 }

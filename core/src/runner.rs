@@ -9,6 +9,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubjectFocusArgs {
+    pub mask_path: PathBuf,
+    pub subject_detail: f32,
+    pub bg_detail: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerCommand {
     Pause,
@@ -21,6 +28,7 @@ pub enum RunnerEvent {
     Log(String),
     Progress { percent: f32, text: String },
     Preview(PathBuf),
+    PausedJson(PathBuf),
     Paused,
     Resumed,
     Finished { ok: bool, message: String },
@@ -138,12 +146,42 @@ pub fn format_progress_with_eta(cur: u32, tot: u32, rem_secs: Option<u64>) -> St
     }
 }
 
+pub fn build_engine_args(
+    image_path: &Path,
+    settings_path: &Path,
+    output_base: &Path,
+    preview_path: &Path,
+    subject_focus: Option<&SubjectFocusArgs>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec![
+        image_path.as_os_str().to_os_string(),
+        "-settings".into(),
+        settings_path.as_os_str().to_os_string(),
+        "-output".into(),
+        output_base.as_os_str().to_os_string(),
+        "-preview".into(),
+        preview_path.as_os_str().to_os_string(),
+    ];
+    if let Some(sf) = subject_focus {
+        if sf.mask_path.is_file() {
+            args.push("-subject-mask".into());
+            args.push(sf.mask_path.as_os_str().to_os_string());
+            args.push("-subject-detail".into());
+            args.push(format!("{:.2}", sf.subject_detail.clamp(0.50, 4.00)).into());
+            args.push("-bg-detail".into());
+            args.push(format!("{:.2}", sf.bg_detail.clamp(0.20, 1.50)).into());
+        }
+    }
+    args
+}
+
 pub fn spawn_engine(
     engine_exe: PathBuf,
     image_path: PathBuf,
     settings_path: PathBuf,
     output_base: PathBuf,
     preview_path: PathBuf,
+    subject_focus: Option<SubjectFocusArgs>,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
     cmd_rx: Receiver<RunnerCommand>,
@@ -163,13 +201,14 @@ pub fn spawn_engine(
 
     let handle = thread::spawn(move || {
         let mut cmd = Command::new(&engine_exe);
-        cmd.arg(&image_path)
-            .arg("-settings")
-            .arg(&settings_path)
-            .arg("-output")
-            .arg(&output_base)
-            .arg("-preview")
-            .arg(&preview_path)
+        let cli_args = build_engine_args(
+            &image_path,
+            &settings_path,
+            &output_base,
+            &preview_path,
+            subject_focus.as_ref(),
+        );
+        cmd.args(cli_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -283,7 +322,12 @@ pub fn spawn_engine(
                             break;
                         }
                         let line = String::from_utf8_lossy(&buf).trim_end().to_string();
-                        if line.starts_with("[paused]") {
+                        if let Some(p) = line.strip_prefix("[paused_json]") {
+                            let p = p.trim();
+                            if !p.is_empty() && Path::new(p).is_file() {
+                                let _ = tx.send(RunnerEvent::PausedJson(PathBuf::from(p)));
+                            }
+                        } else if line.starts_with("[paused]") {
                             if pause_started.is_none() {
                                 pause_started = Some(Instant::now());
                             }
@@ -370,5 +414,32 @@ mod tests {
         assert_eq!(format_progress_with_eta(1800, 1800, Some(0)), "Generated layer 1800/1800");
         let with_eta = format_progress_with_eta(450, 1800, Some(90));
         assert!(with_eta.starts_with("Generated layer 450/1800 · 1m 30s left"));
+    }
+
+    #[test]
+    fn builds_engine_args_with_subject_focus_flags() {
+        let tmp = std::env::temp_dir().join("decal_lab_test_mask_flag.png");
+        std::fs::write(&tmp, b"png").unwrap();
+        let sf = SubjectFocusArgs {
+            mask_path: tmp.clone(),
+            subject_detail: 3.5,
+            bg_detail: 0.2,
+        };
+        let args: Vec<String> = build_engine_args(
+            Path::new("img.jpg"),
+            Path::new("s.ini"),
+            Path::new("out"),
+            Path::new("prev.png"),
+            Some(&sf),
+        )
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+        let _ = std::fs::remove_file(&tmp);
+        assert!(args.contains(&"-subject-mask".to_string()));
+        assert!(args.contains(&"-subject-detail".to_string()));
+        assert!(args.contains(&"3.50".to_string()));
+        assert!(args.contains(&"-bg-detail".to_string()));
+        assert!(args.contains(&"0.20".to_string()));
     }
 }

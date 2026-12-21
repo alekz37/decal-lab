@@ -16,6 +16,7 @@
 //! - `system`: native Win32 process enumeration, admin check, and shell open
 //! - `runner`: direct `decal-lab-engine.exe` runner with progress/ETA parsing
 
+pub mod ai_seg;
 pub mod draw;
 pub mod fh6_resources;
 pub mod geometry;

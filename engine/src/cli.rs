@@ -40,7 +40,7 @@ pub struct CliArgs {
 pub fn print_usage() {
     println!("Version: decal-lab-engine v0.4.0");
     println!("Usage: decal-lab-engine.exe <image> [OPTIONS]");
-    println!("  -backend string          GPU backend: opencl (default \"opencl\")");
+    println!("  -backend string          GPU backend: auto | opencl | cuda (default \"opencl\")");
     println!("  -output string           Output path prefix (default: input image path)");
     println!("  -preview string          Optional preview PNG output path");
     println!("  -profile string          Profile name fragment under ./settings");
@@ -411,5 +411,17 @@ mod tests {
             "inf".into(),
         ];
         assert!(parse_args(&nan_bg).is_err());
+    }
+
+    #[test]
+    fn parses_cuda_and_auto_backends() {
+        let cuda_args = vec!["exe".into(), "img.png".into(), "-backend".into(), "CUDA".into()];
+        assert_eq!(parse_args(&cuda_args).unwrap().unwrap().backend, "cuda");
+
+        let auto_args = vec!["exe".into(), "img.png".into(), "-backend=auto".into()];
+        assert_eq!(parse_args(&auto_args).unwrap().unwrap().backend, "auto");
+
+        let default_args = vec!["exe".into(), "img.png".into()];
+        assert_eq!(parse_args(&default_args).unwrap().unwrap().backend, "opencl");
     }
 }

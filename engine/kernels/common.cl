@@ -8,10 +8,21 @@
 #define HC_WG_SIZE EVAL_WG_SIZE
 #endif
 
-#ifdef USE_SUBGROUPS
+#if defined(USE_SUBGROUPS) && !defined(__CUDACC__)
 #pragma OPENCL EXTENSION cl_khr_subgroups : enable
 #endif
 
+#ifndef __CUDACC__
+#define F3(a, b, c) (float3)((a), (b), (c))
+#define F4(a, b, c, d) (float4)((a), (b), (c), (d))
+#define F4_31(v3, w) (float4)((v3), (w))
+#define UC4(a, b, c, d) (uchar4)((a), (b), (c), (d))
+#define US4(a, b, c, d) (ushort4)((a), (b), (c), (d))
+#define XYZ(v) ((v).xyz)
+#define LDG_F4(ptr, i) ((ptr)[(i)])
+#define LDG_F(ptr, i) ((ptr)[(i)])
+#define LDG_UC(ptr, i) ((ptr)[(i)])
+#define __local_ptr __local
 #ifdef USE_INTEL_REQD_SG
 #define EVAL_SG_ATTR __attribute__((intel_reqd_sub_group_size(EVAL_WG_SIZE)))
 #else
@@ -34,6 +45,37 @@ inline void store_lab4(__global half *buf, int idx, float4 v) {
 inline void store_lab_w(__global half *buf, int idx, float w) {
     vstore_half(clamp(w, -65000.0f, 65000.0f), (size_t)idx * 4u + 3u, buf);
 }
+#else
+inline float4 load_lab4(__global const half *buf, int idx) {
+    ushort4 q = __ldg(((const ushort4 *)buf) + idx);
+    return F4(
+        half_bits_to_float(q.x),
+        half_bits_to_float(q.y),
+        half_bits_to_float(q.z),
+        half_bits_to_float(q.w)
+    );
+}
+
+inline float load_lab_w(__global const half *buf, int idx) {
+    ushort h = __ldg(buf + (size_t)idx * 4u + 3u);
+    return half_bits_to_float(h);
+}
+
+inline void store_lab4(__global half *buf, int idx, float4 v) {
+    v.w = clamp(v.w, -65000.0f, 65000.0f);
+    ushort4 q = US4(
+        float_to_half_bits(v.x),
+        float_to_half_bits(v.y),
+        float_to_half_bits(v.z),
+        float_to_half_bits(v.w)
+    );
+    ((ushort4 *)buf)[idx] = q;
+}
+
+inline void store_lab_w(__global half *buf, int idx, float w) {
+    buf[(size_t)idx * 4u + 3u] = float_to_half_bits(clamp(w, -65000.0f, 65000.0f));
+}
+#endif
 
 #ifndef M_PI_F
 #define M_PI_F 3.14159265358979323846f
@@ -203,7 +245,7 @@ inline float3 rgb255_to_oklab(float r, float g, float b) {
     float L = 0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_;
     float A = 1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_;
     float B = 0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_;
-    return (float3)(L * 100.0f, A * 100.0f, B * 100.0f);
+    return F3(L * 100.0f, A * 100.0f, B * 100.0f);
 }
 
 inline float linear_to_srgb_c(float x) {
@@ -229,7 +271,7 @@ inline float3 oklab_to_rgb255(float3 lab) {
     float lg = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
     float lb = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
 
-    return (float3)(linear_to_srgb_c(lr), linear_to_srgb_c(lg), linear_to_srgb_c(lb));
+    return F3(linear_to_srgb_c(lr), linear_to_srgb_c(lg), linear_to_srgb_c(lb));
 }
 
 inline float oklab_dist(float3 a, float3 b) {
@@ -300,7 +342,7 @@ inline void shape_bbox_sc(
 
 inline void shape_params_from_wh(
     int stype, int ew, int eh,
-    __local float *w_param, __local float *h_param
+    __local_ptr float *w_param, __local_ptr float *h_param
 ) {
     float fw = max(1.0f, (float)ew);
     float fh = max(1.0f, (float)eh);

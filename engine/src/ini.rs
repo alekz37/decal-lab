@@ -42,7 +42,7 @@ impl Default for GeneratorSettings {
             save_at.insert(v);
         }
         Self {
-            max_preview_size: 500,
+            max_preview_size: 1920,
             max_resolution: 1400,
             max_threads: 0,
             mutated_samples: 5000,

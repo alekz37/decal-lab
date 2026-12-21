@@ -1,7 +1,9 @@
 use crate::batch_select::adaptive_pad;
 use crate::image_io::{compute_outside_distance_field, LoadedImage};
 use crate::json_io::ShapeRecord;
-use crate::opencl_ffi::{ClBuffer, ClContext, ClEvent, ClKernel, ClProgram};
+use crate::cuda_ffi::CudaContext;
+use crate::gpu_backend::{BackendKind, GpuBuffer, GpuContext, GpuEvent, GpuKernel, GpuProgram};
+use crate::opencl_ffi::ClContext;
 use std::cell::RefCell;
 
 pub const NUM_PRIMS: usize = 10;
@@ -296,80 +298,123 @@ fn select_wg_2d(max_wg: usize) -> [usize; 2] {
 }
 
 pub struct GpuEngine {
-    pub ctx: ClContext,
+    pub ctx: GpuContext,
     pub eval_wg_size: usize,
     pub hc_wg_size: usize,
     pub red_wg_size: usize,
     pub wg_2d: [usize; 2],
     pub use_subgroups: bool,
     pub use_nv_opts: bool,
+    pub compute_units: u32,
     program_src: String,
+    cuda_program_src: String,
 }
 
 impl GpuEngine {
-    pub fn new() -> Result<Self, String> {
-        let ctx = ClContext::create_best_gpu()?;
-        let dev = &ctx.device;
-        let vendor_lc = dev.vendor.to_ascii_lowercase();
-        let is_nvidia = vendor_lc.contains("nvidia");
-        let is_intel = vendor_lc.contains("intel");
-        let has_khr_subgroups = dev
-            .extensions
-            .split_whitespace()
-            .any(|e| e == "cl_khr_subgroups");
-        let has_intel_reqd_sg = dev
-            .extensions
-            .split_whitespace()
-            .any(|e| e == "cl_intel_required_subgroup_size");
-        let has_nv_opts = dev
-            .extensions
-            .split_whitespace()
-            .any(|e| e == "cl_nv_compiler_options");
-        if dev.max_work_group_size > 0 && dev.max_work_group_size < 32 {
-            return Err(format!(
-                "OpenCL device \"{}\" max work-group size ({}) is below required 32.",
-                dev.display_name(),
-                dev.max_work_group_size
-            ));
-        }
+    pub fn new(requested_backend: &str) -> Result<Self, String> {
+        let ctx = match requested_backend {
+            "cuda" => GpuContext::Cuda(CudaContext::create_best_gpu()?),
+            "opencl" => GpuContext::OpenCl(ClContext::create_best_gpu()?),
+            "auto" => match CudaContext::create_best_gpu() {
+                Ok(cuda_ctx) => GpuContext::Cuda(cuda_ctx),
+                Err(err) => {
+                    println!("CUDA unavailable ({err}); falling back to OpenCL.");
+                    GpuContext::OpenCl(ClContext::create_best_gpu()?)
+                }
+            },
+            other => {
+                return Err(format!(
+                    "unsupported backend '{other}'; decal-lab-engine supports 'auto', 'opencl', 'cuda'"
+                ))
+            }
+        };
+
+        let dev = ctx.device_info();
         let max_wg = if dev.max_work_group_size == 0 {
             64
         } else {
             dev.max_work_group_size
         };
-        let use_subgroups = is_intel && has_khr_subgroups && has_intel_reqd_sg;
-        let use_nv_opts = is_nvidia && has_nv_opts;
-        let eval_wg_size = if is_nvidia || use_subgroups {
-            32
-        } else {
-            64usize.min(max_wg)
+        if dev.max_work_group_size > 0 && dev.max_work_group_size < 32 {
+            return Err(format!(
+                "GPU device \"{}\" max work-group size ({}) is below required 32.",
+                dev.name, dev.max_work_group_size
+            ));
         }
-        .max(32);
-        let hc_wg_size = if is_nvidia {
-            256usize.min(max_wg)
-        } else {
-            64usize.min(max_wg)
-        }
-        .max(32);
-        let red_wg_size = select_red_wg_size(max_wg);
-        let wg_2d = select_wg_2d(max_wg);
-        println!(
-            "OpenCL: Selected device \"{}\" (Vendor: \"{}\", GPU: {}, Discrete: {}, VRAM: {}MB, Compute Units: {})",
-            dev.display_name(),
-            dev.vendor,
-            dev.is_gpu,
-            dev.is_discrete,
-            dev.vram_mb,
-            dev.compute_units
-        );
-        println!(
-            "OpenCL Optimizations: wg={}/{}, subgroups={}, mip1_mip2_l2=on, nv_opt={}",
-            eval_wg_size,
-            hc_wg_size,
-            if use_subgroups { "on" } else { "off" },
-            if use_nv_opts { "on" } else { "off" }
-        );
-        println!("Backend: OpenCL");
+
+        let (eval_wg_size, hc_wg_size, red_wg_size, wg_2d, use_subgroups, use_nv_opts) =
+            match ctx.kind() {
+                BackendKind::Cuda => {
+                    let (cc_maj, cc_min) = dev.compute_cap.unwrap_or((0, 0));
+                    let eval_wg = 32usize;
+                    let hc_wg = 256usize.min(max_wg).max(32);
+                    let red_wg = select_red_wg_size(max_wg);
+                    let wg2 = select_wg_2d(max_wg);
+                    println!(
+                        "CUDA: Selected device \"{}\" (Compute: sm_{}{}, VRAM: {}MB, SMs: {})",
+                        dev.name, cc_maj, cc_min, dev.vram_mb, dev.compute_units
+                    );
+                    println!(
+                        "CUDA Optimizations: wg={}/{}, warp_shuffle=on, ldg=on, nvrtc={}",
+                        eval_wg,
+                        hc_wg,
+                        dev.nvrtc_path.as_deref().unwrap_or("unknown")
+                    );
+                    println!("Backend: CUDA");
+                    (eval_wg, hc_wg, red_wg, wg2, true, false)
+                }
+                BackendKind::OpenCl => {
+                    let vendor_lc = dev.vendor.to_ascii_lowercase();
+                    let is_nvidia = vendor_lc.contains("nvidia");
+                    let is_intel = vendor_lc.contains("intel");
+                    let has_khr_subgroups = dev
+                        .extensions
+                        .split_whitespace()
+                        .any(|e| e == "cl_khr_subgroups");
+                    let has_intel_reqd_sg = dev
+                        .extensions
+                        .split_whitespace()
+                        .any(|e| e == "cl_intel_required_subgroup_size");
+                    let has_nv_opts = dev
+                        .extensions
+                        .split_whitespace()
+                        .any(|e| e == "cl_nv_compiler_options");
+                    let use_sg = is_intel && has_khr_subgroups && has_intel_reqd_sg;
+                    let use_nv = is_nvidia && has_nv_opts;
+                    let eval_wg = if is_nvidia || use_sg {
+                        32
+                    } else {
+                        64usize.min(max_wg)
+                    }
+                    .max(32);
+                    let hc_wg = if is_nvidia {
+                        256usize.min(max_wg)
+                    } else {
+                        64usize.min(max_wg)
+                    }
+                    .max(32);
+                    let red_wg = select_red_wg_size(max_wg);
+                    let wg2 = select_wg_2d(max_wg);
+                    println!(
+                        "OpenCL: Selected device \"{}\" (Vendor: \"{}\", GPU: {}, Discrete: {}, VRAM: {}MB, Compute Units: {})",
+                        dev.name,
+                        dev.vendor,
+                        dev.is_gpu,
+                        dev.is_discrete,
+                        dev.vram_mb,
+                        dev.compute_units
+                    );
+                    println!(
+                        "OpenCL Optimizations: wg={}/{}, subgroups={}, mip1_mip2_l2=on, nv_opt={}",
+                        eval_wg,
+                        hc_wg,
+                        if use_sg { "on" } else { "off" },
+                        if use_nv { "on" } else { "off" }
+                    );
+                    println!("Backend: OpenCL");
+                    (eval_wg, hc_wg, red_wg, wg2, use_sg, use_nv)
+                }
+            };
 
         let mut program_src = String::new();
         program_src.push_str(include_str!("../kernels/common.cl"));
@@ -382,6 +427,11 @@ impl GpuEngine {
         program_src.push('\n');
         program_src.push_str(include_str!("../kernels/rasterize.cl"));
 
+        let mut cuda_program_src = String::new();
+        cuda_program_src.push_str(include_str!("../kernels/cuda_compat.cuh"));
+        cuda_program_src.push('\n');
+        cuda_program_src.push_str(&program_src);
+
         Ok(Self {
             ctx,
             eval_wg_size,
@@ -390,27 +440,41 @@ impl GpuEngine {
             wg_2d,
             use_subgroups,
             use_nv_opts,
+            compute_units: dev.compute_units,
             program_src,
+            cuda_program_src,
         })
     }
 
-    pub fn build_program(&self) -> Result<ClProgram<'_>, String> {
-        let mut opts = format!(
-            "-DEVAL_WG_SIZE={} -DHC_WG_SIZE={} -DRED_WG_SIZE={}",
-            self.eval_wg_size, self.hc_wg_size, self.red_wg_size
-        );
-        if self.use_subgroups {
-            opts.push_str(" -DUSE_SUBGROUPS=1 -DUSE_INTEL_REQD_SG=1");
+    pub fn build_program(&self) -> Result<GpuProgram<'_>, String> {
+        match self.ctx.kind() {
+            BackendKind::OpenCl => {
+                let mut opts = format!(
+                    "-DEVAL_WG_SIZE={} -DHC_WG_SIZE={} -DRED_WG_SIZE={}",
+                    self.eval_wg_size, self.hc_wg_size, self.red_wg_size
+                );
+                if self.use_subgroups {
+                    opts.push_str(" -DUSE_SUBGROUPS=1 -DUSE_INTEL_REQD_SG=1");
+                }
+                if self.use_nv_opts {
+                    opts.push_str(" -cl-nv-opt-level=3");
+                }
+                self.ctx.build_opencl(&self.program_src, &opts)
+            }
+            BackendKind::Cuda => {
+                let opts = vec![
+                    format!("-DEVAL_WG_SIZE={}", self.eval_wg_size),
+                    format!("-DHC_WG_SIZE={}", self.hc_wg_size),
+                    format!("-DRED_WG_SIZE={}", self.red_wg_size),
+                ];
+                self.ctx.build_cuda(&self.cuda_program_src, &opts)
+            }
         }
-        if self.use_nv_opts {
-            opts.push_str(" -cl-nv-opt-level=3");
-        }
-        self.ctx.build_program(&self.program_src, &opts)
     }
 
     pub fn init_session<'a>(
         &'a self,
-        prog: &'a ClProgram<'a>,
+        prog: &'a GpuProgram<'a>,
         img: &LoadedImage,
         bg_color: [u8; 4],
         grid_size: u32,
@@ -703,7 +767,7 @@ impl GpuEngine {
 
 struct StagingSlot<'a, T> {
     // Declare `event` before `buf` and wait in Drop so host memory stays valid until DMA completes.
-    event: Option<ClEvent<'a>>,
+    event: Option<GpuEvent<'a>>,
     buf: Vec<T>,
 }
 
@@ -717,8 +781,8 @@ impl<'a, T: Copy> StagingSlot<'a, T> {
 
     fn write(
         &mut self,
-        ctx: &'a ClContext,
-        d_buf: &ClBuffer<'a>,
+        ctx: &'a GpuContext,
+        d_buf: &GpuBuffer<'a>,
         data: &[T],
     ) -> Result<(), String> {
         if let Some(ev) = self.event.take() {
@@ -745,7 +809,7 @@ pub struct PendingPreview<'a> {
     cur_layer: u32,
     stop_at: u32,
     // Declare `event` before `buf` and wait in Drop so `buf` outlives the async readback.
-    event: Option<ClEvent<'a>>,
+    event: Option<GpuEvent<'a>>,
     buf: Vec<u8>,
 }
 
@@ -786,61 +850,61 @@ pub struct GpuSession<'a> {
     st_hc_seeds: RefCell<StagingSlot<'a, GpuShape>>,
     st_hc_orig_boxes: RefCell<StagingSlot<'a, i32>>,
     #[allow(dead_code)]
-    d_target_rgba: ClBuffer<'a>,
+    d_target_rgba: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_target_lab: ClBuffer<'a>,
-    d_target_alpha: ClBuffer<'a>,
+    d_target_lab: GpuBuffer<'a>,
+    d_target_alpha: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_canvas_rgb: ClBuffer<'a>,
+    d_canvas_rgb: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_canvas_lab: ClBuffer<'a>,
+    d_canvas_lab: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_target_lab_mip1: ClBuffer<'a>,
+    d_target_lab_mip1: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_canvas_lab_mip1: ClBuffer<'a>,
+    d_canvas_lab_mip1: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_target_lab_mip2: ClBuffer<'a>,
+    d_target_lab_mip2: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_canvas_lab_mip2: ClBuffer<'a>,
+    d_canvas_lab_mip2: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_struct_tensor: ClBuffer<'a>,
-    d_saliency: ClBuffer<'a>,
-    d_subject_mask: ClBuffer<'a>,
+    d_struct_tensor: GpuBuffer<'a>,
+    d_saliency: GpuBuffer<'a>,
+    d_subject_mask: GpuBuffer<'a>,
     has_subject_mask: bool,
-    d_prim_cdf: ClBuffer<'a>,
+    d_prim_cdf: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_error_grid: ClBuffer<'a>,
+    d_error_grid: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_error_cdf: ClBuffer<'a>,
-    d_dirty_boxes: ClBuffer<'a>,
+    d_error_cdf: GpuBuffer<'a>,
+    d_dirty_boxes: GpuBuffer<'a>,
     #[allow(dead_code)]
-    d_candidates: ClBuffer<'a>,
-    d_reduced: ClBuffer<'a>,
-    d_hc_seeds: ClBuffer<'a>,
-    d_hc_mutants: ClBuffer<'a>,
-    d_hc_orig_boxes: ClBuffer<'a>,
-    d_rast_shapes: ClBuffer<'a>,
-    d_preview_rgba: ClBuffer<'a>,
-    k_eval: ClKernel<'a>,
-    k_reduce: ClKernel<'a>,
-    k_hc: ClKernel<'a>,
-    k_hc_reduce: ClKernel<'a>,
-    k_err: ClKernel<'a>,
-    k_cdf: ClKernel<'a>,
-    k_rast: ClKernel<'a>,
-    k_reset: ClKernel<'a>,
-    k_vis: ClKernel<'a>,
-    k_top_owner: ClKernel<'a>,
-    k_polish: ClKernel<'a>,
-    k_total_err: ClKernel<'a>,
-    k_rem_delta: ClKernel<'a>,
-    k_update_pw: ClKernel<'a>,
-    k_pw_reduce: ClKernel<'a>,
-    k_pw_scale: ClKernel<'a>,
-    k_refresh_err: ClKernel<'a>,
-    k_mip1: ClKernel<'a>,
-    k_mip2: ClKernel<'a>,
-    k_preview: ClKernel<'a>,
+    d_candidates: GpuBuffer<'a>,
+    d_reduced: GpuBuffer<'a>,
+    d_hc_seeds: GpuBuffer<'a>,
+    d_hc_mutants: GpuBuffer<'a>,
+    d_hc_orig_boxes: GpuBuffer<'a>,
+    d_rast_shapes: GpuBuffer<'a>,
+    d_preview_rgba: GpuBuffer<'a>,
+    k_eval: GpuKernel<'a>,
+    k_reduce: GpuKernel<'a>,
+    k_hc: GpuKernel<'a>,
+    k_hc_reduce: GpuKernel<'a>,
+    k_err: GpuKernel<'a>,
+    k_cdf: GpuKernel<'a>,
+    k_rast: GpuKernel<'a>,
+    k_reset: GpuKernel<'a>,
+    k_vis: GpuKernel<'a>,
+    k_top_owner: GpuKernel<'a>,
+    k_polish: GpuKernel<'a>,
+    k_total_err: GpuKernel<'a>,
+    k_rem_delta: GpuKernel<'a>,
+    k_update_pw: GpuKernel<'a>,
+    k_pw_reduce: GpuKernel<'a>,
+    k_pw_scale: GpuKernel<'a>,
+    k_refresh_err: GpuKernel<'a>,
+    k_mip1: GpuKernel<'a>,
+    k_mip2: GpuKernel<'a>,
+    k_preview: GpuKernel<'a>,
 }
 
 impl<'a> GpuSession<'a> {
@@ -1071,11 +1135,11 @@ impl<'a> GpuSession<'a> {
 
     fn dispatch_top_contributors_chunked(
         &self,
-        d_shapes: &ClBuffer<'_>,
-        d_precomp: &ClBuffer<'_>,
+        d_shapes: &GpuBuffer<'_>,
+        d_precomp: &GpuBuffer<'_>,
         count: i32,
-        d_top_idx: &ClBuffer<'_>,
-        d_top_weight: &ClBuffer<'_>,
+        d_top_idx: &GpuBuffer<'_>,
+        d_top_weight: &GpuBuffer<'_>,
     ) -> Result<(), String> {
         const ROW_STRIP: i32 = 128;
         let w = self.width as i32;
@@ -1386,7 +1450,7 @@ impl<'a> GpuSession<'a> {
         self.k_eval.set_val(18, &grad_i)?;
         self.k_eval.set_val(19, &skew_i)?;
 
-        let launch_chunk = if self.engine.ctx.device.compute_units >= 40 {
+        let launch_chunk = if self.engine.compute_units >= 40 {
             65536usize
         } else {
             16384usize

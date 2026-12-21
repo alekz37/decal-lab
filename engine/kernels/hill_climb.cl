@@ -397,7 +397,7 @@ __kernel void hill_climb_step(
         float m = shape_mask_uv(stype, u, v);
         if (m > 0.0f) {
             int idx = py * img_w + px;
-            float4 tl = target_lab[idx];
+            float4 tl = LDG_F4(target_lab, idx);
             if (tl.w > 0.0f) {
                 float w = tl.w;
                 if (solid_opaque) {
@@ -407,7 +407,7 @@ __kernel void hill_climb_step(
                         s_md1 += w * tl.y;
                         s_md2 += w * tl.z;
                     } else {
-                        s_e1_fused += w * perceptual_energy(fixed_olab, tl.xyz);
+                        s_e1_fused += w * perceptual_energy(fixed_olab, XYZ(tl));
                     }
                 } else {
                     float4 crgb = canvas_rgb[idx];
@@ -431,7 +431,7 @@ __kernel void hill_climb_step(
                         float nr = inv_a * crgb.x + eff_a * opt_r;
                         float ng = inv_a * crgb.y + eff_a * opt_g;
                         float nb = inv_a * crgb.z + eff_a * opt_b;
-                        s_e1_fused += w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tl.xyz);
+                        s_e1_fused += w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), XYZ(tl));
                     }
                     s_unpainted += w * max(0.0f, 1.0f - crgb.w);
                 }
@@ -507,7 +507,7 @@ __kernel void hill_climb_step(
     if (!fixed_col) {
         if (lid == 0) {
             if (solid_opaque) {
-                float3 s_lab = (float3)(tot_md0, tot_md1, tot_md2) / max(1e-5f, tot_m2);
+                float3 s_lab = F3(tot_md0, tot_md1, tot_md2) / max(1e-5f, tot_m2);
                 float3 rgb = round(oklab_to_rgb255(s_lab));
                 l_opt_r = quantize_channel(rgb.x, posterize_levels);
                 l_opt_g = quantize_channel(rgb.y, posterize_levels);
@@ -541,9 +541,9 @@ __kernel void hill_climb_step(
                 float u = fma(fpx, dudx, fma(fpy, dudy, u0));
                 float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
                 if (shape_mask_uv(stype, u, v) > 0.0f) {
-                    float4 tl = target_lab[py * img_w + px];
+                    float4 tl = LDG_F4(target_lab, py * img_w + px);
                     if (tl.w > 0.0f) {
-                        e1 += tl.w * perceptual_energy(olab, tl.xyz);
+                        e1 += tl.w * perceptual_energy(olab, XYZ(tl));
                     }
                 }
             }
@@ -562,7 +562,7 @@ __kernel void hill_climb_step(
                 float m = shape_mask_uv(stype, u, v);
                 if (m > 0.0f) {
                     int idx = py * img_w + px;
-                    float4 tl = target_lab[idx];
+                    float4 tl = LDG_F4(target_lab, idx);
                     if (tl.w > 0.0f) {
                         float eff_a = af * m;
                         float inv_a = 1.0f - eff_a;
@@ -570,7 +570,7 @@ __kernel void hill_climb_step(
                         float nr = inv_a * crgb.x + eff_a * opt_r;
                         float ng = inv_a * crgb.y + eff_a * opt_g;
                         float nb = inv_a * crgb.z + eff_a * opt_b;
-                        e1 += tl.w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tl.xyz);
+                        e1 += tl.w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), XYZ(tl));
                     }
                 }
             }

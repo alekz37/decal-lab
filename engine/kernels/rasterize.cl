@@ -28,15 +28,15 @@ __kernel void init_target_and_canvas(
     float tb = (float)target_rgba[idx * 4 + 2];
     uchar ta = target_rgba[idx * 4 + 3];
 
-    target_lab[idx] = (float4)(rgb255_to_oklab(tr, tg, tb), 1.0f);
+    target_lab[idx] = F4_31(rgb255_to_oklab(tr, tg, tb), 1.0f);
     target_alpha[idx] = ta;
 
     float alpha = bg_a * (1.0f / 255.0f);
     float cr = bg_r * alpha;
     float cg = bg_g * alpha;
     float cb = bg_b * alpha;
-    canvas_rgb[idx] = (float4)(cr, cg, cb, alpha);
-    canvas_lab[idx] = (float4)(rgb255_to_oklab(cr, cg, cb), 0.0f);
+    canvas_rgb[idx] = F4(cr, cg, cb, alpha);
+    canvas_lab[idx] = F4_31(rgb255_to_oklab(cr, cg, cb), 0.0f);
 }
 
 // Multi-Scale Di Zenzo Color Structure Tensor on Oklab (L, A, B):
@@ -57,7 +57,7 @@ __kernel void compute_target_gradients(
 
     int idx = py * img_w + px;
     if (px < 1 || py < 1 || px >= img_w - 1 || py >= img_h - 1 || target_alpha[idx] < 128) {
-        struct_tensor[idx] = (float4)(0.0f, 0.0f, 0.0f, 0.0f);
+        struct_tensor[idx] = F4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
@@ -109,18 +109,18 @@ __kernel void compute_target_gradients(
             ? (atan2(agy_c, agx_c) * (180.0f / M_PI_F) + 90.0f)
             : ang_fine;
 
-        struct_tensor[idx] = (float4)(ang_fine, energy, coh, ang_coarse);
+        struct_tensor[idx] = F4(ang_fine, energy, coh, ang_coarse);
         return;
     }
 
-    float3 c00 = target_lab[ym * img_w + xm].xyz;
-    float3 c01 = target_lab[ym * img_w + px].xyz;
-    float3 c02 = target_lab[ym * img_w + xp].xyz;
-    float3 c10 = target_lab[py * img_w + xm].xyz;
-    float3 c12 = target_lab[py * img_w + xp].xyz;
-    float3 c20 = target_lab[yp * img_w + xm].xyz;
-    float3 c21 = target_lab[yp * img_w + px].xyz;
-    float3 c22 = target_lab[yp * img_w + xp].xyz;
+    float3 c00 = XYZ(target_lab[ym * img_w + xm]);
+    float3 c01 = XYZ(target_lab[ym * img_w + px]);
+    float3 c02 = XYZ(target_lab[ym * img_w + xp]);
+    float3 c10 = XYZ(target_lab[py * img_w + xm]);
+    float3 c12 = XYZ(target_lab[py * img_w + xp]);
+    float3 c20 = XYZ(target_lab[yp * img_w + xm]);
+    float3 c21 = XYZ(target_lab[yp * img_w + px]);
+    float3 c22 = XYZ(target_lab[yp * img_w + xp]);
 
     float3 gx = ((c02 + 2.0f * c12 + c22) - (c00 + 2.0f * c10 + c20)) * 0.25f;
     float3 gy = ((c20 + 2.0f * c21 + c22) - (c00 + 2.0f * c01 + c02)) * 0.25f;
@@ -137,8 +137,8 @@ __kernel void compute_target_gradients(
         int ym3 = py - 3, yp3 = py + 3;
         if (target_alpha[py * img_w + xm3] >= 128 && target_alpha[py * img_w + xp3] >= 128 &&
             target_alpha[ym3 * img_w + px] >= 128 && target_alpha[yp3 * img_w + px] >= 128) {
-            float3 gxc = (target_lab[py * img_w + xp3].xyz - target_lab[py * img_w + xm3].xyz) * 0.5f;
-            float3 gyc = (target_lab[yp3 * img_w + px].xyz - target_lab[ym3 * img_w + px].xyz) * 0.5f;
+            float3 gxc = (XYZ(target_lab[py * img_w + xp3]) - XYZ(target_lab[py * img_w + xm3])) * 0.5f;
+            float3 gyc = (XYZ(target_lab[yp3 * img_w + px]) - XYZ(target_lab[ym3 * img_w + px])) * 0.5f;
             Jxx_c += dot(gxc, gxc);
             Jxy_c += dot(gxc, gyc);
             Jyy_c += dot(gyc, gyc);
@@ -169,7 +169,7 @@ __kernel void compute_target_gradients(
         ? (0.5f * atan2(2.0f * Jxy_c, diff_c) * (180.0f / M_PI_F) + 90.0f)
         : ang_fine;
 
-    struct_tensor[idx] = (float4)(ang_fine, energy, coh, ang_coarse);
+    struct_tensor[idx] = F4(ang_fine, energy, coh, ang_coarse);
 }
 
 // Compute base saliency [0, 1] and initial pixel weights.
@@ -202,23 +202,23 @@ __kernel void compute_pixel_weights(
 
     float4 st = struct_tensor[idx];
     float e_norm = clamp(st.y * (1.0f / 22.0f), 0.0f, 1.0f);
-    float3 c_lab = target_lab[idx].xyz;
+    float3 c_lab = XYZ(target_lab[idx]);
     float csum = 0.0f;
     int ncount = 0;
     if (px > 0 && target_alpha[idx - 1] >= 128) {
-        csum += oklab_dist(c_lab, target_lab[idx - 1].xyz);
+        csum += oklab_dist(c_lab, XYZ(target_lab[idx - 1]));
         ncount++;
     }
     if (px + 1 < img_w && target_alpha[idx + 1] >= 128) {
-        csum += oklab_dist(c_lab, target_lab[idx + 1].xyz);
+        csum += oklab_dist(c_lab, XYZ(target_lab[idx + 1]));
         ncount++;
     }
     if (py > 0 && target_alpha[idx - img_w] >= 128) {
-        csum += oklab_dist(c_lab, target_lab[idx - img_w].xyz);
+        csum += oklab_dist(c_lab, XYZ(target_lab[idx - img_w]));
         ncount++;
     }
     if (py + 1 < img_h && target_alpha[idx + img_w] >= 128) {
-        csum += oklab_dist(c_lab, target_lab[idx + img_w].xyz);
+        csum += oklab_dist(c_lab, XYZ(target_lab[idx + img_w]));
         ncount++;
     }
 
@@ -348,7 +348,7 @@ __kernel void refresh_canvas_errors(
     if (idx >= total_pixels) return;
     float4 tl = target_lab[idx];
     float4 cl = canvas_lab[idx];
-    cl.w = (tl.w > 0.0f) ? (tl.w * perceptual_energy(cl.xyz, tl.xyz)) : 0.0f;
+    cl.w = (tl.w > 0.0f) ? (tl.w * perceptual_energy(XYZ(cl), XYZ(tl))) : 0.0f;
     canvas_lab[idx] = cl;
 }
 
@@ -370,9 +370,9 @@ __kernel void reset_canvas_to_bg(
     float cb = bg_b * alpha;
     float3 clab = rgb255_to_oklab(cr, cg, cb);
     float4 tl = target_lab[idx];
-    float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
-    canvas_rgb[idx] = (float4)(cr, cg, cb, alpha);
-    canvas_lab[idx] = (float4)(clab, w_e0);
+    float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, XYZ(tl))) : 0.0f;
+    canvas_rgb[idx] = F4(cr, cg, cb, alpha);
+    canvas_lab[idx] = F4_31(clab, w_e0);
 }
 
 __kernel void rasterize_shapes_region(
@@ -454,11 +454,11 @@ __kernel void rasterize_shapes_region(
     }
 
     if (touched) {
-        canvas_rgb[idx] = (float4)(cr, cg, cb, ca);
+        canvas_rgb[idx] = F4(cr, cg, cb, ca);
         float3 clab = rgb255_to_oklab(cr, cg, cb);
         float4 tl = target_lab[idx];
-        float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, tl.xyz)) : 0.0f;
-        canvas_lab[idx] = (float4)(clab, w_e0);
+        float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, XYZ(tl))) : 0.0f;
+        canvas_lab[idx] = F4_31(clab, w_e0);
     }
 }
 
@@ -482,7 +482,7 @@ __kernel void downsample_canvas_preview(
         uchar a = (has_transparency != 0)
             ? (uchar)clamp(round(c4.w * 255.0f), 0.0f, 255.0f)
             : (uchar)255;
-        preview_out[out_idx] = (uchar4)(
+        preview_out[out_idx] = UC4(
             (uchar)clamp(round(c4.x), 0.0f, 255.0f),
             (uchar)clamp(round(c4.y), 0.0f, 255.0f),
             (uchar)clamp(round(c4.z), 0.0f, 255.0f),
@@ -521,7 +521,7 @@ __kernel void downsample_canvas_preview(
     float inv = 1.0f / max(1.0f, cnt);
     float rgb_inv = (has_transparency != 0 && sa > 1e-3f) ? (1.0f / sa) : inv;
     uchar a = (has_transparency != 0) ? (uchar)clamp(round(sa * inv), 0.0f, 255.0f) : (uchar)255;
-    preview_out[out_idx] = (uchar4)(
+    preview_out[out_idx] = UC4(
         (uchar)clamp(round(sr * rgb_inv), 0.0f, 255.0f),
         (uchar)clamp(round(sg * rgb_inv), 0.0f, 255.0f),
         (uchar)clamp(round(sb * rgb_inv), 0.0f, 255.0f),
@@ -669,8 +669,8 @@ __kernel void compute_top_contributors_map(
     int idx = in_bounds ? (py * img_w + px) : 0;
     bool active = in_bounds;
     if (in_bounds && target_alpha[idx] < 128) {
-        top_idx[idx] = (ushort4)(65535, 65535, 65535, 65535);
-        top_weight[idx] = (uchar4)(0, 0, 0, 0);
+        top_idx[idx] = US4(65535, 65535, 65535, 65535);
+        top_weight[idx] = UC4(0, 0, 0, 0);
         active = false;
     }
 
@@ -754,8 +754,8 @@ __kernel void compute_top_contributors_map(
     }
 
     if (in_bounds && target_alpha[idx] >= 128) {
-        top_idx[idx] = (ushort4)(idx4[0], idx4[1], idx4[2], idx4[3]);
-        top_weight[idx] = (uchar4)(w4[0], w4[1], w4[2], w4[3]);
+        top_idx[idx] = US4(idx4[0], idx4[1], idx4[2], idx4[3]);
+        top_weight[idx] = UC4(w4[0], w4[1], w4[2], w4[3]);
     }
 }
 
@@ -807,7 +807,7 @@ __kernel void polish_layer_colors_pass(
     int scount = nx * ny;
     float inv_nx = 1.0f / (float)nx;
 
-    float3 old_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
+    float3 old_rgb = F3((float)sh.r, (float)sh.g, (float)sh.b);
 
     float s_w2 = 0.0f;
     float s_wdR = 0.0f, s_wdG = 0.0f, s_wdB = 0.0f;
@@ -835,7 +835,7 @@ __kernel void polish_layer_colors_pass(
                 s_wdG += pw * ((float)trgba.y - crgb.y);
                 s_wdB += pw * ((float)trgba.z - crgb.z);
                 s_weff += pw;
-                s_old_err += tl.w * perceptual_energy(rgb255_to_oklab(crgb.x, crgb.y, crgb.z), tl.xyz);
+                s_old_err += tl.w * perceptual_energy(rgb255_to_oklab(crgb.x, crgb.y, crgb.z), XYZ(tl));
             }
         }
     }
@@ -869,7 +869,7 @@ __kernel void polish_layer_colors_pass(
     float mean_w = tot_w2 / max(1e-5f, tot_weff);
     float damp = (mean_w >= 0.70f) ? 1.0f : semi_damp;
     float inv_w2 = damp / tot_w2;
-    float3 new_rgb = (float3)(
+    float3 new_rgb = F3(
         clamp(round(old_rgb.x + tot_wdR * inv_w2), 0.0f, 255.0f),
         clamp(round(old_rgb.y + tot_wdG * inv_w2), 0.0f, 255.0f),
         clamp(round(old_rgb.z + tot_wdB * inv_w2), 0.0f, 255.0f)
@@ -896,8 +896,8 @@ __kernel void polish_layer_colors_pass(
             float4 tl = target_lab[idx];
             if (tl.w > 0.0f) {
                 float4 crgb = canvas_rgb[idx];
-                float3 nrgb = clamp(crgb.xyz + w_eff * (new_rgb - old_rgb), 0.0f, 255.0f);
-                s_new_err += tl.w * perceptual_energy(rgb255_to_oklab(nrgb.x, nrgb.y, nrgb.z), tl.xyz);
+                float3 nrgb = clamp(XYZ(crgb) + w_eff * (new_rgb - old_rgb), 0.0f, 255.0f);
+                s_new_err += tl.w * perceptual_energy(rgb255_to_oklab(nrgb.x, nrgb.y, nrgb.z), XYZ(tl));
             }
         }
     }
@@ -1000,7 +1000,7 @@ __kernel void compute_layer_removal_deltas(
     int ny = (bh + stride - 1) / stride;
     int scount = nx * ny;
     float inv_nx = 1.0f / (float)nx;
-    float3 sh_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
+    float3 sh_rgb = F3((float)sh.r, (float)sh.g, (float)sh.b);
 
     float s_delta = 0.0f;
     float s_seen_px = 0.0f;
@@ -1025,8 +1025,8 @@ __kernel void compute_layer_removal_deltas(
                 float4 tl = target_lab[idx];
                 if (tl.w > 0.0f) {
                     float4 crgb = canvas_rgb[idx];
-                    float3 rgb_wo = clamp((crgb.xyz - w_eff * sh_rgb) / (1.0f - w_eff), 0.0f, 255.0f);
-                    float e_wo = tl.w * perceptual_energy(rgb255_to_oklab(rgb_wo.x, rgb_wo.y, rgb_wo.z), tl.xyz);
+                    float3 rgb_wo = clamp((XYZ(crgb) - w_eff * sh_rgb) / (1.0f - w_eff), 0.0f, 255.0f);
+                    float e_wo = tl.w * perceptual_energy(rgb255_to_oklab(rgb_wo.x, rgb_wo.y, rgb_wo.z), XYZ(tl));
                     s_delta += (e_wo - canvas_lab[idx].w);
                 }
             }
@@ -1091,9 +1091,9 @@ __kernel void build_lab_mip2_region(
     int x1 = min(img_w, x0 + 4);
     int y1 = min(img_h, y0 + 4);
 
-    float3 cl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float3 cl_sum = F3(0.0f, 0.0f, 0.0f);
     float e0_sum = 0.0f;
-    float3 tl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float3 tl_sum = F3(0.0f, 0.0f, 0.0f);
     float w_pos_sum = 0.0f;
     float w_neg_sum = 0.0f;
     int n_tot = 0;
@@ -1108,10 +1108,10 @@ __kernel void build_lab_mip2_region(
             n_tot++;
             if (tl.w > 0.0f) {
                 n_pos++;
-                cl_sum += cl.xyz;
+                cl_sum += XYZ(cl);
                 e0_sum += cl.w;
                 if (update_target != 0) {
-                    tl_sum += tl.xyz;
+                    tl_sum += XYZ(tl);
                     w_pos_sum += tl.w;
                 }
             } else if (update_target != 0) {
@@ -1124,20 +1124,20 @@ __kernel void build_lab_mip2_region(
     float inv_tot = 1.0f / (float)max(1, n_tot);
     if (n_pos > 0) {
         float inv_pos = 1.0f / (float)n_pos;
-        store_lab4(canvas_lab_mip2, midx, (float4)(cl_sum * inv_pos, e0_sum * inv_tot));
+        store_lab4(canvas_lab_mip2, midx, F4_31(cl_sum * inv_pos, e0_sum * inv_tot));
     } else {
-        store_lab4(canvas_lab_mip2, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+        store_lab4(canvas_lab_mip2, midx, F4(0.0f, 0.0f, 0.0f, 0.0f));
     }
 
     if (update_target != 0) {
         if (w_neg_sum < 0.0f) {
-            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : (float3)(0.0f, 0.0f, 0.0f);
-            store_lab4(target_lab_mip2, midx, (float4)(avg_t, w_neg_sum * inv_tot));
+            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : F3(0.0f, 0.0f, 0.0f);
+            store_lab4(target_lab_mip2, midx, F4_31(avg_t, w_neg_sum * inv_tot));
         } else if (n_pos > 0) {
             float inv_pos = 1.0f / (float)n_pos;
-            store_lab4(target_lab_mip2, midx, (float4)(tl_sum * inv_pos, w_pos_sum * inv_tot));
+            store_lab4(target_lab_mip2, midx, F4_31(tl_sum * inv_pos, w_pos_sum * inv_tot));
         } else {
-            store_lab4(target_lab_mip2, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+            store_lab4(target_lab_mip2, midx, F4(0.0f, 0.0f, 0.0f, 0.0f));
         }
     }
 }
@@ -1167,9 +1167,9 @@ __kernel void build_lab_mip1_region(
     int x1 = min(img_w, x0 + 2);
     int y1 = min(img_h, y0 + 2);
 
-    float3 cl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float3 cl_sum = F3(0.0f, 0.0f, 0.0f);
     float e0_sum = 0.0f;
-    float3 tl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float3 tl_sum = F3(0.0f, 0.0f, 0.0f);
     float w_pos_sum = 0.0f;
     float w_neg_sum = 0.0f;
     int n_tot = 0;
@@ -1184,10 +1184,10 @@ __kernel void build_lab_mip1_region(
             n_tot++;
             if (tl.w > 0.0f) {
                 n_pos++;
-                cl_sum += cl.xyz;
+                cl_sum += XYZ(cl);
                 e0_sum += cl.w;
                 if (update_target != 0) {
-                    tl_sum += tl.xyz;
+                    tl_sum += XYZ(tl);
                     w_pos_sum += tl.w;
                 }
             } else if (update_target != 0) {
@@ -1200,20 +1200,20 @@ __kernel void build_lab_mip1_region(
     float inv_tot = 1.0f / (float)max(1, n_tot);
     if (n_pos > 0) {
         float inv_pos = 1.0f / (float)n_pos;
-        store_lab4(canvas_lab_mip1, midx, (float4)(cl_sum * inv_pos, e0_sum * inv_tot));
+        store_lab4(canvas_lab_mip1, midx, F4_31(cl_sum * inv_pos, e0_sum * inv_tot));
     } else {
-        store_lab4(canvas_lab_mip1, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+        store_lab4(canvas_lab_mip1, midx, F4(0.0f, 0.0f, 0.0f, 0.0f));
     }
 
     if (update_target != 0) {
         if (w_neg_sum < 0.0f) {
-            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : (float3)(0.0f, 0.0f, 0.0f);
-            store_lab4(target_lab_mip1, midx, (float4)(avg_t, w_neg_sum * inv_tot));
+            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : F3(0.0f, 0.0f, 0.0f);
+            store_lab4(target_lab_mip1, midx, F4_31(avg_t, w_neg_sum * inv_tot));
         } else if (n_pos > 0) {
             float inv_pos = 1.0f / (float)n_pos;
-            store_lab4(target_lab_mip1, midx, (float4)(tl_sum * inv_pos, w_pos_sum * inv_tot));
+            store_lab4(target_lab_mip1, midx, F4_31(tl_sum * inv_pos, w_pos_sum * inv_tot));
         } else {
-            store_lab4(target_lab_mip1, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+            store_lab4(target_lab_mip1, midx, F4(0.0f, 0.0f, 0.0f, 0.0f));
         }
     }
 }
