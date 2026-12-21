@@ -12,6 +12,8 @@ build/
 image/
 out/
 
+logs/
+
 # Large/volatile FH6 diagnostics
 *count-*.json
 *memory-count-*.jsonl

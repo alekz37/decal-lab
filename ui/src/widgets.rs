@@ -133,6 +133,7 @@ pub fn modal_frame(theme: &Theme) -> Frame {
 
 /// Computes uniform left/right split-column widths across every tab.
 /// Strictly guarantees `left_w + SPLIT_GAP + right_w <= total_w` even on tiny windows.
+#[cfg(test)]
 pub fn split_column_widths(
     total_w: f32,
     left_ratio: f32,

@@ -126,7 +126,9 @@ fn bleed_rgb_from_alpha_threshold(
             }
             let mut merged = Vec::new();
             for handle in handles {
-                merged.extend(handle.join().unwrap());
+                if let Ok(part) = handle.join() {
+                    merged.extend(part);
+                }
             }
             merged
         })
@@ -446,7 +448,7 @@ pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) -> bool {
             }
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap())
+                .filter_map(|h| h.join().ok())
                 .collect::<Vec<_>>()
         });
         for (sc, lc, oc, om) in counts {
@@ -460,7 +462,7 @@ pub fn unpremultiply_if_black_matted(rgba: &mut [u8]) -> bool {
     if semi_cnt >= 16
         && solid_cnt >= 16
         && (solid_max_sum / solid_cnt) >= 80
-        && le_alpha_cnt * 100 >= semi_cnt * 95
+        && le_alpha_cnt.saturating_mul(100) >= semi_cnt.saturating_mul(95)
     {
         if workers <= 1 {
             for px in rgba.chunks_exact_mut(4) {
@@ -707,7 +709,7 @@ pub fn load_target_image_with_dims(
             }
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap())
+                .filter_map(|h| h.join().ok())
                 .collect::<Vec<_>>()
         });
         for (ht, sr, sg, sb, cnt) in parts {

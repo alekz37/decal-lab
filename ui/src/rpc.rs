@@ -15,5 +15,6 @@ pub enum BackendMsg {
         event: String,
         payload: Value,
     },
+    #[allow(dead_code)]
     Disconnected(String),
 }

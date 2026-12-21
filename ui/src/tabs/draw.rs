@@ -105,12 +105,32 @@ impl DrawState {
     fn resize_canvas(&mut self, w: u32, h: u32) {
         let w = w.clamp(64, 2048);
         let h = h.clamp(64, 2048);
+        if w == self.width && h == self.height {
+            self.resize_w = w.to_string();
+            self.resize_h = h.to_string();
+            return;
+        }
         self.push_undo();
+        let old_w = self.width as usize;
+        let old_h = self.height as usize;
+        let new_w = w as usize;
+        let new_h = h as usize;
+        let mut next = vec![0u8; new_w * new_h * 4];
+        let copy_w = old_w.min(new_w) * 4;
+        let copy_h = old_h.min(new_h);
+        for y in 0..copy_h {
+            let src_start = y * old_w * 4;
+            let dst_start = y * new_w * 4;
+            if src_start + copy_w <= self.pixels.len() && dst_start + copy_w <= next.len() {
+                next[dst_start..dst_start + copy_w]
+                    .copy_from_slice(&self.pixels[src_start..src_start + copy_w]);
+            }
+        }
         self.width = w;
         self.height = h;
         self.resize_w = w.to_string();
         self.resize_h = h.to_string();
-        self.pixels = vec![0u8; (w * h * 4) as usize];
+        self.pixels = next;
         self.dirty = true;
     }
 
@@ -273,7 +293,13 @@ impl DrawState {
             self.texture = Some(ctx.load_texture("draw_canvas_tex", img, TextureOptions::NEAREST));
             self.dirty = false;
         }
-        self.texture.as_ref().unwrap()
+        self.texture.get_or_insert_with(|| {
+            let img = ColorImage::from_rgba_unmultiplied(
+                [self.width as usize, self.height as usize],
+                &self.pixels,
+            );
+            ctx.load_texture("draw_canvas_tex", img, TextureOptions::NEAREST)
+        })
     }
 }
 
@@ -568,7 +594,9 @@ fn draw_canvas(
                                 state.stamp_circle(px[0], px[1], state.brush_size * 0.5, state.color, erase);
                                 state.last_pt = Some(px);
                             }
-                            DrawTool::Fill => {}
+                            DrawTool::Fill => {
+                                state.flood_fill(px[0], px[1], state.color);
+                            }
                             DrawTool::Line | DrawTool::Rect | DrawTool::Ellipse => {
                                 state.drag_start = Some(px);
                                 state.drag_curr = Some(px);
@@ -640,15 +668,24 @@ fn draw_canvas(
                     let pa = to_scr(a);
                     let pb = to_scr(b);
                     let preview_col = Color32::from_rgba_unmultiplied(state.color[0], state.color[1], state.color[2], 180);
+                    let preview_fill = Color32::from_rgba_unmultiplied(
+                        state.color[0],
+                        state.color[1],
+                        state.color[2],
+                        (state.color[3] as f32 * 0.45).round() as u8,
+                    );
                     match state.tool {
                         DrawTool::Line => {
                             painter.line_segment([pa, pb], Stroke::new((state.brush_size * scale).max(1.0), preview_col));
                         }
                         DrawTool::Rect => {
-                            painter.rect_stroke(Rect::from_two_pos(pa, pb), 0.0, Stroke::new(2.0_f32, preview_col), egui::StrokeKind::Inside);
+                            let r = Rect::from_two_pos(pa, pb);
+                            painter.rect_filled(r, 0.0, preview_fill);
+                            painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, preview_col), egui::StrokeKind::Inside);
                         }
                         DrawTool::Ellipse => {
                             let r = Rect::from_two_pos(pa, pb);
+                            painter.add(egui::Shape::ellipse_filled(r.center(), r.size() * 0.5, preview_fill));
                             painter.add(egui::Shape::ellipse_stroke(r.center(), r.size() * 0.5, Stroke::new(2.0_f32, preview_col)));
                         }
                         _ => {}

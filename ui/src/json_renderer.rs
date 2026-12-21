@@ -171,8 +171,8 @@ pub fn parse_vinyl_json_value(val: &Value) -> Option<ParsedVinylJson> {
 /// Parse the compact `mode: "vector"` payload returned by `get_ingame_preview_data`:
 /// `[type, r, g, b, a, x, y, w, h, rot_deg?, skew?]`.
 pub fn parse_vinyl_from_compact_payload(val: &Value) -> Option<ParsedVinylJson> {
-    let width = val.get("width").and_then(Value::as_f64)?.round().max(1.0) as u32;
-    let height = val.get("height").and_then(Value::as_f64)?.round().max(1.0) as u32;
+    let width = val.get("width").and_then(Value::as_f64)?.round().clamp(1.0, 8192.0) as u32;
+    let height = val.get("height").and_then(Value::as_f64)?.round().clamp(1.0, 8192.0) as u32;
     let bg = val
         .get("background")
         .map(|b| parse_color(Some(b)))
@@ -300,8 +300,8 @@ pub fn render_vinyl_to_color_image(
     } else {
         1.0
     };
-    let pw = (w * scale).round().max(1.0) as usize;
-    let ph = (h * scale).round().max(1.0) as usize;
+    let pw = (w * scale).round().clamp(1.0, 8192.0) as usize;
+    let ph = (h * scale).round().clamp(1.0, 8192.0) as usize;
 
     // Premultiplied float32 RGBA canvas for correct Porter-Duff SrcOver with transparent backgrounds
     let mut canvas = vec![0.0_f32; pw * ph * 4];

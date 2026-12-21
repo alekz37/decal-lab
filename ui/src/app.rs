@@ -395,6 +395,8 @@ impl DecalLabApp {
                         });
                         self.img_decoder
                             .request_data_url(slot, url.to_string(), String::new(), 1280);
+                    } else if preview_slot == Some(ImageSlot::CropJsonPreview) {
+                        self.crop_modal.loading = false;
                     }
                 } else if preview_slot == Some(ImageSlot::CropJsonPreview) {
                     self.crop_modal.loading = false;
@@ -433,22 +435,8 @@ impl DecalLabApp {
                         .and_then(Value::as_str)
                         .unwrap_or("Vinyl")
                         .to_string();
-                    if let Some(ingame_preview::IgpAction::RerenderLayers {
-                        vinyl,
-                        max_layers,
-                        max_dim,
-                    }) = self
-                        .igp_modal
-                        .load_from_payload(title.clone(), result, ctx, preserve_links)
-                    {
-                        self.img_decoder.request_vinyl_parsed(
-                            ImageSlot::IgpRaster,
-                            vinyl,
-                            max_layers,
-                            title,
-                            max_dim,
-                        );
-                    }
+                    self.igp_modal
+                        .load_from_payload(title, result, ctx, preserve_links);
                 } else if let Some(err) = result.get("error").and_then(Value::as_str) {
                     self.push_log(format!("[preview] {err}"));
                 }
@@ -861,7 +849,13 @@ impl DecalLabApp {
                             self.region_state.texture = Some(tex);
                         }
                     }
+                } else if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                    self.img_decoder
+                        .request_path(ImageSlot::RegionImage, Path::new(path), 1200);
                 }
+            }
+            "region_state" => {
+                self.apply_region_state(payload, ctx);
             }
             "region_done" => {
                 self.region_state.running = false;
@@ -1240,11 +1234,7 @@ impl DecalLabApp {
                         continue;
                     }
                     if self.img_decoder.is_latest(slot, gen) {
-                        if true {
-                            self.call_preview(slot, "json", &path, false);
-                        } else if slot == ImageSlot::CropJsonPreview {
-                            self.crop_modal.loading = false;
-                        }
+                        self.call_preview(slot, "json", &path, false);
                     }
                 }
                 DecodeOutcome::Ready(dec) => {
@@ -1399,6 +1389,7 @@ impl DecalLabApp {
         }
     }
 
+    #[allow(dead_code)]
     fn add_local_images(&mut self, paths: Vec<String>, ctx: &egui::Context) {
         for p in paths {
             if self.gen_state.images.iter().any(|i| i.path == p) {
@@ -1432,17 +1423,7 @@ impl DecalLabApp {
     }
 
     fn refresh_processes_now(&mut self) {
-        if true {
-            self.call("refresh_processes", json!([]));
-        } else {
-            self.processes = decal_lab_core::system::list_game_processes()
-                .into_iter()
-                .map(|p| p.label)
-                .collect();
-            if self.selected_process_idx >= self.processes.len() {
-                self.selected_process_idx = 0;
-            }
-        }
+        self.call("refresh_processes", json!([]));
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
@@ -1467,9 +1448,8 @@ impl DecalLabApp {
         if !images.is_empty() {
             if self.active_tab == ActiveTab::Region {
                 if let Some(first) = images.first() {
-                    if true {
-                        self.call("region_set_image", json!([first]));
-                    } else if let Some((tex, orig)) =
+                    self.call("region_set_image", json!([first]));
+                    if let Some((tex, orig)) =
                         image_util::load_texture_from_path(ctx, "region_img_tex", Path::new(first), 1200)
                     {
                         self.region_state.image_path = first.clone();
@@ -1480,19 +1460,13 @@ impl DecalLabApp {
                         self.region_state.closed = false;
                     }
                 }
-            } else if true {
-                self.call("add_image_paths", json!([images]));
             } else {
-                self.add_local_images(images, ctx);
+                self.call("add_image_paths", json!([images]));
             }
         }
         if !jsons.is_empty() {
-            if true {
-                self.call("add_json_paths", json!([jsons]));
-                self.active_tab = ActiveTab::Import;
-            } else {
-                self.push_log("[standalone] JSON import needs the Python bridge.".to_string());
-            }
+            self.call("add_json_paths", json!([jsons]));
+            self.active_tab = ActiveTab::Import;
         }
     }
 
@@ -2000,11 +1974,7 @@ impl eframe::App for DecalLabApp {
                             GenerateAction::Call { method, args } => self.call(method, args),
                             GenerateAction::SelectImage(p) => self.select_image(p, ctx),
                             GenerateAction::AddLocalImages(paths) => {
-                                if true {
-                                    self.call("add_image_paths", json!([paths]));
-                                } else {
-                                    self.add_local_images(paths, ctx);
-                                }
+                                self.call("add_image_paths", json!([paths]));
                             }
                             GenerateAction::OpenCropImage(p) => {
                                 if let Some((tex, orig)) = image_util::load_texture_from_path(ctx, "crop_tex", Path::new(&p), 1200) {
@@ -2017,12 +1987,8 @@ impl eframe::App for DecalLabApp {
                             GenerateAction::OpenSubjectModal(p) => {
                                 let img_tex = image_util::load_texture_from_path(ctx, "subj_src_tex", Path::new(&p), 1024).map(|(t, _)| t);
                                 self.subject_modal.open_for_image(p.clone(), img_tex);
-                                if true {
-                                    self.call("detect_subject_mask", json!([p, false]));
-                                    self.call("edgesam_prepare", json!([p]));
-                                } else {
-                                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
-                                }
+                                self.call("detect_subject_mask", json!([p, false]));
+                                self.call("edgesam_prepare", json!([p]));
                             }
                             GenerateAction::OpenInGamePreview(p) => {
                                 self.call("get_ingame_preview_data", json!(["image", p]));
@@ -2218,20 +2184,12 @@ impl eframe::App for DecalLabApp {
         match subject::draw(ctx, &self.theme, &mut self.subject_modal) {
             SubjectAction::None => {}
             SubjectAction::Redetect(p) => {
-                if true {
-                    self.subject_modal.set_loading(true);
-                    self.call("detect_subject_mask", json!([p, true]));
-                } else {
-                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
-                }
+                self.subject_modal.set_loading(true);
+                self.call("detect_subject_mask", json!([p, true]));
             }
             SubjectAction::Reset(p) => {
-                if true {
-                    self.subject_modal.set_loading(true);
-                    self.call("reset_subject_mask", json!([p]));
-                } else {
-                    self.subject_modal.set_error("Subject detection requires the Python bridge.".to_string());
-                }
+                self.subject_modal.set_loading(true);
+                self.call("reset_subject_mask", json!([p]));
             }
             SubjectAction::SamPredict {
                 path,
@@ -2250,14 +2208,10 @@ impl eframe::App for DecalLabApp {
                 mask_data_url,
                 feather_px,
             } => {
-                if true {
-                    self.call(
-                        "save_subject_mask_edits",
-                        json!([path, mask_data_url, feather_px]),
-                    );
-                } else {
-                    self.push_log("[subject] Cannot save mask: Python bridge is disconnected.".to_string());
-                }
+                self.call(
+                    "save_subject_mask_edits",
+                    json!([path, mask_data_url, feather_px]),
+                );
             }
         }
 
@@ -2277,19 +2231,6 @@ impl eframe::App for DecalLabApp {
                 self.igp_modal.linked_source_path = None;
                 self.igp_modal.linked_json_path = None;
                 self.call("get_ingame_preview_data", json!([kind, path]));
-            }
-            IgpAction::RerenderLayers {
-                vinyl,
-                max_layers,
-                max_dim,
-            } => {
-                self.img_decoder.request_vinyl_parsed(
-                    ImageSlot::IgpRaster,
-                    vinyl,
-                    max_layers,
-                    self.igp_modal.title.clone(),
-                    max_dim,
-                );
             }
             IgpAction::SwitchSource { kind, path } => {
                 self.call("get_ingame_preview_data", json!([kind, path]));

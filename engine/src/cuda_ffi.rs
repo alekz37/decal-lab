@@ -152,7 +152,7 @@ pub struct CudaApi {
 }
 
 unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
-    let cname = CString::new(name).unwrap();
+    let cname = CString::new(name).map_err(|_| format!("symbol name contains NUL byte: {name}"))?;
     let ptr = GetProcAddress(module, cname.as_ptr());
     if ptr.is_null() {
         return Err(format!("missing symbol {name}"));
@@ -161,7 +161,7 @@ unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
 }
 
 unsafe fn load_opt_sym<T>(module: *mut c_void, name: &str) -> Option<T> {
-    let cname = CString::new(name).unwrap();
+    let cname = CString::new(name).ok()?;
     let ptr = GetProcAddress(module, cname.as_ptr());
     if ptr.is_null() {
         None
@@ -196,7 +196,7 @@ fn load_nvrtc_library() -> Result<(*mut c_void, String), String> {
         "nvrtc64_112_0.dll",
     ];
     for name in bare_candidates {
-        let cname = CString::new(name).unwrap();
+        let Ok(cname) = CString::new(name) else { continue; };
         let h = unsafe { LoadLibraryA(cname.as_ptr()) };
         if !h.is_null() {
             return Ok((h, name.to_string()));
@@ -222,7 +222,16 @@ fn load_nvrtc_library() -> Result<(*mut c_void, String), String> {
                         .unwrap_or(false)
             })
             .collect();
-        versions.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        let parse_ver = |p: &Path| -> Vec<u32> {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .trim_start_matches(['v', 'V'])
+                .split('.')
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect()
+        };
+        versions.sort_by(|a, b| parse_ver(b).cmp(&parse_ver(a)));
         for vdir in versions {
             search_dirs.push(vdir.join("bin").join("x64"));
             search_dirs.push(vdir.join("bin"));
@@ -286,7 +295,8 @@ fn load_nvrtc_library() -> Result<(*mut c_void, String), String> {
 
 impl CudaApi {
     pub fn load() -> Result<(Self, String), String> {
-        let nvcuda_name = CString::new("nvcuda.dll").unwrap();
+        let nvcuda_name = CString::new("nvcuda.dll")
+            .map_err(|e| format!("Invalid nvcuda.dll name: {e}"))?;
         let nvcuda = unsafe { LoadLibraryA(nvcuda_name.as_ptr()) };
         if nvcuda.is_null() {
             return Err("nvcuda.dll not found".to_string());
@@ -507,7 +517,11 @@ impl CudaContext {
         } else {
             format!("--gpu-architecture=compute_{cc_maj}{cc_min}")
         };
-        let mut opts: Vec<String> = vec![arch_opt, "--use_fast_math".to_string()];
+        let mut opts: Vec<String> = vec![
+            arch_opt,
+            "--use_fast_math".to_string(),
+            "--extra-device-vectorization".to_string(),
+        ];
         opts.extend_from_slice(extra_opts);
 
         let cache_path = self.program_cache_path(source, &opts, use_cubin);
@@ -535,7 +549,8 @@ impl CudaContext {
 
     fn compile_nvrtc(&self, source: &str, opts: &[String], use_cubin: bool) -> Result<Vec<u8>, String> {
         let csrc = CString::new(source).map_err(|_| "kernel source contains NUL byte".to_string())?;
-        let cname = CString::new("decal_lab_kernels.cu").unwrap();
+        let cname = CString::new("decal_lab_kernels.cu")
+            .map_err(|_| "kernel name contains NUL byte".to_string())?;
         let mut prog: nvrtcProgram = ptr::null_mut();
         let res = unsafe {
             (self.api.nvrtcCreateProgram)(&mut prog, csrc.as_ptr(), cname.as_ptr(), 0, ptr::null(), ptr::null())
@@ -546,7 +561,7 @@ impl CudaContext {
 
         let c_opts: Vec<CString> = opts
             .iter()
-            .map(|s| CString::new(s.as_str()).unwrap())
+            .filter_map(|s| CString::new(s.as_str()).ok())
             .collect();
         let opt_ptrs: Vec<*const c_char> = c_opts.iter().map(|s| s.as_ptr()).collect();
 
@@ -576,8 +591,12 @@ impl CudaContext {
         }
 
         let mut out_bytes: Vec<u8> = if use_cubin {
-            let get_sz = self.api.nvrtcGetCUBINSize.unwrap();
-            let get_bin = self.api.nvrtcGetCUBIN.unwrap();
+            let (Some(get_sz), Some(get_bin)) = (self.api.nvrtcGetCUBINSize, self.api.nvrtcGetCUBIN) else {
+                unsafe {
+                    let _ = (self.api.nvrtcDestroyProgram)(&mut prog);
+                }
+                return Err("NVRTC CUBIN symbols are unavailable".to_string());
+            };
             let mut sz: usize = 0;
             let r = unsafe { get_sz(prog, &mut sz) };
             if r != NVRTC_SUCCESS || sz == 0 {
@@ -875,7 +894,8 @@ pub struct CudaProgram<'a> {
 
 impl<'a> CudaProgram<'a> {
     pub fn kernel(&self, name: &str) -> Result<CudaKernel<'a>, String> {
-        let cname = CString::new(name).unwrap();
+        let cname = CString::new(name)
+            .map_err(|e| format!("Invalid CUDA kernel name '{name}': {e}"))?;
         let mut func: CUfunction = ptr::null_mut();
         let err = unsafe { (self.ctx.api.cuModuleGetFunction)(&mut func, self.module, cname.as_ptr()) };
         if err != CUDA_SUCCESS || func.is_null() {
@@ -886,6 +906,7 @@ impl<'a> CudaProgram<'a> {
             func,
             name: name.to_string(),
             args: RefCell::new(Vec::with_capacity(32)),
+            params: RefCell::new(Vec::with_capacity(32)),
         })
     }
 }
@@ -905,6 +926,7 @@ pub struct CudaKernel<'a> {
     func: CUfunction,
     name: String,
     args: RefCell<Vec<Vec<u8>>>,
+    params: RefCell<Vec<*mut c_void>>,
 }
 
 impl CudaKernel<'_> {
@@ -933,10 +955,17 @@ impl CudaKernel<'_> {
 
     fn launch(&self, grid: [u32; 3], block: [u32; 3]) -> Result<(), String> {
         let mut args = self.args.borrow_mut();
-        let mut params: Vec<*mut c_void> = args
-            .iter_mut()
-            .map(|slot| slot.as_mut_ptr() as *mut c_void)
-            .collect();
+        if let Some(empty_idx) = args.iter().position(|slot| slot.is_empty()) {
+            return Err(format!(
+                "cuLaunchKernel({}) missing argument at index {empty_idx}",
+                self.name
+            ));
+        }
+        let mut params = self.params.borrow_mut();
+        params.clear();
+        for slot in args.iter_mut() {
+            params.push(slot.as_mut_ptr() as *mut c_void);
+        }
         let err = unsafe {
             (self.ctx.api.cuLaunchKernel)(
                 self.func,

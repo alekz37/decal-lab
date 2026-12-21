@@ -229,7 +229,13 @@ inline float fast_cbrt(float x) {
     return y;
 }
 
-inline float3 rgb255_to_oklab(float r, float g, float b) {
+#ifdef __CUDACC__
+#define DL_STATIC_INLINE inline
+#else
+#define DL_STATIC_INLINE static inline
+#endif
+
+DL_STATIC_INLINE float3 rgb255_to_oklab(float r, float g, float b) {
     float lr = srgb_to_linear_c(r);
     float lg = srgb_to_linear_c(g);
     float lb = srgb_to_linear_c(b);
@@ -254,7 +260,7 @@ inline float linear_to_srgb_c(float x) {
     return clamp(s * 255.0f, 0.0f, 255.0f);
 }
 
-inline float3 oklab_to_rgb255(float3 lab) {
+DL_STATIC_INLINE float3 oklab_to_rgb255(float3 lab) {
     float L = lab.x * 0.01f;
     float A = lab.y * 0.01f;
     float B = lab.z * 0.01f;

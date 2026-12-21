@@ -5,7 +5,8 @@ use egui::{
     Align2, Color32, ColorImage, Event, Key, PointerButton, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, TextureOptions, Vec2,
 };
-use std::collections::VecDeque;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SubjectTool {
@@ -96,6 +97,8 @@ pub struct SubjectModal {
     pub mask: Vec<u8>, // 0..=255 grayscale
     source_rgb: Vec<[u8; 3]>,
     source_rgb_key: String,
+    source_oklab: Vec<[f32; 3]>,
+    edge_map: Vec<f32>,
     overlay_rgba: Vec<Color32>,
     full_dirty: bool,
     dirty_rect: Option<[usize; 4]>, // [min_x, min_y, max_x, max_y] inclusive
@@ -121,6 +124,124 @@ pub struct SubjectModal {
     drag_curr: Option<[i32; 2]>,
     last_pt: Option<[i32; 2]>,
     smart_seed_rgb: Option<[f32; 3]>,
+    smart_fg_samples: Vec<[f32; 3]>,
+    smart_stroke_bbox: Option<[usize; 4]>,
+    smart_stroke_mask: Vec<u8>,
+    smart_stroke_backup: Vec<u8>,
+    smart_stroke_val: u8,
+    smart_sam_merge_mode: Option<u8>,
+    smart_sam_merge_backup: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct HeapNode {
+    cost: f32,
+    x: i32,
+    y: i32,
+}
+
+impl PartialEq for HeapNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.cost == other.cost && self.x == other.x && self.y == other.y
+    }
+}
+
+impl Eq for HeapNode {}
+
+impl Ord for HeapNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .cost
+            .partial_cmp(&self.cost)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| self.y.cmp(&other.y))
+            .then_with(|| self.x.cmp(&other.x))
+    }
+}
+
+impl PartialOrd for HeapNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[inline]
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn rgb_to_oklab(rgb: [u8; 3]) -> [f32; 3] {
+    let r = srgb_to_linear(rgb[0] as f32 / 255.0);
+    let g = srgb_to_linear(rgb[1] as f32 / 255.0);
+    let b = srgb_to_linear(rgb[2] as f32 / 255.0);
+
+    let l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
+    let m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
+    let s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
+
+    let l_ = l.max(0.0).cbrt();
+    let m_ = m.max(0.0).cbrt();
+    let s_ = s.max(0.0).cbrt();
+
+    [
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    ]
+}
+
+#[inline]
+fn oklab_dist(a: [f32; 3], b: [f32; 3], l_weight: f32) -> f32 {
+    let dl = (a[0] - b[0]) * l_weight;
+    let da = a[1] - b[1];
+    let db = a[2] - b[2];
+    (dl * dl + da * da + db * db).sqrt()
+}
+
+fn compute_edge_map(oklab: &[[f32; 3]], w: usize, h: usize) -> Vec<f32> {
+    let mut edges = vec![0.0f32; w * h];
+    if w < 3 || h < 3 || oklab.len() != w * h {
+        return edges;
+    }
+    let l_w = 0.55f32;
+    for y in 1..h - 1 {
+        let rm = (y - 1) * w;
+        let r0 = y * w;
+        let rp = (y + 1) * w;
+        for x in 1..w - 1 {
+            // Scharr-weighted gradient across Oklab channels (luminance attenuated).
+            let mut gx = [0.0f32; 3];
+            let mut gy = [0.0f32; 3];
+            let tl = oklab[rm + x - 1];
+            let tc = oklab[rm + x];
+            let tr = oklab[rm + x + 1];
+            let ml = oklab[r0 + x - 1];
+            let mr = oklab[r0 + x + 1];
+            let bl = oklab[rp + x - 1];
+            let bc = oklab[rp + x];
+            let br = oklab[rp + x + 1];
+            for c in 0..3 {
+                gx[c] = (3.0 * tr[c] + 10.0 * mr[c] + 3.0 * br[c])
+                    - (3.0 * tl[c] + 10.0 * ml[c] + 3.0 * bl[c]);
+                gy[c] = (3.0 * bl[c] + 10.0 * bc[c] + 3.0 * br[c])
+                    - (3.0 * tl[c] + 10.0 * tc[c] + 3.0 * tr[c]);
+            }
+            let mag = (l_w * l_w * (gx[0] * gx[0] + gy[0] * gy[0])
+                + gx[1] * gx[1]
+                + gy[1] * gy[1]
+                + gx[2] * gx[2]
+                + gy[2] * gy[2])
+                .sqrt()
+                / 32.0;
+            edges[r0 + x] = mag;
+        }
+    }
+    edges
 }
 
 #[inline]
@@ -177,6 +298,8 @@ impl Default for SubjectModal {
             mask,
             source_rgb: Vec::new(),
             source_rgb_key: String::new(),
+            source_oklab: Vec::new(),
+            edge_map: Vec::new(),
             overlay_rgba,
             full_dirty: true,
             dirty_rect: None,
@@ -202,6 +325,13 @@ impl Default for SubjectModal {
             drag_curr: None,
             last_pt: None,
             smart_seed_rgb: None,
+            smart_fg_samples: Vec::new(),
+            smart_stroke_bbox: None,
+            smart_stroke_mask: Vec::new(),
+            smart_stroke_backup: Vec::new(),
+            smart_stroke_val: 255,
+            smart_sam_merge_mode: None,
+            smart_sam_merge_backup: Vec::new(),
         }
     }
 }
@@ -216,6 +346,8 @@ impl SubjectModal {
         self.mask.clear();
         self.source_rgb.clear();
         self.source_rgb_key.clear();
+        self.source_oklab.clear();
+        self.edge_map.clear();
         self.overlay_rgba.clear();
         self.overlay_tex = None;
         self.loading = true;
@@ -235,6 +367,8 @@ impl SubjectModal {
         self.sam_points.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.smart_sam_merge_mode = None;
+        self.smart_sam_merge_backup.clear();
     }
 
     pub fn set_sam_ready(&mut self, ready: bool, err: Option<String>) {
@@ -255,22 +389,51 @@ impl SubjectModal {
         if gray.width() == 0 || gray.height() == 0 {
             return false;
         }
+        let target_w = if self.mask_w == 0 { gray.width() } else { self.mask_w };
+        let target_h = if self.mask_h == 0 { gray.height() } else { self.mask_h };
+        let pred_raw: Vec<u8> = if gray.width() == target_w && gray.height() == target_h {
+            gray.into_raw()
+        } else {
+            image::imageops::resize(
+                &gray,
+                target_w,
+                target_h,
+                image::imageops::FilterType::Triangle,
+            )
+            .into_raw()
+        };
+
+        if let Some(merge_val) = self.smart_sam_merge_mode.take() {
+            let backup = std::mem::take(&mut self.smart_sam_merge_backup);
+            if backup.len() == pred_raw.len() {
+                self.mask_w = target_w;
+                self.mask_h = target_h;
+                self.mask = if merge_val >= 128 {
+                    backup
+                        .into_iter()
+                        .zip(pred_raw)
+                        .map(|(b, p)| b.max(p))
+                        .collect()
+                } else {
+                    backup
+                        .into_iter()
+                        .zip(pred_raw)
+                        .map(|(b, p)| b.min(255u8.saturating_sub(p)))
+                        .collect()
+                };
+                self.sam_loading = false;
+                self.rebuild_overlay_full();
+                return true;
+            }
+        }
+        self.smart_sam_merge_backup.clear();
+
         if self.has_valid_mask() {
             self.push_undo();
         }
-        if gray.width() == self.mask_w && gray.height() == self.mask_h {
-            self.mask = gray.into_raw();
-        } else {
-            let resized = image::imageops::resize(
-                &gray,
-                self.mask_w.max(1),
-                self.mask_h.max(1),
-                image::imageops::FilterType::Triangle,
-            );
-            self.mask_w = resized.width();
-            self.mask_h = resized.height();
-            self.mask = resized.into_raw();
-        }
+        self.mask_w = target_w;
+        self.mask_h = target_h;
+        self.mask = pred_raw;
         self.sam_loading = false;
         self.rebuild_overlay_full();
         true
@@ -302,6 +465,12 @@ impl SubjectModal {
         self.drag_curr = None;
         self.last_pt = None;
         self.smart_seed_rgb = None;
+        self.smart_fg_samples.clear();
+        self.smart_stroke_bbox = None;
+        self.smart_stroke_mask.clear();
+        self.smart_stroke_backup.clear();
+        self.smart_sam_merge_mode = None;
+        self.smart_sam_merge_backup.clear();
     }
 
     pub fn load_mask_from_data_url(&mut self, data_url: &str) -> bool {
@@ -357,6 +526,8 @@ impl SubjectModal {
             .pixels()
             .map(|p| [p[0], p[1], p[2]])
             .collect();
+        self.source_oklab = self.source_rgb.iter().copied().map(rgb_to_oklab).collect();
+        self.edge_map = compute_edge_map(&self.source_oklab, self.mask_w as usize, self.mask_h as usize);
         self.source_rgb_key = key;
         true
     }
@@ -526,16 +697,22 @@ impl SubjectModal {
         self.update_overlay_rect(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
     }
 
-    /// Object/edge-aware smart brush:
-    /// 1) Locks to the object color sampled when the stroke started (`seed_rgb`), so dragging over
-    ///    the background/asphalt NEVER turns it into a giant circular brush painting the background.
-    /// 2) Flood-fills 4-connected inside the brush circle using BOTH a crisp neighbor-to-neighbor
-    ///    gradient barrier (`step_tol`) and a similarity check against the stroke seed (`seed_tol`).
-    /// 3) Seals tiny enclosed holes inside each dab (2 passes) without growing the outer silhouette.
+    /// Adaptive geodesic smart brush:
+    /// 1) Works in Oklab space (luminance attenuated) with a precomputed Scharr edge map so
+    ///    shadows/highlights on the same material fill smoothly without breaking on noise.
+    /// 2) Uses local 8-connected Dijkstra (geodesic cost) inside the brush circle, guided by
+    ///    both the adaptive foreground samples (`smart_fg_samples`) and local background ring.
+    /// 3) Seals tiny enclosed holes inside each dab (2 passes) and records the stroke bbox for
+    ///    a fast local Guided Filter refinement at the end of the stroke.
     fn paint_smart_circle(&mut self, cx: i32, cy: i32, r: f32, val: u8, seed_rgb: [f32; 3]) {
         if !self.has_valid_mask() || self.source_rgb.len() != self.mask.len() {
             self.paint_circle(cx, cy, r, val);
             return;
+        }
+        if self.source_oklab.len() != self.mask.len() || self.edge_map.len() != self.mask.len() {
+            self.source_oklab = self.source_rgb.iter().copied().map(rgb_to_oklab).collect();
+            self.edge_map =
+                compute_edge_map(&self.source_oklab, self.mask_w as usize, self.mask_h as usize);
         }
         let mw = self.mask_w as i32;
         let mh = self.mask_h as i32;
@@ -555,28 +732,43 @@ impl SubjectModal {
         let bh = (y1 - y0 + 1) as usize;
         let w = self.mask_w as usize;
 
-        let tol = self.smart_tolerance.clamp(4.0, 80.0);
-        // Tight neighbor barrier stops cleanly at object edges (tire/asphalt, visor/helmet, line/road).
-        let step_tol = (tol * 0.42).max(4.0);
-        // Generous stroke-seed tolerance lets shading & curved highlights on the same object fill solidly.
-        let seed_tol = (tol * 1.10).max(10.0);
+        let seed_lab = rgb_to_oklab([
+            seed_rgb[0].round().clamp(0.0, 255.0) as u8,
+            seed_rgb[1].round().clamp(0.0, 255.0) as u8,
+            seed_rgb[2].round().clamp(0.0, 255.0) as u8,
+        ]);
+        if self.smart_fg_samples.is_empty() {
+            self.smart_fg_samples.push(seed_lab);
+        }
 
-        // Seed the BFS ONLY from pixels inside the brush that actually match the stroke's object color.
-        // If the cursor drifts onto asphalt/background, this naturally skips the background instead of
-        // hijacking the brush into a giant solid circle.
-        let mut hit = vec![false; bw * bh];
-        let mut queue = VecDeque::new();
-        let center_c = self.source_rgb[cy as usize * w + cx as usize];
-        let center_d = color_dist_redmean(
-            [center_c[0] as f32, center_c[1] as f32, center_c[2] as f32],
-            seed_rgb,
-        );
-        if center_d <= seed_tol {
-            hit[(cy - y0) as usize * bw + (cx - x0) as usize] = true;
-            queue.push_back((cx, cy));
+        // Convert UI tolerance (4..=80) into Oklab thresholds.
+        let tol_norm = (self.smart_tolerance.clamp(4.0, 80.0) / 80.0).clamp(0.05, 1.0);
+        // Keep enough luminance weight so dark objects (helmet, tires, leather) stay distinct
+        // from neutral mid-gray asphalt/background.
+        let l_weight = 0.78f32;
+        let seed_tol = 0.045 + tol_norm * 0.22;
+        // Generous radius-scaled budget so interior pixels reach the full brush circle,
+        // while strong structural edges stop the fill crisply before the background.
+        let radius_scale = (r / 12.0).max(1.0);
+        let max_geo_cost = (0.22 + tol_norm * 0.70) * radius_scale;
+        let edge_barrier = 0.045 + tol_norm * 0.11;
+
+        let min_fg_dist = |lab: [f32; 3], samples: &[[f32; 3]]| -> f32 {
+            let mut best = f32::INFINITY;
+            for &s in samples {
+                let d = oklab_dist(lab, s, l_weight);
+                if d < best {
+                    best = d;
+                }
+            }
+            best
+        };
+
+        // Pick the seed pixel inside the brush that matches the foreground model.
+        let center_lab = self.source_oklab[cy as usize * w + cx as usize];
+        let seed_pt = if min_fg_dist(center_lab, &self.smart_fg_samples) <= seed_tol {
+            Some((cx, cy))
         } else {
-            // Find the closest matching pixel near the cursor center (within 35% of brush radius)
-            // so edge brushing still hugs the subject cleanly without touching background.
             let sr = (r * 0.35).ceil().clamp(1.0, 12.0) as i32;
             let sx0 = (cx - sr).max(x0);
             let sx1 = (cx + sr).min(x1);
@@ -586,27 +778,87 @@ impl SubjectModal {
             for py in sy0..=sy1 {
                 let row = py as usize * w;
                 for px in sx0..=sx1 {
-                    let c = self.source_rgb[row + px as usize];
-                    let d = color_dist_redmean([c[0] as f32, c[1] as f32, c[2] as f32], seed_rgb);
+                    let lab = self.source_oklab[row + px as usize];
+                    let d = min_fg_dist(lab, &self.smart_fg_samples);
                     if d <= seed_tol && best.map(|b| d < b.2).unwrap_or(true) {
                         best = Some((px, py, d));
                     }
                 }
             }
-            if let Some((bx, by, _)) = best {
-                hit[(by - y0) as usize * bw + (bx - x0) as usize] = true;
-                queue.push_back((bx, by));
-            } else {
-                return;
+            best.map(|(bx, by, _)| (bx, by))
+        };
+        let Some((sx, sy)) = seed_pt else {
+            return;
+        };
+
+        // Gently adapt the FG model only if the new center is STILL close to the original stroke seed,
+        // preventing gradual drift from a dark object (helmet/jacket) onto gray asphalt/background.
+        let sx_lab = self.source_oklab[sy as usize * w + sx as usize];
+        if self.smart_fg_samples.len() < 4 {
+            let d_existing = min_fg_dist(sx_lab, &self.smart_fg_samples);
+            let d_orig = oklab_dist(sx_lab, seed_lab, l_weight);
+            if d_existing > 0.03 && d_orig <= seed_tol * 0.65 {
+                self.smart_fg_samples.push(sx_lab);
             }
         }
 
-        while let Some((px, py)) = queue.pop_front() {
-            let pidx = py as usize * w + px as usize;
-            let pc = self.source_rgb[pidx];
-            let pcf = [pc[0] as f32, pc[1] as f32, pc[2] as f32];
+        // Collect a few local BG reference colors from the outer ring (pixels clearly not matching FG).
+        let mut bg_samples: Vec<[f32; 3]> = Vec::with_capacity(8);
+        let ring_r2_min = (r * 0.78) * (r * 0.78);
+        let step_ring = ((r * 0.35).round() as i32).max(1);
+        for py in (y0..=y1).step_by(step_ring as usize) {
+            let dy = (py - cy) as f32;
+            let row = py as usize * w;
+            for px in (x0..=x1).step_by(step_ring as usize) {
+                let dx = (px - cx) as f32;
+                let d2 = dx * dx + dy * dy;
+                if d2 < ring_r2_min || d2 > r2 {
+                    continue;
+                }
+                let lab = self.source_oklab[row + px as usize];
+                if min_fg_dist(lab, &self.smart_fg_samples) > seed_tol * 1.15 {
+                    if bg_samples.len() < 8 {
+                        bg_samples.push(lab);
+                    }
+                }
+            }
+        }
 
-            for (nx, ny) in [(px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)] {
+        // Local 8-connected Dijkstra geodesic expansion inside the brush circle.
+        let mut dist = vec![f32::INFINITY; bw * bh];
+        let mut hit = vec![false; bw * bh];
+        let mut heap = BinaryHeap::new();
+        let slidx = (sy - y0) as usize * bw + (sx - x0) as usize;
+        dist[slidx] = 0.0;
+        heap.push(HeapNode {
+            cost: 0.0,
+            x: sx,
+            y: sy,
+        });
+
+        const NEIGHBORS: [(i32, i32, f32); 8] = [
+            (-1, 0, 1.0),
+            (1, 0, 1.0),
+            (0, -1, 1.0),
+            (0, 1, 1.0),
+            (-1, -1, 1.4142135),
+            (1, -1, 1.4142135),
+            (-1, 1, 1.4142135),
+            (1, 1, 1.4142135),
+        ];
+
+        while let Some(node) = heap.pop() {
+            let lidx = (node.y - y0) as usize * bw + (node.x - x0) as usize;
+            if node.cost > dist[lidx] {
+                continue;
+            }
+            hit[lidx] = true;
+            let pidx = node.y as usize * w + node.x as usize;
+            let plab = self.source_oklab[pidx];
+
+            for (ox, oy, geom) in NEIGHBORS {
+                let nx = node.x + ox;
+                let ny = node.y + oy;
                 if nx < x0 || nx > x1 || ny < y0 || ny > y1 {
                     continue;
                 }
@@ -615,18 +867,41 @@ impl SubjectModal {
                 if dx * dx + dy * dy > r2 {
                     continue;
                 }
-                let lidx = (ny - y0) as usize * bw + (nx - x0) as usize;
-                if hit[lidx] {
+                let nlidx = (ny - y0) as usize * bw + (nx - x0) as usize;
+                let nidx = ny as usize * w + nx as usize;
+                let nlab = self.source_oklab[nidx];
+                let d_fg = min_fg_dist(nlab, &self.smart_fg_samples);
+                if d_fg > seed_tol * 1.15 {
                     continue;
                 }
-                let nidx = ny as usize * w + nx as usize;
-                let nc = self.source_rgb[nidx];
-                let ncf = [nc[0] as f32, nc[1] as f32, nc[2] as f32];
-                let d_step = color_dist_redmean(ncf, pcf);
-                let d_seed = color_dist_redmean(ncf, seed_rgb);
-                if d_step <= step_tol && d_seed <= seed_tol {
-                    hit[lidx] = true;
-                    queue.push_back((nx, ny));
+                let edge_n = self.edge_map[nidx];
+                if edge_n > edge_barrier && d_fg > seed_tol * 0.30 {
+                    continue;
+                }
+                if !bg_samples.is_empty() {
+                    let mut d_bg = f32::INFINITY;
+                    for &b in &bg_samples {
+                        let d = oklab_dist(nlab, b, l_weight);
+                        if d < d_bg {
+                            d_bg = d;
+                        }
+                    }
+                    if d_bg < d_fg * 0.90 {
+                        continue;
+                    }
+                }
+                let d_step = oklab_dist(nlab, plab, l_weight);
+                // Very low interior traversal cost lets the selection reach the full brush radius,
+                // while real object edges act as a hard magnetic stop.
+                let step_cost = geom * (0.0002 + d_step * 0.75 + edge_n * 5.0 + d_fg * 0.12);
+                let new_cost = node.cost + step_cost;
+                if new_cost <= max_geo_cost && new_cost < dist[nlidx] {
+                    dist[nlidx] = new_cost;
+                    heap.push(HeapNode {
+                        cost: new_cost,
+                        x: nx,
+                        y: ny,
+                    });
                 }
             }
         }
@@ -662,7 +937,132 @@ impl SubjectModal {
                 }
             }
         }
-        self.update_overlay_rect(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+        let ux0 = x0 as usize;
+        let uy0 = y0 as usize;
+        let ux1 = x1 as usize;
+        let uy1 = y1 as usize;
+        self.smart_stroke_bbox = Some(match self.smart_stroke_bbox {
+            Some([ax0, ay0, ax1, ay1]) => [ax0.min(ux0), ay0.min(uy0), ax1.max(ux1), ay1.max(uy1)],
+            None => [ux0, uy0, ux1, uy1],
+        });
+        self.update_overlay_rect(ux0, uy0, ux1, uy1);
+    }
+
+    /// Fast local Guided Filter on a ROI using grayscale guidance from `source_rgb`.
+    /// Snaps smart-brush mask boundaries to sub-pixel image contours and removes stair-stepping.
+    fn guided_filter_mask_roi(&mut self, bbox: [usize; 4], radius: usize, eps: f32) {
+        if !self.has_valid_mask() || self.source_rgb.len() != self.mask.len() || radius == 0 {
+            return;
+        }
+        let mw = self.mask_w as usize;
+        let mh = self.mask_h as usize;
+        let pad = radius + 2;
+        let x0 = bbox[0].saturating_sub(pad);
+        let y0 = bbox[1].saturating_sub(pad);
+        let x1 = (bbox[2] + pad).min(mw - 1);
+        let y1 = (bbox[3] + pad).min(mh - 1);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rw = x1 - x0 + 1;
+        let rh = y1 - y0 + 1;
+        let n = rw * rh;
+
+        let mut g = vec![0.0f32; n];
+        let mut p = vec![0.0f32; n];
+        for ly in 0..rh {
+            let sy = y0 + ly;
+            let srow = sy * mw;
+            let lrow = ly * rw;
+            for lx in 0..rw {
+                let idx = srow + x0 + lx;
+                let rgb = self.source_rgb[idx];
+                g[lrow + lx] = (0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32)
+                    / 255.0;
+                p[lrow + lx] = self.mask[idx] as f32 / 255.0;
+            }
+        }
+
+        let box_mean = |src: &[f32]| -> Vec<f32> {
+            let mut tmp = vec![0.0f32; n];
+            let mut dst = vec![0.0f32; n];
+            // Horizontal pass
+            for y in 0..rh {
+                let row = y * rw;
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for x in 0..=radius.min(rw - 1) {
+                    sum += src[row + x];
+                    cnt += 1;
+                }
+                for x in 0..rw {
+                    tmp[row + x] = sum / cnt as f32;
+                    let add_x = x + radius + 1;
+                    if add_x < rw {
+                        sum += src[row + add_x];
+                        cnt += 1;
+                    }
+                    if x >= radius {
+                        sum -= src[row + x - radius];
+                        cnt -= 1;
+                    }
+                }
+            }
+            // Vertical pass
+            for x in 0..rw {
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for y in 0..=radius.min(rh - 1) {
+                    sum += tmp[y * rw + x];
+                    cnt += 1;
+                }
+                for y in 0..rh {
+                    dst[y * rw + x] = sum / cnt as f32;
+                    let add_y = y + radius + 1;
+                    if add_y < rh {
+                        sum += tmp[add_y * rw + x];
+                        cnt += 1;
+                    }
+                    if y >= radius {
+                        sum -= tmp[(y - radius) * rw + x];
+                        cnt -= 1;
+                    }
+                }
+            }
+            dst
+        };
+
+        let mean_g = box_mean(&g);
+        let mean_p = box_mean(&p);
+        let gg: Vec<f32> = g.iter().map(|&v| v * v).collect();
+        let gp: Vec<f32> = g.iter().zip(p.iter()).map(|(&a, &b)| a * b).collect();
+        let mean_gg = box_mean(&gg);
+        let mean_gp = box_mean(&gp);
+
+        let mut a = vec![0.0f32; n];
+        let mut b = vec![0.0f32; n];
+        for i in 0..n {
+            let var_g = (mean_gg[i] - mean_g[i] * mean_g[i]).max(0.0);
+            let cov_gp = mean_gp[i] - mean_g[i] * mean_p[i];
+            let ai = cov_gp / (var_g + eps);
+            a[i] = ai;
+            b[i] = mean_p[i] - ai * mean_g[i];
+        }
+
+        let mean_a = box_mean(&a);
+        let mean_b = box_mean(&b);
+
+        for ly in 0..rh {
+            let sy = y0 + ly;
+            let srow = sy * mw;
+            let lrow = ly * rw;
+            for lx in 0..rw {
+                let i = lrow + lx;
+                let q = (mean_a[i] * g[i] + mean_b[i]).clamp(0.0, 1.0);
+                self.mask[srow + x0 + lx] = (q * 255.0).round() as u8;
+            }
+        }
+        self.update_overlay_rect(x0, y0, x1, y1);
     }
 
     /// Morphological Close (dilate then erode): seals holes & thin cracks without growing outer silhouette.
@@ -672,6 +1072,376 @@ impl SubjectModal {
         }
         self.morph_dilate(radius);
         self.morph_erode(radius);
+    }
+
+    /// Deferred Smart Brush preview: paints the EXACT full brush circle live with zero lag.
+    /// Actual object-vs-background refinement runs once when the mouse is released (`finalize_smart_stroke`).
+    fn paint_smart_stroke_circle(&mut self, cx: i32, cy: i32, r: f32, val: u8) {
+        if !self.has_valid_mask() {
+            return;
+        }
+        if self.smart_stroke_mask.len() != self.mask.len() {
+            self.smart_stroke_mask = vec![0u8; self.mask.len()];
+            self.smart_stroke_backup = self.mask.clone();
+            self.smart_stroke_val = val;
+        }
+        let mw = self.mask_w as i32;
+        let mh = self.mask_h as i32;
+        let ri = r.ceil() as i32;
+        let r2 = (r * r).max(1.0);
+        let x0 = (cx - ri).max(0);
+        let x1 = (cx + ri).min(mw - 1);
+        let y0 = (cy - ri).max(0);
+        let y1 = (cy + ri).min(mh - 1);
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        let w = self.mask_w as usize;
+        for y in y0..=y1 {
+            let dy = y - cy;
+            let row = y as usize * w;
+            for x in x0..=x1 {
+                let dx = x - cx;
+                if (dx * dx + dy * dy) as f32 <= r2 {
+                    let idx = row + x as usize;
+                    self.smart_stroke_mask[idx] = 255;
+                    self.mask[idx] = val;
+                }
+            }
+        }
+        let ux0 = x0 as usize;
+        let uy0 = y0 as usize;
+        let ux1 = x1 as usize;
+        let uy1 = y1 as usize;
+        self.smart_stroke_bbox = Some(match self.smart_stroke_bbox {
+            Some([ax0, ay0, ax1, ay1]) => [ax0.min(ux0), ay0.min(uy0), ax1.max(ux1), ay1.max(uy1)],
+            None => [ux0, uy0, ux1, uy1],
+        });
+        self.update_overlay_rect(ux0, uy0, ux1, uy1);
+    }
+
+    fn paint_smart_stroke_line(&mut self, a: [i32; 2], b: [i32; 2], r: f32, val: u8) {
+        let dx = (b[0] - a[0]) as f32;
+        let dy = (b[1] - a[1]) as f32;
+        let dist = (dx * dx + dy * dy).sqrt();
+        let step = (r * 0.25).max(1.0);
+        let steps = (dist / step).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let x = (a[0] as f32 + dx * t).round() as i32;
+            let y = (a[1] as f32 + dy * t).round() as i32;
+            self.paint_smart_stroke_circle(x, y, r, val);
+        }
+    }
+
+    /// Build EdgeSAM prompts (bounding box + interior positive + exterior negative points)
+    /// from the painted Smart Brush stroke so AI cleanly extracts the exact object.
+    fn build_smart_stroke_sam_prompts(&mut self) -> Option<Vec<SamPromptPt>> {
+        let bbox = self.smart_stroke_bbox.take()?;
+        if !self.has_valid_mask() || self.smart_stroke_mask.len() != self.mask.len() {
+            return None;
+        }
+        let mw = self.mask_w as usize;
+        let mh = self.mask_h as usize;
+        let mw_f = mw.max(1) as f32;
+        let mh_f = mh.max(1) as f32;
+        let pad = 6usize;
+        let x0 = bbox[0].saturating_sub(pad);
+        let y0 = bbox[1].saturating_sub(pad);
+        let x1 = (bbox[2] + pad).min(mw - 1);
+        let y1 = (bbox[3] + pad).min(mh - 1);
+        if x1 <= x0 + 2 || y1 <= y0 + 2 {
+            return None;
+        }
+
+        let mut pts = Vec::with_capacity(14);
+        pts.push(SamPromptPt {
+            x: (x0 as f32 / mw_f).clamp(0.0, 1.0),
+            y: (y0 as f32 / mh_f).clamp(0.0, 1.0),
+            label: 2.0,
+        });
+        pts.push(SamPromptPt {
+            x: (x1 as f32 / mw_f).clamp(0.0, 1.0),
+            y: (y1 as f32 / mh_f).clamp(0.0, 1.0),
+            label: 3.0,
+        });
+
+        let rw = x1 - x0 + 1;
+        let rh = y1 - y0 + 1;
+        // Sample up to 6 positive points well inside the stroke mask.
+        let mut pos_count = 0usize;
+        let mut neg_count = 0usize;
+        let step_x = (rw / 5).max(3);
+        let step_y = (rh / 5).max(3);
+        for ly in (step_y / 2..rh).step_by(step_y) {
+            let y = y0 + ly;
+            for lx in (step_x / 2..rw).step_by(step_x) {
+                let x = x0 + lx;
+                let idx = y * mw + x;
+                if self.smart_stroke_mask[idx] > 0 {
+                    // Prefer points surrounded by stroke pixels (avoid edges right on background).
+                    let margin = 4usize;
+                    let deep = x >= margin
+                        && x + margin < mw
+                        && y >= margin
+                        && y + margin < mh
+                        && self.smart_stroke_mask[idx - margin] > 0
+                        && self.smart_stroke_mask[idx + margin] > 0
+                        && self.smart_stroke_mask[(y - margin) * mw + x] > 0
+                        && self.smart_stroke_mask[(y + margin) * mw + x] > 0;
+                    if deep && pos_count < 6 {
+                        pts.push(SamPromptPt {
+                            x: (x as f32 / mw_f).clamp(0.0, 1.0),
+                            y: (y as f32 / mh_f).clamp(0.0, 1.0),
+                            label: 1.0,
+                        });
+                        pos_count += 1;
+                    }
+                } else if neg_count < 6 {
+                    pts.push(SamPromptPt {
+                        x: (x as f32 / mw_f).clamp(0.0, 1.0),
+                        y: (y as f32 / mh_f).clamp(0.0, 1.0),
+                        label: 0.0,
+                    });
+                    neg_count += 1;
+                }
+            }
+        }
+        // Fallback center positive point if stroke was very thin.
+        if pos_count == 0 {
+            let cx = ((bbox[0] + bbox[2]) / 2) as f32 / mw_f;
+            let cy = ((bbox[1] + bbox[3]) / 2) as f32 / mh_f;
+            pts.push(SamPromptPt {
+                x: cx.clamp(0.0, 1.0),
+                y: cy.clamp(0.0, 1.0),
+                label: 1.0,
+            });
+        }
+
+        // Keep backup to merge the EdgeSAM result cleanly (without overwriting prior mask edits).
+        self.smart_sam_merge_mode = Some(self.smart_stroke_val);
+        self.smart_sam_merge_backup = std::mem::take(&mut self.smart_stroke_backup);
+        self.smart_stroke_mask.clear();
+        Some(pts)
+    }
+
+    /// Finalizes a deferred Smart Brush stroke on mouse release (offline fallback):
+    /// uses spatially-smoothed Oklab FG/BG probability (zero confetti!) + hole sealing + Guided Filter.
+    fn finalize_smart_stroke(&mut self) {
+        let Some(bbox) = self.smart_stroke_bbox.take() else {
+            self.smart_stroke_mask.clear();
+            self.smart_stroke_backup.clear();
+            return;
+        };
+        if !self.has_valid_mask()
+            || self.smart_stroke_mask.len() != self.mask.len()
+            || self.smart_stroke_backup.len() != self.mask.len()
+        {
+            self.smart_stroke_mask.clear();
+            self.smart_stroke_backup.clear();
+            return;
+        }
+        if self.source_rgb.len() != self.mask.len() {
+            self.smart_stroke_mask.clear();
+            self.smart_stroke_backup.clear();
+            return;
+        }
+        if self.source_oklab.len() != self.mask.len() || self.edge_map.len() != self.mask.len() {
+            self.source_oklab = self.source_rgb.iter().copied().map(rgb_to_oklab).collect();
+            self.edge_map =
+                compute_edge_map(&self.source_oklab, self.mask_w as usize, self.mask_h as usize);
+        }
+
+        let mw = self.mask_w as usize;
+        let mh = self.mask_h as usize;
+        let val = self.smart_stroke_val;
+
+        // Restore original mask before applying the refined object selection.
+        self.mask.copy_from_slice(&self.smart_stroke_backup);
+
+        // Expand bbox to sample background colors around the stroke.
+        let pad = 20usize;
+        let x0 = bbox[0].saturating_sub(pad);
+        let y0 = bbox[1].saturating_sub(pad);
+        let x1 = (bbox[2] + pad).min(mw - 1);
+        let y1 = (bbox[3] + pad).min(mh - 1);
+        let rw = x1 - x0 + 1;
+        let rh = y1 - y0 + 1;
+        let n = rw * rh;
+
+        let mut fg_samples: Vec<[f32; 3]> = Vec::new();
+        let mut bg_samples: Vec<[f32; 3]> = Vec::new();
+        let step = (rw.max(rh) / 16).max(2);
+        // Sample FG only from the deeper interior of the stroke, BG from strictly outside.
+        for ly in (0..rh).step_by(step) {
+            let y = y0 + ly;
+            let row = y * mw;
+            for lx in (0..rw).step_by(step) {
+                let x = x0 + lx;
+                let idx = row + x;
+                let lab = self.source_oklab[idx];
+                if self.smart_stroke_mask[idx] > 0 {
+                    let deep = x >= 6
+                        && x + 6 < mw
+                        && y >= 6
+                        && y + 6 < mh
+                        && self.smart_stroke_mask[idx - 6] > 0
+                        && self.smart_stroke_mask[idx + 6] > 0
+                        && self.smart_stroke_mask[(y - 6) * mw + x] > 0
+                        && self.smart_stroke_mask[(y + 6) * mw + x] > 0;
+                    if deep && fg_samples.len() < 20 {
+                        fg_samples.push(lab);
+                    }
+                } else if bg_samples.len() < 24 {
+                    bg_samples.push(lab);
+                }
+            }
+        }
+        if fg_samples.is_empty() {
+            for ly in (0..rh).step_by(step) {
+                let y = y0 + ly;
+                for lx in (0..rw).step_by(step) {
+                    let idx = y * mw + x0 + lx;
+                    if self.smart_stroke_mask[idx] > 0 && fg_samples.len() < 16 {
+                        fg_samples.push(self.source_oklab[idx]);
+                    }
+                }
+            }
+        }
+        if fg_samples.is_empty() {
+            self.smart_stroke_mask.clear();
+            self.smart_stroke_backup.clear();
+            return;
+        }
+
+        let l_weight = 0.72f32;
+        let tol_norm = (self.smart_tolerance.clamp(4.0, 80.0) / 80.0).clamp(0.05, 1.0);
+        // Compute a continuous FG probability [0..1] per pixel.
+        let mut prob = vec![0.0f32; n];
+        for ly in 0..rh {
+            let y = y0 + ly;
+            let srow = y * mw;
+            let lrow = ly * rw;
+            for lx in 0..rw {
+                let idx = srow + x0 + lx;
+                if self.smart_stroke_mask[idx] == 0 {
+                    continue;
+                }
+                let lab = self.source_oklab[idx];
+                let mut d_fg = f32::INFINITY;
+                for &f in &fg_samples {
+                    let d = oklab_dist(lab, f, l_weight);
+                    if d < d_fg {
+                        d_fg = d;
+                    }
+                }
+                let mut d_bg = f32::INFINITY;
+                for &b in &bg_samples {
+                    let d = oklab_dist(lab, b, l_weight);
+                    if d < d_bg {
+                        d_bg = d;
+                    }
+                }
+                let denom = (d_fg + d_bg).max(1e-4);
+                prob[lrow + lx] = (d_bg / denom).clamp(0.0, 1.0);
+            }
+        }
+
+        // Spatial smoothness: 2 passes of separable box blur (r=2) eliminate all texture confetti.
+        let blur_r = 2usize;
+        let mut tmp = vec![0.0f32; n];
+        for _ in 0..2 {
+            for y in 0..rh {
+                let row = y * rw;
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for x in 0..=blur_r.min(rw - 1) {
+                    sum += prob[row + x];
+                    cnt += 1;
+                }
+                for x in 0..rw {
+                    tmp[row + x] = sum / cnt as f32;
+                    let ax = x + blur_r + 1;
+                    if ax < rw {
+                        sum += prob[row + ax];
+                        cnt += 1;
+                    }
+                    if x >= blur_r {
+                        sum -= prob[row + x - blur_r];
+                        cnt -= 1;
+                    }
+                }
+            }
+            for x in 0..rw {
+                let mut sum = 0.0f32;
+                let mut cnt = 0usize;
+                for y in 0..=blur_r.min(rh - 1) {
+                    sum += tmp[y * rw + x];
+                    cnt += 1;
+                }
+                for y in 0..rh {
+                    prob[y * rw + x] = sum / cnt as f32;
+                    let ay = y + blur_r + 1;
+                    if ay < rh {
+                        sum += tmp[ay * rw + x];
+                        cnt += 1;
+                    }
+                    if y >= blur_r {
+                        sum -= tmp[(y - blur_r) * rw + x];
+                        cnt -= 1;
+                    }
+                }
+            }
+        }
+
+        let thresh = 0.56 - tol_norm * 0.22;
+        let mut keep = vec![false; n];
+        for ly in 0..rh {
+            let srow = (y0 + ly) * mw;
+            let lrow = ly * rw;
+            for lx in 0..rw {
+                let idx = srow + x0 + lx;
+                if self.smart_stroke_mask[idx] > 0 && prob[lrow + lx] >= thresh {
+                    keep[lrow + lx] = true;
+                }
+            }
+        }
+
+        // Seal tiny enclosed holes (2 passes).
+        for _ in 0..2 {
+            let prev = keep.clone();
+            for ly in 1..rh.saturating_sub(1) {
+                let row = ly * rw;
+                for lx in 1..rw.saturating_sub(1) {
+                    let i = row + lx;
+                    if !prev[i] && self.smart_stroke_mask[(y0 + ly) * mw + x0 + lx] > 0 {
+                        let c = usize::from(prev[i - 1])
+                            + usize::from(prev[i + 1])
+                            + usize::from(prev[i - rw])
+                            + usize::from(prev[i + rw]);
+                        if c >= 3 {
+                            keep[i] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for ly in 0..rh {
+            let y = y0 + ly;
+            let srow = y * mw;
+            let lrow = ly * rw;
+            for lx in 0..rw {
+                if keep[lrow + lx] {
+                    self.mask[srow + x0 + lx] = val;
+                }
+            }
+        }
+
+        self.smart_stroke_mask.clear();
+        self.smart_stroke_backup.clear();
+        self.update_overlay_rect(x0, y0, x1, y1);
+        self.guided_filter_mask_roi([x0, y0, x1, y1], 2, 0.002);
     }
 
     /// Continuous interpolated brush segment — prevents skipping points on fast mouse motion.
@@ -1156,70 +1926,133 @@ fn draw_undo_redo_icon(p: &egui::Painter, r: Rect, col: Color32, is_redo: bool) 
 }
 
 fn draw_sign_badge(p: &egui::Painter, r: Rect, is_add: bool) {
-    let c = Pos2::new(r.right() - 6.0, r.top() + 6.0);
+    let c = Pos2::new(r.right() - 5.5, r.top() + 5.5);
+    p.circle_filled(c, 5.2, Color32::from_rgba_unmultiplied(16, 18, 24, 240));
     let col = if is_add {
-        Color32::from_rgb(56, 210, 125)
+        Color32::from_rgb(56, 220, 130)
     } else {
-        Color32::from_rgb(255, 92, 92)
+        Color32::from_rgb(255, 96, 96)
     };
     let s = Stroke::new(1.8_f32, col);
-    p.line_segment([Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)], s);
+    p.line_segment([Pos2::new(c.x - 2.8, c.y), Pos2::new(c.x + 2.8, c.y)], s);
     if is_add {
-        p.line_segment([Pos2::new(c.x, c.y - 3.0), Pos2::new(c.x, c.y + 3.0)], s);
+        p.line_segment([Pos2::new(c.x, c.y - 2.8), Pos2::new(c.x, c.y + 2.8)], s);
     }
+}
+
+fn draw_sparkle(p: &egui::Painter, c: Pos2, radius: f32, col: Color32) {
+    let inner = radius * 0.34;
+    let pts = vec![
+        Pos2::new(c.x, c.y - radius),
+        Pos2::new(c.x + inner, c.y - inner),
+        Pos2::new(c.x + radius, c.y),
+        Pos2::new(c.x + inner, c.y + inner),
+        Pos2::new(c.x, c.y + radius),
+        Pos2::new(c.x - inner, c.y + inner),
+        Pos2::new(c.x - radius, c.y),
+        Pos2::new(c.x - inner, c.y - inner),
+    ];
+    p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+}
+
+fn draw_paintbrush(p: &egui::Painter, c: Pos2, col: Color32, s: Stroke) {
+    // Handle (upper-right to middle)
+    let p_top = Pos2::new(c.x + 4.8, c.y - 4.8);
+    let p_mid = Pos2::new(c.x - 0.8, c.y + 0.8);
+    p.line_segment([p_top, p_mid], Stroke::new(2.3_f32, col));
+    // Ferrule collar
+    p.line_segment(
+        [Pos2::new(c.x - 2.2, c.y - 0.6), Pos2::new(c.x + 0.6, c.y + 2.2)],
+        s,
+    );
+    // Bristle tip (lower-left teardrop)
+    let tip = vec![
+        Pos2::new(c.x - 1.5, c.y + 0.2),
+        Pos2::new(c.x + 0.2, c.y + 1.5),
+        Pos2::new(c.x - 1.8, c.y + 5.2),
+        Pos2::new(c.x - 6.0, c.y + 5.8),
+        Pos2::new(c.x - 5.2, c.y + 1.8),
+    ];
+    p.add(egui::Shape::convex_polygon(tip, col, Stroke::NONE));
+}
+
+fn draw_eraser(p: &egui::Painter, c: Pos2, col: Color32, s: Stroke) {
+    let body = vec![
+        Pos2::new(c.x - 5.8, c.y + 2.2),
+        Pos2::new(c.x + 0.8, c.y - 4.4),
+        Pos2::new(c.x + 5.2, c.y),
+        Pos2::new(c.x - 1.4, c.y + 6.6),
+    ];
+    p.add(egui::Shape::convex_polygon(body.clone(), Color32::TRANSPARENT, s));
+    let band = vec![
+        Pos2::new(c.x - 5.8, c.y + 2.2),
+        Pos2::new(c.x - 2.8, c.y - 0.8),
+        Pos2::new(c.x + 1.6, c.y + 3.6),
+        Pos2::new(c.x - 1.4, c.y + 6.6),
+    ];
+    p.add(egui::Shape::convex_polygon(band, col, Stroke::NONE));
+    // Baseline
+    p.line_segment(
+        [Pos2::new(c.x - 1.4, c.y + 6.6), Pos2::new(c.x + 5.6, c.y + 6.6)],
+        Stroke::new(1.4_f32, col),
+    );
 }
 
 fn draw_tool_icon(p: &egui::Painter, r: Rect, col: Color32, tool: SubjectTool) {
     let c = r.center();
-    let s = Stroke::new(1.7_f32, col);
+    let s = Stroke::new(1.6_f32, col);
     match tool {
         SubjectTool::SamAdd | SubjectTool::SamSub => {
-            p.circle_stroke(Pos2::new(c.x - 1.5, c.y + 1.0), 5.5, s);
-            p.circle_filled(Pos2::new(c.x - 1.5, c.y + 1.0), 2.0, col);
+            // AI sparkle star clearly represents EdgeSAM object segmentation
+            draw_sparkle(p, Pos2::new(c.x - 1.8, c.y + 1.0), 6.2, col);
+            p.circle_filled(Pos2::new(c.x - 6.8, c.y - 4.2), 1.3, col);
             draw_sign_badge(p, r, tool == SubjectTool::SamAdd);
         }
         SubjectTool::SamBox => {
-            let b = Rect::from_center_size(c, Vec2::splat(13.0));
-            let k = 4.0;
+            // Corner brackets + centered AI sparkle star
+            let b = Rect::from_center_size(c, Vec2::splat(14.0));
+            let k = 4.2;
             for (x, dx) in [(b.left(), k), (b.right(), -k)] {
                 for (y, dy) in [(b.top(), k), (b.bottom(), -k)] {
                     p.line_segment([Pos2::new(x, y), Pos2::new(x + dx, y)], s);
                     p.line_segment([Pos2::new(x, y), Pos2::new(x, y + dy)], s);
                 }
             }
-            p.circle_filled(c, 2.0, col);
+            draw_sparkle(p, c, 4.0, col);
         }
         SubjectTool::SmartBrushAdd | SubjectTool::SmartBrushSub => {
-            p.circle_stroke(Pos2::new(c.x - 2.0, c.y + 2.0), 4.5, s);
-            p.line_segment([Pos2::new(c.x + 1.0, c.y - 1.0), Pos2::new(c.x + 4.5, c.y - 4.5)], s);
-            let sp = Pos2::new(c.x - 6.0, c.y - 4.5);
-            p.line_segment([Pos2::new(sp.x - 2.0, sp.y), Pos2::new(sp.x + 2.0, sp.y)], Stroke::new(1.2_f32, col));
-            p.line_segment([Pos2::new(sp.x, sp.y - 2.0), Pos2::new(sp.x, sp.y + 2.0)], Stroke::new(1.2_f32, col));
+            // Paintbrush + small sparkle (edge-aware color brush)
+            draw_paintbrush(p, Pos2::new(c.x - 1.2, c.y + 1.2), col, s);
+            draw_sparkle(p, Pos2::new(c.x - 6.2, c.y - 4.2), 2.8, col);
             draw_sign_badge(p, r, tool == SubjectTool::SmartBrushAdd);
         }
-        SubjectTool::BrushAdd | SubjectTool::BrushSub => {
-            p.circle_filled(Pos2::new(c.x - 2.0, c.y + 1.5), 5.0, col);
-            draw_sign_badge(p, r, tool == SubjectTool::BrushAdd);
+        SubjectTool::BrushAdd => {
+            draw_paintbrush(p, Pos2::new(c.x - 1.2, c.y + 1.2), col, s);
+            draw_sign_badge(p, r, true);
+        }
+        SubjectTool::BrushSub => {
+            draw_eraser(p, Pos2::new(c.x - 1.4, c.y + 0.8), col, s);
+            draw_sign_badge(p, r, false);
         }
         SubjectTool::MagicAdd | SubjectTool::MagicSub => {
+            // Diagonal wand shaft + 4-point star tip + twinkle dot
             p.line_segment(
-                [Pos2::new(c.x - 6.0, c.y + 6.0), Pos2::new(c.x + 2.0, c.y - 2.0)],
+                [Pos2::new(c.x - 6.6, c.y + 6.4), Pos2::new(c.x + 0.6, c.y - 0.8)],
                 Stroke::new(2.0_f32, col),
             );
-            let tip = Pos2::new(c.x + 2.0, c.y - 2.0);
-            p.line_segment([Pos2::new(tip.x - 4.0, tip.y), Pos2::new(tip.x + 4.0, tip.y)], Stroke::new(1.1_f32, col));
-            p.line_segment([Pos2::new(tip.x, tip.y - 4.0), Pos2::new(tip.x, tip.y + 4.0)], Stroke::new(1.1_f32, col));
+            draw_sparkle(p, Pos2::new(c.x + 1.4, c.y - 1.6), 4.0, col);
+            p.circle_filled(Pos2::new(c.x - 5.2, c.y - 3.6), 1.2, col);
             draw_sign_badge(p, r, tool == SubjectTool::MagicAdd);
         }
         SubjectTool::RectAdd | SubjectTool::RectSub => {
-            let b = Rect::from_center_size(Pos2::new(c.x - 1.5, c.y + 1.0), Vec2::new(11.0, 9.0));
+            let b = Rect::from_center_size(Pos2::new(c.x - 1.6, c.y + 1.0), Vec2::new(11.6, 9.2));
             p.rect_stroke(b, 1.5, s, egui::StrokeKind::Inside);
             draw_sign_badge(p, r, tool == SubjectTool::RectAdd);
         }
         SubjectTool::EllipseAdd | SubjectTool::EllipseSub => {
             p.add(egui::Shape::ellipse_stroke(
-                Pos2::new(c.x - 1.5, c.y + 1.0),
-                Vec2::new(5.8, 4.4),
+                Pos2::new(c.x - 1.6, c.y + 1.0),
+                Vec2::new(6.0, 4.5),
                 s,
             ));
             draw_sign_badge(p, r, tool == SubjectTool::EllipseAdd);
@@ -1642,26 +2475,47 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                                     if state.tool.is_smart_brush() {
                                         state.ensure_source_rgb();
                                         state.smart_seed_rgb = state.sample_seed_rgb(px[0], px[1], 2);
+                                        state.smart_fg_samples.clear();
+                                        state.smart_stroke_bbox = None;
+                                        state.smart_stroke_mask.clear();
+                                        state.smart_stroke_backup.clear();
                                     } else {
                                         state.smart_seed_rgb = None;
+                                        state.smart_fg_samples.clear();
+                                        state.smart_stroke_bbox = None;
+                                        state.smart_stroke_mask.clear();
+                                        state.smart_stroke_backup.clear();
                                     }
-                                    if state.tool.is_magic() {
+                                    if state.tool.is_sam_click() {
+                                        let nx = ((p.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+                                        let ny = ((p.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+                                        let lbl = if is_add { 1.0 } else { 0.0 };
+                                        state.sam_points.push(SamPromptPt { x: nx, y: ny, label: lbl });
+                                        state.sam_loading = true;
+                                        action = SubjectAction::SamPredict {
+                                            path: state.image_path.clone(),
+                                            points: state.sam_points.clone(),
+                                            mask_w: state.mask_w,
+                                            mask_h: state.mask_h,
+                                        };
+                                    } else if state.tool.is_magic() {
                                         state.ensure_source_rgb();
                                         state.push_undo();
                                         state.magic_flood_fill(px[0], px[1], val, state.smart_tolerance);
-                                    } else {
+                                    } else if state.tool.is_brush_like() {
                                         state.push_undo();
-                                        if state.tool.is_brush_like() {
-                                            if let Some(seed) = state.smart_seed_rgb {
-                                                state.paint_smart_circle(px[0], px[1], radius, val, seed);
-                                            } else {
-                                                state.paint_circle(px[0], px[1], radius, val);
-                                            }
-                                            state.last_pt = Some(px);
-                                        } else if state.tool.is_shape() {
-                                            state.drag_start = Some(px);
-                                            state.drag_curr = Some(px);
+                                        if state.tool.is_smart_brush() {
+                                            state.paint_smart_stroke_circle(px[0], px[1], radius, val);
+                                        } else {
+                                            state.paint_circle(px[0], px[1], radius, val);
                                         }
+                                        state.last_pt = Some(px);
+                                    } else if state.tool.is_shape() {
+                                        if state.tool != SubjectTool::SamBox {
+                                            state.push_undo();
+                                        }
+                                        state.drag_start = Some(px);
+                                        state.drag_curr = Some(px);
                                     }
                                 }
                             } else if primary_clicked {
@@ -1684,15 +2538,33 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                                         state.push_undo();
                                         state.magic_flood_fill(px[0], px[1], val, state.smart_tolerance);
                                     } else if state.tool.is_brush_like() {
-                                        let seed = if state.tool.is_smart_brush() {
+                                        let _seed = if state.tool.is_smart_brush() {
                                             state.ensure_source_rgb();
                                             state.sample_seed_rgb(px[0], px[1], 2)
                                         } else {
                                             None
                                         };
                                         state.push_undo();
-                                        if let Some(s) = seed {
-                                            state.paint_smart_circle(px[0], px[1], radius, val, s);
+                                        if state.tool.is_smart_brush() {
+                                            state.smart_fg_samples.clear();
+                                            state.smart_stroke_bbox = None;
+                                            state.smart_stroke_mask.clear();
+                                            state.smart_stroke_backup.clear();
+                                            state.paint_smart_stroke_circle(px[0], px[1], radius, val);
+                                            if state.sam_ready {
+                                                if let Some(pts) = state.build_smart_stroke_sam_prompts() {
+                                                    state.sam_loading = true;
+                                                    action = SubjectAction::SamPredict {
+                                                        path: state.image_path.clone(),
+                                                        points: pts,
+                                                        mask_w: state.mask_w,
+                                                        mask_h: state.mask_h,
+                                                    };
+                                                }
+                                            } else {
+                                                state.finalize_smart_stroke();
+                                            }
+                                            state.smart_fg_samples.clear();
                                         } else {
                                             state.paint_circle(px[0], px[1], radius, val);
                                         }
@@ -1718,7 +2590,11 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                                     for p in points {
                                         let px = to_px(p);
                                         let from = state.last_pt.unwrap_or(px);
-                                        state.paint_line(from, px, radius, val, seed);
+                                        if state.tool.is_smart_brush() {
+                                            state.paint_smart_stroke_line(from, px, radius, val);
+                                        } else {
+                                            state.paint_line(from, px, radius, val, seed);
+                                        }
                                         state.last_pt = Some(px);
                                     }
                                 } else if state.tool.is_shape() {
@@ -1753,8 +2629,24 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                                         state.paint_rect(a, b, val);
                                     }
                                 }
+                                if state.smart_stroke_bbox.is_some() {
+                                    if state.sam_ready {
+                                        if let Some(pts) = state.build_smart_stroke_sam_prompts() {
+                                            state.sam_loading = true;
+                                            action = SubjectAction::SamPredict {
+                                                path: state.image_path.clone(),
+                                                points: pts,
+                                                mask_w: state.mask_w,
+                                                mask_h: state.mask_h,
+                                            };
+                                        }
+                                    } else {
+                                        state.finalize_smart_stroke();
+                                    }
+                                }
                                 state.last_pt = None;
                                 state.smart_seed_rgb = None;
+                                state.smart_fg_samples.clear();
                             }
 
                             // Draw EdgeSAM prompt points/box markers

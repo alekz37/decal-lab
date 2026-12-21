@@ -86,10 +86,15 @@ impl UiPreferences {
     pub fn sanitize(&mut self) {
         if self.generator_parallel_jobs < 1 {
             self.generator_parallel_jobs = 1;
+        } else if self.generator_parallel_jobs > 64 {
+            self.generator_parallel_jobs = 64;
         }
-        if !SUPPORTED_UI_LANGUAGES.contains(&self.ui_language.as_str()) {
-            self.ui_language.clear();
-        }
+        let lang = self.ui_language.trim().to_ascii_lowercase();
+        self.ui_language = if SUPPORTED_UI_LANGUAGES.contains(&lang.as_str()) {
+            lang
+        } else {
+            String::new()
+        };
         let glass = self.ui_glass_mode.trim().to_ascii_lowercase();
         self.ui_glass_mode = if SUPPORTED_UI_GLASS_MODES.contains(&glass.as_str()) {
             glass
@@ -108,11 +113,17 @@ impl UiPreferences {
         } else {
             "auto".to_string()
         };
-        if self.window_width.is_some_and(|v| v <= 0) {
+        if self.window_width.is_some_and(|v| v <= 0 || v > 16_384) {
             self.window_width = None;
         }
-        if self.window_height.is_some_and(|v| v <= 0) {
+        if self.window_height.is_some_and(|v| v <= 0 || v > 16_384) {
             self.window_height = None;
+        }
+        if self.window_x.is_some_and(|v| !(-16_384..=16_384).contains(&v)) {
+            self.window_x = None;
+        }
+        if self.window_y.is_some_and(|v| !(-16_384..=16_384).contains(&v)) {
+            self.window_y = None;
         }
     }
 }
@@ -158,12 +169,30 @@ pub fn save_ui_preferences_atomic(path: &Path, prefs: &UiPreferences) -> Result<
     body.push('\n');
 
     let seq = PREF_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!("ui_preferences.{}.{}.tmp.json", std::process::id(), seq));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ui_preferences");
+    let tmp = path.with_file_name(format!("{stem}.{}.{}.tmp.json", std::process::id(), seq));
     fs::write(&tmp, body).map_err(|e| format!("Failed to write temp prefs: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Failed to finalize prefs '{}': {e}", path.display())
-    })
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "Failed to finalize prefs '{}': {}",
+        path.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 #[cfg(test)]

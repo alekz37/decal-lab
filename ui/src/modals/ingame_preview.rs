@@ -28,11 +28,6 @@ pub enum IgpAction {
         kind: &'static str,
         path: String,
     },
-    RerenderLayers {
-        vinyl: Arc<ParsedVinylJson>,
-        max_layers: usize,
-        max_dim: u32,
-    },
     SwitchSource {
         kind: &'static str,
         path: String,
@@ -179,12 +174,10 @@ impl InGamePreviewModal {
             self.total_layers = count;
             self.visible_layers = count;
             self.rendered_layers = count;
-            self.rendering = true;
-            return Some(IgpAction::RerenderLayers {
-                vinyl: arc,
-                max_layers: count,
-                max_dim: 2048,
-            });
+            // Vector vinyl JSON is painted directly on the GPU in `draw`; skip redundant
+            // 2048x2048 CPU rasterization into `raster_texture`.
+            self.rendering = false;
+            return None;
         }
         None
     }

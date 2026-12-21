@@ -34,6 +34,7 @@ enum DecodeSource {
     Path(PathBuf),
     DataUrl(String),
     VinylJsonFile { path: PathBuf },
+    #[allow(dead_code)]
     VinylJsonParsed {
         vinyl: Arc<ParsedVinylJson>,
         max_layers: usize,
@@ -236,6 +237,7 @@ impl AsyncImageDecoder {
     }
 
     /// Request a canonical JSON render from an already-parsed `ParsedVinylJson` on the worker thread.
+    #[allow(dead_code)]
     pub fn request_vinyl_parsed(
         &mut self,
         slot: ImageSlot,

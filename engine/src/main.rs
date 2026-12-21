@@ -78,9 +78,9 @@ impl PreviewWorker {
         let worker_state = Arc::clone(&state);
         let handle = thread::spawn(move || loop {
             let job = {
-                let mut guard = worker_state.0.lock().unwrap();
+                let mut guard = worker_state.0.lock().unwrap_or_else(|e| e.into_inner());
                 while guard.pending.is_none() && !guard.stop {
-                    guard = worker_state.1.wait(guard).unwrap();
+                    guard = worker_state.1.wait(guard).unwrap_or_else(|e| e.into_inner());
                 }
                 if let Some(item) = guard.pending.take() {
                     Some(item)
@@ -115,19 +115,21 @@ impl PreviewWorker {
     }
 
     fn submit(&self, rgba: Vec<u8>, pw: u32, ph: u32, cur_layer: u32, stop_at: u32) {
-        let mut guard = self.state.0.lock().unwrap();
+        let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.pending = Some((rgba, pw, ph, cur_layer, stop_at));
         self.state.1.notify_one();
     }
 
     fn finish(&mut self) {
         {
-            let mut guard = self.state.0.lock().unwrap();
+            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.stop = true;
             self.state.1.notify_all();
         }
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            if h.join().is_err() {
+                eprintln!("Warning: preview worker thread panicked");
+            }
         }
     }
 }
@@ -247,9 +249,9 @@ impl CheckpointWorker {
         let worker_state = Arc::clone(&state);
         let handle = thread::spawn(move || loop {
             let job = {
-                let mut guard = worker_state.0.lock().unwrap();
+                let mut guard = worker_state.0.lock().unwrap_or_else(|e| e.into_inner());
                 while guard.queue.is_empty() && !guard.stop {
-                    guard = worker_state.1.wait(guard).unwrap();
+                    guard = worker_state.1.wait(guard).unwrap_or_else(|e| e.into_inner());
                 }
                 if let Some(item) = guard.queue.pop_front() {
                     Some(item)
@@ -273,7 +275,7 @@ impl CheckpointWorker {
                     flush_stdout();
                 }
                 Err(err) => {
-                    let mut guard = worker_state.0.lock().unwrap();
+                    let mut guard = worker_state.0.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.error.is_none() {
                         guard.error = Some(err);
                     }
@@ -293,7 +295,7 @@ impl CheckpointWorker {
         cur_layer: u32,
         stop_at: u32,
     ) -> Result<(), String> {
-        let mut guard = self.state.0.lock().unwrap();
+        let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref err) = guard.error {
             return Err(err.clone());
         }
@@ -306,14 +308,16 @@ impl CheckpointWorker {
 
     fn finish(&mut self) -> Result<(), String> {
         {
-            let mut guard = self.state.0.lock().unwrap();
+            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.stop = true;
             self.state.1.notify_all();
         }
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            if h.join().is_err() {
+                return Err("Checkpoint worker thread panicked".to_string());
+            }
         }
-        let mut guard = self.state.0.lock().unwrap();
+        let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(err) = guard.error.take() {
             return Err(err);
         }
@@ -921,7 +925,7 @@ fn run_single_job(
                         }
                         if culled > 0 {
                             shapes = kept_records;
-                            cur_layer = (shapes.len() - 1) as u32;
+                            cur_layer = shapes.len().saturating_sub(1) as u32;
                             if args.importance_ratio > 0.0 {
                                 session.update_error_grid_and_cdf(None)?;
                             }

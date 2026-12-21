@@ -114,13 +114,24 @@ fn format_eta_clock(rem_secs: u64) -> Option<String> {
     };
     unsafe { GetLocalTime(&mut st) };
     let now_secs = st.hour as u64 * 3600 + st.minute as u64 * 60 + st.second as u64;
-    let eta_secs = (now_secs + rem_secs) % 86_400;
-    Some(format!(
-        "{:02}:{:02}:{:02}",
-        eta_secs / 3600,
-        (eta_secs % 3600) / 60,
-        eta_secs % 60
-    ))
+    let total_secs = now_secs + rem_secs;
+    let days = total_secs / 86_400;
+    let eta_secs = total_secs % 86_400;
+    if days > 0 {
+        Some(format!(
+            "{:02}:{:02}:{:02} (+{days}d)",
+            eta_secs / 3600,
+            (eta_secs % 3600) / 60,
+            eta_secs % 60
+        ))
+    } else {
+        Some(format!(
+            "{:02}:{:02}:{:02}",
+            eta_secs / 3600,
+            (eta_secs % 3600) / 60,
+            eta_secs % 60
+        ))
+    }
 }
 
 #[cfg(not(windows))]
@@ -152,6 +163,7 @@ pub fn build_engine_args(
     output_base: &Path,
     preview_path: &Path,
     subject_focus: Option<&SubjectFocusArgs>,
+    backend: Option<&str>,
 ) -> Vec<std::ffi::OsString> {
     let mut args = vec![
         image_path.as_os_str().to_os_string(),
@@ -162,6 +174,13 @@ pub fn build_engine_args(
         "-preview".into(),
         preview_path.as_os_str().to_os_string(),
     ];
+    if let Some(be) = backend.map(str::trim).filter(|s| !s.is_empty()) {
+        let norm = be.to_ascii_lowercase();
+        if matches!(norm.as_str(), "auto" | "opencl" | "cuda") {
+            args.push("-backend".into());
+            args.push(norm.into());
+        }
+    }
     if let Some(sf) = subject_focus {
         if sf.mask_path.is_file() {
             args.push("-subject-mask".into());
@@ -182,6 +201,8 @@ pub fn spawn_engine(
     output_base: PathBuf,
     preview_path: PathBuf,
     subject_focus: Option<SubjectFocusArgs>,
+    backend: Option<String>,
+    env_overrides: std::collections::HashMap<String, String>,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
     cmd_rx: Receiver<RunnerCommand>,
@@ -207,11 +228,15 @@ pub fn spawn_engine(
             &output_base,
             &preview_path,
             subject_focus.as_ref(),
+            backend.as_deref(),
         );
         cmd.args(cli_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if !env_overrides.is_empty() {
+            cmd.envs(&env_overrides);
+        }
 
         #[cfg(windows)]
         {
@@ -376,6 +401,16 @@ pub fn spawn_engine(
         child_exited.store(true, Ordering::SeqCst);
         pause.store(false, Ordering::SeqCst);
         let cancelled = stopped_by_cancel.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
+        if cancelled {
+            let mut pause_os = output_base.as_os_str().to_os_string();
+            pause_os.push(".pause.json");
+            let pause_json = PathBuf::from(pause_os);
+            if pause_json.is_file() {
+                if let Err(e) = std::fs::remove_file(&pause_json) {
+                    let _ = tx.send(RunnerEvent::Log(format!("[warn] Failed to remove pause file: {e}")));
+                }
+            }
+        }
         let ok = !cancelled && status.map(|s| s.success()).unwrap_or(false);
         let message = if cancelled {
             "Stopped".to_string()
@@ -384,9 +419,8 @@ pub fn spawn_engine(
         } else {
             let last = stderr_last
                 .lock()
-                .ok()
-                .map(|g| g.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if last.is_empty() {
                 "Engine exited with error".to_string()
             } else {
@@ -431,6 +465,7 @@ mod tests {
             Path::new("out"),
             Path::new("prev.png"),
             Some(&sf),
+            Some("auto"),
         )
         .into_iter()
         .map(|s| s.to_string_lossy().into_owned())

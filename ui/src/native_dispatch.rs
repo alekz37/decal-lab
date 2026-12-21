@@ -24,6 +24,8 @@ pub struct NativeDispatcher {
     next_id: u64,
     images: Vec<PathBuf>,
     json_files: Vec<PathBuf>,
+    region_state: Arc<Mutex<decal_lab_core::region::RegionWorkflowState>>,
+    last_exported_json: Arc<Mutex<Option<PathBuf>>>,
     cancel_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     generation_running: Arc<AtomicBool>,
@@ -46,6 +48,8 @@ impl NativeDispatcher {
             next_id: NATIVE_ID_BASE,
             images: Vec::new(),
             json_files: Vec::new(),
+            region_state: Arc::new(Mutex::new(decal_lab_core::region::RegionWorkflowState::default())),
+            last_exported_json: Arc::new(Mutex::new(None)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             pause_flag: Arc::new(AtomicBool::new(false)),
             generation_running: Arc::new(AtomicBool::new(false)),
@@ -432,7 +436,7 @@ impl NativeDispatcher {
             "save_subject_mask_edits" => {
                 let path_str = args.get(0).and_then(Value::as_str).unwrap_or("").to_string();
                 let mask_url = args.get(1).and_then(Value::as_str).unwrap_or("").to_string();
-                let feather_px = args.get(2).and_then(Value::as_u64).unwrap_or(0) as u32;
+                let feather_px = args.get(2).and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
                 let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
                 match decal_lab_core::subject::save_subject_mask_edits_json(
                     &cache_dir,
@@ -718,26 +722,41 @@ impl NativeDispatcher {
             }
             "save_custom_preset" => {
                 let name_raw = args.get(0).and_then(Value::as_str).unwrap_or("user-preset");
+                let base_label = args.get(1).and_then(Value::as_str).unwrap_or("");
                 let clean = decal_lab_core::workspace::safe_stem(name_raw, 48);
                 let out_path = self.paths.user_settings_dir().join(format!("{clean}.ini"));
-                let mut map: HashMap<String, String> = HashMap::new();
+                let mut map: HashMap<String, String> = embedded_assets::load_bundled_presets(&self.paths)
+                    .into_iter()
+                    .find(|p| !base_label.is_empty() && p.label == base_label)
+                    .map(|p| p.values)
+                    .unwrap_or_default();
                 if let Some(obj) = args.get(2).and_then(Value::as_object) {
                     for (k, v) in obj {
                         let s = match v {
                             Value::String(s) => s.clone(),
                             _ => v.to_string(),
                         };
-                        map.insert(k.clone(), s);
+                        if !s.trim().is_empty() {
+                            map.insert(k.clone(), s);
+                        }
                     }
                 }
                 match decal_lab_core::presets::write_ini_atomic(&out_path, &map) {
                     Ok(()) => {
-                        let settings = self.serialized_settings();
-                        self.respond_ok(
-                            id,
-                            json!({ "ok": true, "settings": settings }),
-                            ctx,
-                        );
+                        let profiles = embedded_assets::load_bundled_presets(&self.paths);
+                        let selected_label = profiles
+                            .iter()
+                            .find(|p| p.path == out_path)
+                            .map(|p| p.label.clone());
+                        let settings: Vec<Value> = profiles
+                            .into_iter()
+                            .map(|p| p.to_json_value())
+                            .collect();
+                        let mut resp = json!({ "ok": true, "settings": settings });
+                        if let Some(lbl) = selected_label {
+                            resp["selected_profile_label"] = json!(lbl);
+                        }
+                        self.respond_ok(id, resp, ctx);
                     }
                     Err(e) => self.respond_err(id, e, ctx),
                 }
@@ -760,10 +779,11 @@ impl NativeDispatcher {
                 );
             }
             "start_generate" => {
-                let Some(first_img) = self.images.first().cloned() else {
+                let queue = self.images.clone();
+                if queue.is_empty() {
                     self.respond_err(id, "Add an image before generating.".to_string(), ctx);
                     return id;
-                };
+                }
                 if self.generation_running.swap(true, Ordering::SeqCst) {
                     self.respond_err(id, "Generation is already running.".to_string(), ctx);
                     return id;
@@ -772,8 +792,23 @@ impl NativeDispatcher {
                 self.pause_flag.store(false, Ordering::SeqCst);
 
                 let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let profile_label = payload
+                    .get("profile_label")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let tmp_ini = self.paths.data_root.join("runtime").join("settings").join("_active_run.ini");
-                let mut ini_map = HashMap::new();
+                let presets = embedded_assets::load_bundled_presets(&self.paths);
+                let mut base_ini_map = presets
+                    .iter()
+                    .find(|p| !profile_label.is_empty() && p.label == profile_label)
+                    .or_else(|| {
+                        presets
+                            .iter()
+                            .find(|p| p.label.to_ascii_lowercase().contains("balanced"))
+                    })
+                    .or_else(|| presets.first())
+                    .map(|p| p.values.clone())
+                    .unwrap_or_default();
                 if let Some(obj) = payload.get("custom_values").and_then(Value::as_object) {
                     for (k, v) in obj {
                         let s = match v {
@@ -781,106 +816,20 @@ impl NativeDispatcher {
                             _ => v.to_string(),
                         };
                         if !s.trim().is_empty() {
-                            ini_map.insert(k.clone(), s);
+                            base_ini_map.insert(k.clone(), s);
                         }
                     }
                 }
-                if ini_map.is_empty() {
-                    if let Some(p) = embedded_assets::load_bundled_presets(&self.paths)
-                        .into_iter()
-                        .find(|p| p.label.to_ascii_lowercase().contains("balanced"))
-                    {
-                        ini_map = p.values;
-                    }
-                }
 
-                // Resolve Subject Focus mask & detail balance weights and forward to the engine.
-                let sf_obj = payload.get("subject_focus").and_then(Value::as_object);
+                let sf_obj = payload.get("subject_focus").and_then(Value::as_object).cloned();
                 let sf_enabled = sf_obj
+                    .as_ref()
                     .and_then(|m| m.get("enabled"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let subject_focus_args = if sf_enabled {
-                    let cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
-                    match decal_lab_core::subject::ensure_subject_mask_file(
-                        &cache_dir,
-                        &first_img,
-                        Some(&self.u2netp_model),
-                    ) {
-                        Ok((mask_path, cov)) => {
-                            let settings_map: serde_json::Map<String, Value> = ini_map
-                                .iter()
-                                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-                                .collect();
-                            let resolved = decal_lab_core::subject::resolve_subject_detail_values(
-                                sf_obj,
-                                &settings_map,
-                                Some(cov),
-                            );
-                            ini_map.insert("subjectFocusEnabled".to_string(), "true".to_string());
-                            ini_map.insert("subjectDetailMode".to_string(), resolved.mode.clone());
-                            ini_map.insert(
-                                "subjectDetail".to_string(),
-                                format!("{:.2}", resolved.subject_detail),
-                            );
-                            ini_map.insert(
-                                "bgDetail".to_string(),
-                                format!("{:.2}", resolved.bg_detail),
-                            );
-                            self.emit(
-                                "log",
-                                json!({
-                                    "line": format!(
-                                        "[subject] Active ({}): subject={:.2}x bg={:.2}x (ratio {:.2}x, cov {:.0}%, mask={})",
-                                        resolved.mode,
-                                        resolved.subject_detail,
-                                        resolved.bg_detail,
-                                        resolved.ratio,
-                                        cov * 100.0,
-                                        mask_path.file_name().and_then(|s| s.to_str()).unwrap_or("mask.png")
-                                    )
-                                }),
-                                ctx,
-                            );
-                            Some(decal_lab_core::runner::SubjectFocusArgs {
-                                mask_path,
-                                subject_detail: resolved.subject_detail as f32,
-                                bg_detail: resolved.bg_detail as f32,
-                            })
-                        }
-                        Err(e) => {
-                            ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
-                            self.emit(
-                                "log",
-                                json!({
-                                    "line": format!("[subject] Warning: mask unavailable ({e}); running without subject focus")
-                                }),
-                                ctx,
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
-                    None
-                };
-
-                let _ = decal_lab_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
-
-                let out_base = decal_lab_core::workspace::generator_json_output_base(
-                    &self.paths.output_dir(),
-                    &first_img,
-                    ini_map.get("preprocessMode").map(String::as_str),
-                );
-                let preview_path = decal_lab_core::workspace::generator_live_preview_path(
-                    &self.paths.output_dir(),
-                    &first_img,
-                );
-                let (ev_tx, ev_rx) = mpsc::channel();
-                let (cmd_tx, cmd_rx) = mpsc::channel();
-                if let Ok(mut slot) = self.engine_cmd_tx.lock() {
-                    *slot = Some(cmd_tx);
-                }
+                let out_dir = self.paths.output_dir();
+                let mask_cache_dir = self.paths.data_root.join("runtime").join("subject_masks");
+                let u2netp_model = self.u2netp_model.clone();
                 let cancel = Arc::clone(&self.cancel_flag);
                 let pause = Arc::clone(&self.pause_flag);
                 let running = Arc::clone(&self.generation_running);
@@ -889,25 +838,46 @@ impl NativeDispatcher {
                 let tx_ui = self.tx.clone();
                 let ctx_bg = ctx.clone();
 
-                let spawn_res = decal_lab_core::runner::spawn_engine(
-                    engine_exe,
-                    first_img,
-                    tmp_ini,
-                    out_base.clone(),
-                    preview_path,
-                    subject_focus_args,
-                    cancel,
-                    pause,
-                    cmd_rx,
-                    ev_tx,
-                );
-                if let Err(err) = spawn_res {
-                    if let Ok(mut slot) = self.engine_cmd_tx.lock() {
-                        *slot = None;
+                let prefs = decal_lab_core::prefs::load_ui_preferences(&self.paths.preferences_path());
+                let gpu_devices = decal_lab_core::gpu::list_gpu_devices(false);
+                let selected_gpu = decal_lab_core::gpu::find_device(&prefs.generator_gpu_device, &gpu_devices);
+                let mut gpu_env_overrides =
+                    decal_lab_core::gpu::device_env_overrides(selected_gpu, &gpu_devices);
+                let backend_pref: Option<String> = match selected_gpu {
+                    Some(dev) => {
+                        gpu_env_overrides.insert("DECAL_LAB_GPU_NAME".to_string(), dev.name.clone());
+                        gpu_env_overrides.insert("DECAL_LAB_GPU_VENDOR".to_string(), dev.vendor_kind.clone());
+                        let chosen_backend = if dev.vendor_kind == "nvidia" {
+                            "auto"
+                        } else {
+                            "opencl"
+                        };
+                        self.emit(
+                            "log",
+                            json!({
+                                "line": format!(
+                                    "[gpu] Using selected device: {} (backend={chosen_backend})",
+                                    dev.name
+                                )
+                            }),
+                            ctx,
+                        );
+                        Some(chosen_backend.to_string())
                     }
-                    self.generation_running.store(false, Ordering::SeqCst);
-                    self.respond_err(id, err, ctx);
-                    return id;
+                    None => Some("auto".to_string()),
+                };
+                if prefs.generator_parallel_jobs > 1 && queue.len() > 1 {
+                    self.emit(
+                        "log",
+                        json!({
+                            "line": format!(
+                                "[queue] Native runner processing {} images sequentially (parallel_jobs={} requested).",
+                                queue.len(),
+                                prefs.generator_parallel_jobs
+                            )
+                        }),
+                        ctx,
+                    );
                 }
 
                 self.emit(
@@ -920,92 +890,230 @@ impl NativeDispatcher {
                     }),
                     ctx,
                 );
+
                 thread::spawn(move || {
-                    for ev in ev_rx {
-                        match ev {
-                            RunnerEvent::Log(line) => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "log".to_string(),
-                                    payload: json!({ "line": line }),
-                                });
-                            }
-                            RunnerEvent::Progress { percent, text } => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "progress".to_string(),
-                                    payload: json!({ "percent": percent, "text": text }),
-                                });
-                            }
-                            RunnerEvent::Preview(path) => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "preview_updated".to_string(),
-                                    payload: json!({ "path": path.to_string_lossy() }),
-                                });
-                            }
-                            RunnerEvent::PausedJson(path) => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "paused_json_updated".to_string(),
-                                    payload: json!({ "path": path.to_string_lossy() }),
-                                });
-                            }
-                            RunnerEvent::Paused => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "status".to_string(),
-                                    payload: json!({
-                                        "label": "Paused",
-                                        "state": "paused",
-                                        "generation_running": true,
-                                        "generation_paused": true,
-                                    }),
-                                });
-                            }
-                            RunnerEvent::Resumed => {
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "status".to_string(),
-                                    payload: json!({
-                                        "label": "Running",
-                                        "state": "running",
-                                        "generation_running": true,
-                                        "generation_paused": false,
-                                    }),
-                                });
-                            }
-                            RunnerEvent::Finished { ok, message } => {
-                                running.store(false, Ordering::SeqCst);
-                                if let Ok(mut slot) = cmd_slot.lock() {
-                                    *slot = None;
-                                }
-                                let out_json = out_base.with_extension("json");
-                                if ok && out_json.is_file() {
-                                    let out_str = out_json.to_string_lossy().to_string();
-                                    let _ = tx_ui.send(BackendMsg::Event {
-                                        event: "outputs_updated".to_string(),
-                                        payload: json!({
-                                            "outputs": [{ "path": out_str }],
-                                            "show_preview": true,
-                                        }),
-                                    });
+                    let total_jobs = queue.len();
+                    let mut all_ok = true;
+                    let mut last_message = "Ready".to_string();
+                    let mut produced_outputs: Vec<Value> = Vec::new();
+
+                    for (idx, img_path) in queue.into_iter().enumerate() {
+                        if cancel.load(Ordering::SeqCst) {
+                            all_ok = false;
+                            last_message = "Stopped".to_string();
+                            break;
+                        }
+                        if total_jobs > 1 {
+                            let fname = img_path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("image");
+                            let _ = tx_ui.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({
+                                    "line": format!("[queue] ({}/{}) Starting {fname}", idx + 1, total_jobs)
+                                }),
+                            });
+                            ctx_bg.request_repaint();
+                        }
+
+                        let mut ini_map = base_ini_map.clone();
+                        let subject_focus_args = if sf_enabled {
+                            match decal_lab_core::subject::ensure_subject_mask_file(
+                                &mask_cache_dir,
+                                &img_path,
+                                Some(&u2netp_model),
+                            ) {
+                                Ok((mask_path, cov)) => {
+                                    let settings_map: serde_json::Map<String, Value> = ini_map
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                                        .collect();
+                                    let resolved = decal_lab_core::subject::resolve_subject_detail_values(
+                                        sf_obj.as_ref(),
+                                        &settings_map,
+                                        Some(cov),
+                                    );
+                                    ini_map.insert("subjectFocusEnabled".to_string(), "true".to_string());
+                                    ini_map.insert("subjectDetailMode".to_string(), resolved.mode.clone());
+                                    ini_map.insert(
+                                        "subjectDetail".to_string(),
+                                        format!("{:.2}", resolved.subject_detail),
+                                    );
+                                    ini_map.insert(
+                                        "bgDetail".to_string(),
+                                        format!("{:.2}", resolved.bg_detail),
+                                    );
                                     let _ = tx_ui.send(BackendMsg::Event {
                                         event: "log".to_string(),
-                                        payload: json!({ "line": format!("[output] {}", out_json.display()) }),
+                                        payload: json!({
+                                            "line": format!(
+                                                "[subject] Active ({}): subject={:.2}x bg={:.2}x (ratio {:.2}x, cov {:.0}%, mask={})",
+                                                resolved.mode,
+                                                resolved.subject_detail,
+                                                resolved.bg_detail,
+                                                resolved.ratio,
+                                                cov * 100.0,
+                                                mask_path.file_name().and_then(|s| s.to_str()).unwrap_or("mask.png")
+                                            )
+                                        }),
+                                    });
+                                    Some(decal_lab_core::runner::SubjectFocusArgs {
+                                        mask_path,
+                                        subject_detail: resolved.subject_detail as f32,
+                                        bg_detail: resolved.bg_detail as f32,
+                                    })
+                                }
+                                Err(e) => {
+                                    ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "log".to_string(),
+                                        payload: json!({
+                                            "line": format!("[subject] Warning: mask unavailable ({e}); running without subject focus")
+                                        }),
+                                    });
+                                    None
+                                }
+                            }
+                        } else {
+                            ini_map.insert("subjectFocusEnabled".to_string(), "false".to_string());
+                            None
+                        };
+
+                        let _ = decal_lab_core::presets::write_ini_atomic(&tmp_ini, &ini_map);
+                        let out_base = decal_lab_core::workspace::generator_json_output_base(
+                            &out_dir,
+                            &img_path,
+                            ini_map.get("preprocessMode").map(String::as_str),
+                        );
+                        let preview_path = decal_lab_core::workspace::generator_live_preview_path(
+                            &out_dir,
+                            &img_path,
+                        );
+                        let (ev_tx, ev_rx) = mpsc::channel();
+                        let (cmd_tx, cmd_rx) = mpsc::channel();
+                        if let Ok(mut slot) = cmd_slot.lock() {
+                            *slot = Some(cmd_tx);
+                        }
+
+                        let spawn_res = decal_lab_core::runner::spawn_engine(
+                            engine_exe.clone(),
+                            img_path,
+                            tmp_ini.clone(),
+                            out_base.clone(),
+                            preview_path,
+                            subject_focus_args,
+                            backend_pref.clone(),
+                            gpu_env_overrides.clone(),
+                            Arc::clone(&cancel),
+                            Arc::clone(&pause),
+                            cmd_rx,
+                            ev_tx,
+                        );
+                        if let Err(err) = spawn_res {
+                            if let Ok(mut slot) = cmd_slot.lock() {
+                                *slot = None;
+                            }
+                            all_ok = false;
+                            last_message = err;
+                            break;
+                        }
+
+                        for ev in ev_rx {
+                            match ev {
+                                RunnerEvent::Log(line) => {
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "log".to_string(),
+                                        payload: json!({ "line": line }),
                                     });
                                 }
-                                let _ = tx_ui.send(BackendMsg::Event {
-                                    event: "status".to_string(),
-                                    payload: json!({
-                                        "label": message,
-                                        "state": if ok { "done" } else { "failed" },
-                                        "generation_running": false,
-                                        "generation_paused": false,
-                                    }),
-                                });
+                                RunnerEvent::Progress { percent, text } => {
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "progress".to_string(),
+                                        payload: json!({ "percent": percent, "text": text }),
+                                    });
+                                }
+                                RunnerEvent::Preview(path) => {
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "preview_updated".to_string(),
+                                        payload: json!({ "path": path.to_string_lossy() }),
+                                    });
+                                }
+                                RunnerEvent::PausedJson(path) => {
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "paused_json_updated".to_string(),
+                                        payload: json!({ "path": path.to_string_lossy() }),
+                                    });
+                                }
+                                RunnerEvent::Paused => {
+                                    pause.store(true, Ordering::SeqCst);
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "status".to_string(),
+                                        payload: json!({
+                                            "label": "Paused",
+                                            "state": "paused",
+                                            "generation_running": true,
+                                            "generation_paused": true,
+                                        }),
+                                    });
+                                }
+                                RunnerEvent::Resumed => {
+                                    pause.store(false, Ordering::SeqCst);
+                                    let _ = tx_ui.send(BackendMsg::Event {
+                                        event: "status".to_string(),
+                                        payload: json!({
+                                            "label": "Running",
+                                            "state": "running",
+                                            "generation_running": true,
+                                            "generation_paused": false,
+                                        }),
+                                    });
+                                }
+                                RunnerEvent::Finished { ok, message } => {
+                                    if let Ok(mut slot) = cmd_slot.lock() {
+                                        *slot = None;
+                                    }
+                                    let out_json = out_base.with_extension("json");
+                                    if ok && out_json.is_file() {
+                                        let out_str = out_json.to_string_lossy().to_string();
+                                        produced_outputs.push(json!({ "path": out_str }));
+                                        let _ = tx_ui.send(BackendMsg::Event {
+                                            event: "outputs_updated".to_string(),
+                                            payload: json!({
+                                                "outputs": produced_outputs,
+                                                "show_preview": true,
+                                            }),
+                                        });
+                                        let _ = tx_ui.send(BackendMsg::Event {
+                                            event: "log".to_string(),
+                                            payload: json!({ "line": format!("[output] {}", out_json.display()) }),
+                                        });
+                                    }
+                                    if !ok {
+                                        all_ok = false;
+                                    }
+                                    last_message = message;
+                                }
                             }
+                            ctx_bg.request_repaint();
                         }
-                        ctx_bg.request_repaint();
                     }
+
                     running.store(false, Ordering::SeqCst);
+                    pause.store(false, Ordering::SeqCst);
                     if let Ok(mut slot) = cmd_slot.lock() {
                         *slot = None;
                     }
+                    let _ = tx_ui.send(BackendMsg::Event {
+                        event: "status".to_string(),
+                        payload: json!({
+                            "label": last_message,
+                            "state": if all_ok { "done" } else if cancel.load(Ordering::SeqCst) { "stopped" } else { "failed" },
+                            "generation_running": false,
+                            "generation_paused": false,
+                        }),
+                    });
+                    ctx_bg.request_repaint();
                 });
                 self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
             }
@@ -1021,14 +1129,13 @@ impl NativeDispatcher {
                         })
                         .unwrap_or(false);
                     if sent && self.generation_running.load(Ordering::SeqCst) {
-                        self.pause_flag.store(true, Ordering::SeqCst);
                         self.emit(
                             "status",
                             json!({
-                                "label": "Paused",
-                                "state": "paused",
+                                "label": "Pausing…",
+                                "state": "running",
                                 "generation_running": true,
-                                "generation_paused": true,
+                                "generation_paused": false,
                             }),
                             ctx,
                         );
@@ -1397,17 +1504,825 @@ impl NativeDispatcher {
                 });
                 self.respond_ok(id, json!({ "ok": true }), ctx);
             }
-            _ => {
+            "region_set_image" => {
+                let path_str = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let p = PathBuf::from(path_str);
+                if !p.is_file() {
+                    self.respond_err(id, format!("Region image not found: {}", p.display()), ctx);
+                } else {
+                    let val = {
+                        let mut rs = self.region_state.lock().unwrap_or_else(|e| e.into_inner());
+                        rs.set_image(p);
+                        rs.to_json_value()
+                    };
+                    self.emit("region_state", val.clone(), ctx);
+                    self.respond_ok(id, json!({ "ok": true, "path": path_str, "state": val }), ctx);
+                }
+            }
+            "region_restore_checkpoint" => {
+                let idx = args.get(0).and_then(Value::as_u64).unwrap_or(0) as usize;
+                let res = {
+                    let mut rs = self.region_state.lock().unwrap_or_else(|e| e.into_inner());
+                    let restored = rs.restore_checkpoint(idx).map(|_| ());
+                    restored.map(|_| rs.to_json_value())
+                };
+                match res {
+                    Ok(val) => {
+                        self.emit("region_state", val.clone(), ctx);
+                        self.respond_ok(id, json!({ "ok": true, "state": val }), ctx);
+                    }
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "region_save_result_json" => {
+                let dest = args.get(0).and_then(Value::as_str).unwrap_or("").trim();
+                let current_json = self.region_state.lock().unwrap_or_else(|e| e.into_inner()).current_json_path.clone();
+                match current_json {
+                    Some(src) if src.is_file() => {
+                        let target = if dest.is_empty() {
+                            self.paths.output_dir().join(src.file_name().unwrap_or_default())
+                        } else {
+                            PathBuf::from(dest)
+                        };
+                        if let Some(parent) = target.parent() {
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                self.respond_err(id, format!("Failed to create output dir: {e}"), ctx);
+                                return id;
+                            }
+                        }
+                        match std::fs::copy(&src, &target) {
+                            Ok(_) => self.respond_ok(id, json!({ "ok": true, "path": target.to_string_lossy() }), ctx),
+                            Err(e) => self.respond_err(id, format!("Failed to save region JSON: {e}"), ctx),
+                        }
+                    }
+                    _ => self.respond_err(id, "No region result JSON available yet.".to_string(), ctx),
+                }
+            }
+            "region_open_result_folder" | "open_full_shape_folder" | "text_open_output_folder" => {
+                let dir = self.paths.output_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = decal_lab_core::system::open_folder(&dir);
+                self.respond_ok(id, json!({ "ok": true, "path": dir.to_string_lossy() }), ctx);
+            }
+            "import_preset_file" => {
+                let src_str = args.get(0).and_then(Value::as_str).unwrap_or("").trim();
+                let src = PathBuf::from(src_str);
+                if !src.is_file() {
+                    self.respond_err(id, "Preset INI file not found.".to_string(), ctx);
+                } else {
+                    let dst_dir = self.paths.user_settings_dir();
+                    let _ = std::fs::create_dir_all(&dst_dir);
+                    let fname = src.file_name().unwrap_or_default();
+                    let dst = dst_dir.join(fname);
+                    match std::fs::copy(&src, &dst) {
+                        Ok(_) => {
+                            let settings = self.serialized_settings();
+                            self.respond_ok(id, json!({ "ok": true, "settings": settings }), ctx);
+                        }
+                        Err(e) => self.respond_err(id, format!("Failed to import preset: {e}"), ctx),
+                    }
+                }
+            }
+            "use_generated_outputs" => {
+                let out_dir = self.paths.output_dir();
+                let mut added = 0usize;
+                if let Ok(entries) = std::fs::read_dir(&out_dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("json")).unwrap_or(false)
+                            && !self.json_files.contains(&p)
+                        {
+                            self.json_files.push(p);
+                            added += 1;
+                        }
+                    }
+                }
+                let payload = self.serialized_json_files();
+                self.emit("json_files_updated", payload.clone(), ctx);
+                self.respond_ok(id, json!({ "ok": true, "added": added, "json_files": payload["json_files"] }), ctx);
+            }
+            "get_preview" => {
+                let kind = args.get(0).and_then(Value::as_str).unwrap_or("image");
+                let path_str = args.get(1).and_then(Value::as_str).unwrap_or("");
+                let p = Path::new(path_str);
+                if !p.is_file() {
+                    self.respond_err(id, format!("Preview file not found: {path_str}"), ctx);
+                } else {
+                    self.respond_ok(id, json!({ "ok": true, "kind": kind, "path": path_str }), ctx);
+                }
+            }
+            "text_get_bootstrap" => {
+                let mut fonts: Vec<Value> = Vec::new();
+                #[cfg(windows)]
+                {
+                    let win_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+                    let fonts_dir = PathBuf::from(win_dir).join("Fonts");
+                    if let Ok(entries) = std::fs::read_dir(&fonts_dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            let is_font = p
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+                                .unwrap_or(false);
+                            if is_font {
+                                let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("font").to_string();
+                                fonts.push(json!({ "name": name, "label": name, "path": p.to_string_lossy() }));
+                            }
+                        }
+                    }
+                }
+                fonts.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
                 self.respond_ok(
                     id,
                     json!({
-                        "ok": false,
-                        "error": format!("'{method}' is not yet ported in the standalone Rust binary."),
+                        "ok": true,
+                        "scripts": [
+                            { "key": "universal", "label": "Universal" },
+                            { "key": "japanese", "label": "Japanese (Kana/Kanji)" },
+                            { "key": "chinese", "label": "Chinese (Hanzi)" },
+                            { "key": "korean", "label": "Korean (Hangul)" }
+                        ],
+                        "fonts": fonts,
+                        "presets": [
+                            { "id": "clean", "label": "Clean Solid" },
+                            { "id": "bold", "label": "Bold Racing" }
+                        ]
                     }),
+                    ctx,
+                );
+            }
+            "text_discover_fonts" => {
+                let mut fonts: Vec<Value> = Vec::new();
+                #[cfg(windows)]
+                {
+                    let win_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+                    let fonts_dir = PathBuf::from(win_dir).join("Fonts");
+                    if let Ok(entries) = std::fs::read_dir(&fonts_dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            let is_font = p
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+                                .unwrap_or(false);
+                            if is_font {
+                                let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("font").to_string();
+                                fonts.push(json!({ "name": name, "label": name, "path": p.to_string_lossy() }));
+                            }
+                        }
+                    }
+                }
+                fonts.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                self.respond_ok(id, json!({ "ok": true, "fonts": fonts }), ctx);
+            }
+            "text_check_coverage" => {
+                let txt = args
+                    .get(0)
+                    .and_then(|v| v.as_str().or_else(|| v.get("text").and_then(Value::as_str)))
+                    .unwrap_or("");
+                let font_path_str = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .or_else(|| args.get(0).and_then(|v| v.get("font_path").and_then(Value::as_str)))
+                    .unwrap_or("");
+                let scripts = decal_lab_core::text::detect_text_scripts(txt);
+                let est = decal_lab_core::text::estimate_text_layers(txt, 14);
+                let (ok, missing, message) = if !font_path_str.is_empty() && Path::new(font_path_str).is_file() {
+                    match decal_lab_core::text::check_font_coverage(txt, Path::new(font_path_str)) {
+                        Ok((all_ok, miss)) => {
+                            let msg = if all_ok {
+                                "All glyphs covered by selected font.".to_string()
+                            } else {
+                                let sample: String = miss.iter().take(12).collect();
+                                format!("{} missing glyph(s): {sample}", miss.len())
+                            };
+                            (all_ok, miss.into_iter().map(|c| c.to_string()).collect::<Vec<_>>(), msg)
+                        }
+                        Err(e) => (false, Vec::new(), e),
+                    }
+                } else {
+                    (true, Vec::new(), "No custom font selected; system fallback will be used.".to_string())
+                };
+                self.respond_ok(
+                    id,
+                    json!({
+                        "ok": ok,
+                        "message": message,
+                        "scripts": scripts,
+                        "missing": missing,
+                        "estimated_layers": est.estimated_layers,
+                        "over_fh6_limit": est.over_fh6_limit,
+                    }),
+                    ctx,
+                );
+            }
+            "text_random_benchmark" => {
+                let script = args.get(0).and_then(Value::as_str).unwrap_or("universal");
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let sample = decal_lab_core::text::random_benchmark_text(script, seed);
+                self.respond_ok(id, json!({ "ok": true, "text": sample, "script": script }), ctx);
+            }
+            "text_render_font_preview" => {
+                let txt = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let font_path_str = args.get(1).and_then(Value::as_str).unwrap_or("");
+                let font_size = args.get(2).and_then(Value::as_f64).unwrap_or(48.0) as f32;
+                let color = parse_rgba_arg(args.get(3));
+                let script = args.get(4).and_then(Value::as_str).unwrap_or("universal");
+                let fp = if font_path_str.is_empty() { None } else { Some(Path::new(font_path_str)) };
+                match decal_lab_core::text::render_text_png_data_url(txt, fp, script, font_size, color) {
+                    Ok(data_url) => {
+                        self.respond_ok(id, json!({ "ok": true, "data_url": data_url }), ctx);
+                    }
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "text_generate_typed" => {
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let txt = payload.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                let font_path_str = payload.get("font_path").and_then(Value::as_str).unwrap_or("").to_string();
+                let script = payload.get("script").and_then(Value::as_str).unwrap_or("universal").to_string();
+                let color = parse_rgba_arg(payload.get("color"));
+                if txt.trim().is_empty() {
+                    self.respond_err(id, "Enter some text before generating.".to_string(), ctx);
+                    return id;
+                }
+                let out_dir = self.paths.output_dir().join("text_vinyl");
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let out_path = out_dir.join(format!("text-{ts}.json"));
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                self.respond_ok(id, json!({ "ok": true, "queued": true }), ctx);
+                thread::spawn(move || {
+                    let fp = if font_path_str.is_empty() { None } else { Some(Path::new(&font_path_str)) };
+                    match decal_lab_core::text::generate_text_geometry_json(&txt, fp, &script, color, &out_path) {
+                        Ok((saved, count, preview_data_url)) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[text] generated {count} shapes -> {}", saved.display()) }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "text_json_done".to_string(),
+                                payload: json!({
+                                    "ok": true,
+                                    "path": saved.to_string_lossy(),
+                                    "count": count,
+                                    "preview_data_url": preview_data_url,
+                                }),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "text_json_done".to_string(),
+                                payload: json!({ "ok": false, "error": e }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "region_stop" => {
+                self.cancel_flag.store(true, Ordering::SeqCst);
+                self.pause_flag.store(false, Ordering::SeqCst);
+                if let Ok(slot) = self.engine_cmd_tx.lock() {
+                    if let Some(ref tx) = *slot {
+                        let _ = tx.send(decal_lab_core::runner::RunnerCommand::Stop);
+                    }
+                }
+                self.emit("log", json!({ "line": "[region] Stop requested…" }), ctx);
+                if !self.generation_running.load(Ordering::SeqCst) {
+                    let state_val = self.region_state.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                    self.emit("region_done", json!({ "ok": true, "message": "Stopped", "state": state_val }), ctx);
+                }
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
+            "region_start_first_pass" => {
+                let img_opt = self.region_state.lock().unwrap_or_else(|e| e.into_inner()).image_path.clone();
+                let Some(img_path) = img_opt else {
+                    self.respond_err(id, "Pick an image before starting First Pass.".to_string(), ctx);
+                    return id;
+                };
+                if self.generation_running.swap(true, Ordering::SeqCst) {
+                    self.respond_err(id, "Another generation job is already running.".to_string(), ctx);
+                    return id;
+                }
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let profile_label = payload.get("profile_label").and_then(Value::as_str).unwrap_or("");
+                let ini_path = {
+                    let presets = embedded_assets::load_bundled_presets(&self.paths);
+                    let map = presets
+                        .iter()
+                        .find(|p| !profile_label.is_empty() && p.label == profile_label)
+                        .or_else(|| presets.first())
+                        .map(|p| p.values.clone())
+                        .unwrap_or_default();
+                    let p = self.paths.data_root.join("runtime").join("settings").join("_region_first_pass.ini");
+                    let _ = decal_lab_core::presets::write_ini_atomic(&p, &map);
+                    p
+                };
+
+                self.cancel_flag.store(false, Ordering::SeqCst);
+                self.pause_flag.store(false, Ordering::SeqCst);
+                let out_base = self.paths.output_dir().join("region_paint").join("first_pass");
+                let preview_path = self.paths.output_dir().join("region_paint").join("first_pass_preview.png");
+                if let Some(parent) = out_base.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let engine_exe = self.engine_exe.clone();
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                let cancel = self.cancel_flag.clone();
+                let pause = self.pause_flag.clone();
+                let running = self.generation_running.clone();
+                let cmd_slot = self.engine_cmd_tx.clone();
+                let rs_arc = self.region_state.clone();
+                let img_for_preview = img_path.clone();
+
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+                thread::spawn(move || {
+                    let (cmd_tx, cmd_rx) = mpsc::channel();
+                    let (evt_tx, evt_rx) = mpsc::channel();
+                    *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(cmd_tx);
+                    match decal_lab_core::runner::spawn_engine(
+                        engine_exe,
+                        img_path,
+                        ini_path,
+                        out_base.clone(),
+                        preview_path,
+                        None,
+                        Some("auto".to_string()),
+                        std::collections::HashMap::new(),
+                        cancel,
+                        pause,
+                        cmd_rx,
+                        evt_tx,
+                    ) {
+                        Ok(handle) => {
+                            let mut finished_ok = false;
+                            while let Ok(evt) = evt_rx.recv() {
+                                match evt {
+                                    RunnerEvent::Log(line) => {
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "log".to_string(),
+                                            payload: json!({ "line": format!("[region] {line}") }),
+                                        });
+                                    }
+                                    RunnerEvent::Progress { percent, text } => {
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "progress".to_string(),
+                                            payload: json!({ "percent": percent, "text": text }),
+                                        });
+                                    }
+                                    RunnerEvent::Preview(p) => {
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "region_preview".to_string(),
+                                            payload: json!({ "path": p.to_string_lossy() }),
+                                        });
+                                    }
+                                    RunnerEvent::Finished { ok, message } => {
+                                        finished_ok = ok;
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "log".to_string(),
+                                            payload: json!({ "line": format!("[region] {message}") }),
+                                        });
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                                ctx_clone.request_repaint();
+                            }
+                            let _ = handle.join();
+                            *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            running.store(false, Ordering::SeqCst);
+                            let json_path = out_base.with_extension("json");
+                            if finished_ok && json_path.is_file() {
+                                let layers = decal_lab_core::geometry::drawable_shape_count(&json_path);
+                                let state_val = {
+                                    let mut rs = rs_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                    rs.push_checkpoint("First Pass".to_string(), json_path, Some(img_for_preview), layers);
+                                    rs.to_json_value()
+                                };
+                                let _ = tx.send(BackendMsg::Event {
+                                    event: "region_done".to_string(),
+                                    payload: json!({ "ok": true, "state": state_val }),
+                                });
+                            } else {
+                                let state_val = rs_arc.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                                let _ = tx.send(BackendMsg::Event {
+                                    event: "region_done".to_string(),
+                                    payload: json!({ "ok": false, "state": state_val }),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            running.store(false, Ordering::SeqCst);
+                            let state_val = rs_arc.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[region] {e}") }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "region_done".to_string(),
+                                payload: json!({ "ok": false, "error": e, "state": state_val }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "region_start_pass" => {
+                let (img_opt, base_json_opt, pass_num) = {
+                    let rs = self.region_state.lock().unwrap_or_else(|e| e.into_inner());
+                    (rs.image_path.clone(), rs.current_json_path.clone(), rs.checkpoints.len() + 1)
+                };
+                let (Some(img_path), Some(base_json)) = (img_opt, base_json_opt) else {
+                    self.respond_err(id, "Run First Pass before adding a Region Pass.".to_string(), ctx);
+                    return id;
+                };
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let pts: Vec<[f32; 2]> = payload
+                    .get("points")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                let a = p.as_array()?;
+                                Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32])
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let Some((nx, ny, nw, nh)) = decal_lab_core::region::polygon_normalized_bbox(&pts) else {
+                    self.respond_err(id, "Close a polygon with at least 3 vertices first.".to_string(), ctx);
+                    return id;
+                };
+                if self.generation_running.swap(true, Ordering::SeqCst) {
+                    self.respond_err(id, "Another generation job is already running.".to_string(), ctx);
+                    return id;
+                }
+                let profile_label = payload.get("profile_label").and_then(Value::as_str).unwrap_or("");
+                let pass_layers = payload
+                    .get("layers")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0);
+                let ini_path = {
+                    let presets = embedded_assets::load_bundled_presets(&self.paths);
+                    let mut map = presets
+                        .iter()
+                        .find(|p| !profile_label.is_empty() && p.label == profile_label)
+                        .or_else(|| presets.first())
+                        .map(|p| p.values.clone())
+                        .unwrap_or_default();
+                    if let Some(layers) = pass_layers {
+                        map.insert("stopAt".to_string(), layers.to_string());
+                        if let Some(save_at) = map.get("saveAt").cloned() {
+                            let filtered: Vec<String> = save_at
+                                .split(',')
+                                .filter_map(|s| s.trim().parse::<u64>().ok())
+                                .filter(|&n| n < layers)
+                                .map(|n| n.to_string())
+                                .collect();
+                            let mut checkpoints = filtered;
+                            checkpoints.push(layers.to_string());
+                            map.insert("saveAt".to_string(), checkpoints.join(","));
+                        } else {
+                            map.insert("saveAt".to_string(), layers.to_string());
+                        }
+                    }
+                    let p = self.paths.data_root.join("runtime").join("settings").join("_region_pass.ini");
+                    let _ = decal_lab_core::presets::write_ini_atomic(&p, &map);
+                    p
+                };
+                let reg_dir = self.paths.output_dir().join("region_paint");
+                let crop_png = reg_dir.join(format!("pass_{pass_num}_crop.png"));
+                let crop_box = match decal_lab_core::region::crop_normalized_region(&img_path, nx, ny, nw, nh, &crop_png) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.generation_running.store(false, Ordering::SeqCst);
+                        self.respond_err(id, e, ctx);
+                        return id;
+                    }
+                };
+                let out_base = reg_dir.join(format!("pass_{pass_num}_raw"));
+                let preview_path = reg_dir.join(format!("pass_{pass_num}_preview.png"));
+                let merged_json = reg_dir.join(format!("pass_{pass_num}_merged.json"));
+                self.cancel_flag.store(false, Ordering::SeqCst);
+                self.pause_flag.store(false, Ordering::SeqCst);
+                let engine_exe = self.engine_exe.clone();
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                let cancel = self.cancel_flag.clone();
+                let pause = self.pause_flag.clone();
+                let running = self.generation_running.clone();
+                let cmd_slot = self.engine_cmd_tx.clone();
+                let rs_arc = self.region_state.clone();
+
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+                thread::spawn(move || {
+                    let (cmd_tx, cmd_rx) = mpsc::channel();
+                    let (evt_tx, evt_rx) = mpsc::channel();
+                    *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(cmd_tx);
+                    match decal_lab_core::runner::spawn_engine(
+                        engine_exe,
+                        crop_png.clone(),
+                        ini_path,
+                        out_base.clone(),
+                        preview_path,
+                        None,
+                        Some("auto".to_string()),
+                        std::collections::HashMap::new(),
+                        cancel,
+                        pause,
+                        cmd_rx,
+                        evt_tx,
+                    ) {
+                        Ok(handle) => {
+                            let mut finished_ok = false;
+                            while let Ok(evt) = evt_rx.recv() {
+                                match evt {
+                                    RunnerEvent::Log(line) => {
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "log".to_string(),
+                                            payload: json!({ "line": format!("[region pass {pass_num}] {line}") }),
+                                        });
+                                    }
+                                    RunnerEvent::Preview(p) => {
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "region_preview".to_string(),
+                                            payload: json!({ "path": p.to_string_lossy() }),
+                                        });
+                                    }
+                                    RunnerEvent::Finished { ok, .. } => {
+                                        finished_ok = ok;
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                                ctx_clone.request_repaint();
+                            }
+                            let _ = handle.join();
+                            *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            running.store(false, Ordering::SeqCst);
+                            let region_json = out_base.with_extension("json");
+                            if finished_ok && region_json.is_file() {
+                                match decal_lab_core::region::merge_region_shapes_into_json(
+                                    &base_json,
+                                    &region_json,
+                                    crop_box,
+                                    &merged_json,
+                                ) {
+                                    Ok(total_layers) => {
+                                        let state_val = {
+                                            let mut rs = rs_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                            rs.push_checkpoint(
+                                                format!("Pass {pass_num}"),
+                                                merged_json,
+                                                Some(crop_png),
+                                                total_layers,
+                                            );
+                                            rs.to_json_value()
+                                        };
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "region_done".to_string(),
+                                            payload: json!({ "ok": true, "state": state_val }),
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let state_val = rs_arc.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                                        let _ = tx.send(BackendMsg::Event {
+                                            event: "region_done".to_string(),
+                                            payload: json!({ "ok": false, "error": e, "state": state_val }),
+                                        });
+                                    }
+                                }
+                            } else {
+                                let state_val = rs_arc.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                                let _ = tx.send(BackendMsg::Event {
+                                    event: "region_done".to_string(),
+                                    payload: json!({ "ok": false, "state": state_val }),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            *cmd_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            running.store(false, Ordering::SeqCst);
+                            let state_val = rs_arc.lock().unwrap_or_else(|e| e.into_inner()).to_json_value();
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "region_done".to_string(),
+                                payload: json!({ "ok": false, "error": e, "state": state_val }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "start_auto_locate" => {
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let game = payload.get("game").and_then(Value::as_str).unwrap_or("fh6").to_string();
+                let pid_text = payload.get("pid_text").and_then(Value::as_str).unwrap_or("");
+                let Some(pid) = decal_lab_core::native_mem::parse_pid_from_text(pid_text) else {
+                    self.respond_err(id, "Select a valid running game process first.".to_string(), ctx);
+                    return id;
+                };
+                let layer_count = payload
+                    .get("layer_count")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()))
+                    .unwrap_or(0) as u32;
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+                thread::spawn(move || {
+                    match decal_lab_core::native_mem::locate_layer_table(pid, &game, layer_count) {
+                        Ok(loc) => {
+                            let c_addr = format!("0x{:x}", loc.count_address);
+                            let t_addr = format!("0x{:x}", loc.table_address);
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[auto-locate] found table={t_addr} count={c_addr} ({} layers)", loc.layer_count) }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "auto_locate_done".to_string(),
+                                payload: json!({
+                                    "ok": true,
+                                    "count_address": c_addr,
+                                    "table_address": t_addr,
+                                    "layer_count": loc.layer_count,
+                                }),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "auto_locate_done".to_string(),
+                                payload: json!({ "ok": false, "error": e }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "start_import" => {
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let game = payload.get("game").and_then(Value::as_str).unwrap_or("fh6").to_string();
+                let pid_text = payload.get("pid_text").and_then(Value::as_str).unwrap_or("");
+                let Some(pid) = decal_lab_core::native_mem::parse_pid_from_text(pid_text) else {
+                    self.respond_err(id, "Select a valid running game process first.".to_string(), ctx);
+                    return id;
+                };
+                let layer_count = payload
+                    .get("layer_count")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()))
+                    .unwrap_or(0) as u32;
+                let selected_json = payload.get("selected_json").and_then(Value::as_str).unwrap_or("");
+                let json_path = if !selected_json.is_empty() {
+                    PathBuf::from(selected_json)
+                } else if let Some(first) = self.json_files.first() {
+                    first.clone()
+                } else {
+                    self.respond_err(id, "Add or select a geometry JSON file first.".to_string(), ctx);
+                    return id;
+                };
+                let count_addr = payload.get("count_address").and_then(Value::as_str).and_then(decal_lab_core::native_mem::parse_hex_addr);
+                let table_addr = payload.get("table_address").and_then(Value::as_str).and_then(decal_lab_core::native_mem::parse_hex_addr);
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+                thread::spawn(move || {
+                    match decal_lab_core::native_mem::import_json_into_fh6_layer_table(
+                        pid,
+                        &game,
+                        layer_count,
+                        &json_path,
+                        count_addr,
+                        table_addr,
+                    ) {
+                        Ok(written) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[import] wrote {written} layer(s) into {game} (PID {pid}).") }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "status".to_string(),
+                                payload: json!({ "label": format!("Imported {written} layers"), "state": "idle" }),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[import] {e}") }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "status".to_string(),
+                                payload: json!({ "label": "Import failed", "state": "failed" }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "start_full_shape_export" => {
+                let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
+                let pid_text = payload.get("pid_text").and_then(Value::as_str).unwrap_or("");
+                let Some(pid) = decal_lab_core::native_mem::parse_pid_from_text(pid_text) else {
+                    self.respond_err(id, "Select a valid running game process first.".to_string(), ctx);
+                    return id;
+                };
+                let layer_count = payload
+                    .get("layer_count")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse::<u64>().ok()))
+                    .unwrap_or(0) as u32;
+                let out_path_str = payload.get("output_path").and_then(Value::as_str).unwrap_or("");
+                let out_path = if out_path_str.is_empty() {
+                    self.paths.output_dir().join("full_shape").join(format!("fh6-export-{layer_count}.json"))
+                } else {
+                    PathBuf::from(out_path_str)
+                };
+                let tx = self.tx.clone();
+                let ctx_clone = ctx.clone();
+                let last_exp = self.last_exported_json.clone();
+                self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
+                thread::spawn(move || {
+                    match decal_lab_core::native_mem::export_fh6_layer_table_to_json(pid, "fh6", layer_count, &out_path) {
+                        Ok(count) => {
+                            *last_exp.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_path.clone());
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "log".to_string(),
+                                payload: json!({ "line": format!("[export] exported {count} shapes to {}", out_path.display()) }),
+                            });
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "export_done".to_string(),
+                                payload: json!({
+                                    "ok": true,
+                                    "path": out_path.to_string_lossy(),
+                                    "count": count,
+                                }),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BackendMsg::Event {
+                                event: "export_done".to_string(),
+                                payload: json!({ "ok": false, "error": e }),
+                            });
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+            "export_full_shape_report" => {
+                let save_str = args.get(0).and_then(Value::as_str).unwrap_or("").trim();
+                let out_path = if save_str.is_empty() {
+                    self.paths.output_dir().join("full_shape").join("decal-lab-full-shape-report.zip")
+                } else {
+                    PathBuf::from(save_str)
+                };
+                let last_json = self.last_exported_json.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let summary = serde_json::to_vec_pretty(&json!({
+                    "app": "Decal Lab",
+                    "version": decal_lab_core::updater::APP_VERSION,
+                    "last_exported_json": last_json.as_ref().map(|p| p.to_string_lossy()),
+                    "output_dir": self.paths.output_dir().to_string_lossy(),
+                }))
+                .unwrap_or_default();
+                let mut entries: Vec<(&str, Vec<u8>)> = vec![("summary.json", summary)];
+                if let Some(p) = last_json {
+                    if let Ok(bytes) = std::fs::read(&p) {
+                        entries.push(("last_export.json", bytes));
+                    }
+                }
+                let borrowed: Vec<(&str, &[u8])> = entries.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+                match decal_lab_core::native_mem::write_simple_zip(&out_path, &borrowed) {
+                    Ok(()) => self.respond_ok(id, json!({ "ok": true, "path": out_path.to_string_lossy() }), ctx),
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            _ => {
+                self.respond_err(
+                    id,
+                    format!("'{method}' is not yet ported in the standalone Rust binary."),
                     ctx,
                 );
             }
         }
         id
     }
+}
+
+fn parse_rgba_arg(val: Option<&Value>) -> [u8; 4] {
+    if let Some(arr) = val.and_then(Value::as_array) {
+        if arr.len() >= 3 {
+            return [
+                arr[0].as_u64().unwrap_or(255) as u8,
+                arr[1].as_u64().unwrap_or(255) as u8,
+                arr[2].as_u64().unwrap_or(255) as u8,
+                arr.get(3).and_then(Value::as_u64).unwrap_or(255) as u8,
+            ];
+        }
+    }
+    [255, 255, 255, 255]
 }

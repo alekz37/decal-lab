@@ -184,9 +184,9 @@ impl ProcessMemory {
                 &mut written,
             )
         };
-        if ok == 0 {
+        if ok == 0 || written != data.len() {
             return Err(format!(
-                "Failed to write {} bytes to 0x{address:x} in process {}",
+                "Failed to write {} bytes (wrote {written}) to 0x{address:x} in process {}",
                 data.len(),
                 self.pid
             ));
@@ -249,5 +249,418 @@ mod tests {
         let buf = [0u8, 1, 0x12, 0x47, 0x9B, 0x13, 0x29, 0xD9, 0xA2, 0xB1, 9];
         assert_eq!(find_signature(&buf, KNOWN_LIVERY_SIGNATURE), Some(2));
         assert_eq!(find_signature(&buf, &[0xFF, 0xFE]), None);
+        assert_eq!(parse_pid_from_text("ForzaHorizon6.exe (PID 12345)"), Some(12345));
+        assert_eq!(parse_pid_from_text("4567"), Some(4567));
+        assert_eq!(parse_hex_addr("0x1A2B3C"), Some(0x1A2B3C));
     }
+
+    #[test]
+    fn writes_valid_uncompressed_zip_header() {
+        let dir = std::env::temp_dir().join("decal_lab_zip_test.zip");
+        write_simple_zip(&dir, &[("hello.txt", b"world")]).unwrap();
+        let data = std::fs::read(&dir).unwrap();
+        assert_eq!(&data[0..4], b"PK\x03\x04");
+        let _ = std::fs::remove_file(&dir);
+    }
+}
+
+pub const FULL_LAYER_SIZE: usize = 0x140;
+pub const GROUPED_SAFE_LAYER_SIZE: usize = 0xC0;
+pub const MIN_LAYER_DECODE_SIZE: usize = 0x7C;
+pub const TYPE_CODE_BASE: u32 = 0x100000;
+pub const GROUP_HEADER_READ_SIZE: usize = 0x300;
+pub const GROUP_COUNT_OFFSET: usize = 0x5A;
+pub const GROUP_TABLE_BEGIN_OFFSET: usize = 0x78;
+pub const GROUP_TABLE_END_OFFSET: usize = 0x80;
+pub const GROUP_TABLE_CAPACITY_OFFSET: usize = 0x88;
+
+/// Parse a numeric PID from UI strings such as `"ForzaHorizon6.exe (PID 1234)"` or `"1234"`.
+pub fn parse_pid_from_text(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    if let Ok(n) = trimmed.parse::<u32>() {
+        return (n > 0).then_some(n);
+    }
+    let mut digits = String::new();
+    let mut last = None;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            if let Ok(n) = digits.parse::<u32>() {
+                if n > 0 {
+                    last = Some(n);
+                }
+            }
+            digits.clear();
+        }
+    }
+    if !digits.is_empty() {
+        if let Ok(n) = digits.parse::<u32>() {
+            if n > 0 {
+                last = Some(n);
+            }
+        }
+    }
+    last
+}
+
+/// Parse a hex or decimal memory address string (e.g. `"0x7ff6..."`).
+pub fn parse_hex_addr(text: &str) -> Option<usize> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        usize::from_str_radix(hex, 16).ok().filter(|&v| v != 0)
+    } else if t.bytes().all(|b| b.is_ascii_digit()) {
+        t.parse::<usize>().ok().filter(|&v| v != 0)
+    } else {
+        usize::from_str_radix(t, 16).ok().filter(|&v| v != 0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LocatedLayerTable {
+    pub count_address: usize,
+    pub table_address: usize,
+    pub group_address: usize,
+    pub layer_count: u32,
+}
+
+#[cfg(windows)]
+pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<LocatedLayerTable, String> {
+    let profile = get_profile(game)?;
+    let mem = ProcessMemory::open(pid, false)?;
+    let base = mem.base_address()?;
+
+    for &(offset, size) in profile.scan_regions {
+        let scan_start = base.saturating_add(offset);
+        if let Some(hit_rel) = mem.scan_block(scan_start, size, known_sig(profile)) {
+            let sig_addr = scan_start.saturating_add(hit_rel);
+            let root = mem.dereference_pointer(sig_addr.saturating_add(profile.livery_root_pointer_offset));
+            if root == 0 {
+                continue;
+            }
+            let editor = mem.dereference_pointer(root.saturating_add(profile.editor_pointer_offset));
+            if editor == 0 {
+                continue;
+            }
+            let livery = mem.dereference_pointer(editor.saturating_add(profile.livery_pointer_offset));
+            if livery == 0 {
+                continue;
+            }
+            let group = mem.dereference_pointer(livery.saturating_add(profile.livery_group_offset));
+            if group == 0 {
+                continue;
+            }
+            let hdr = mem.read(group, GROUP_HEADER_READ_SIZE);
+            if hdr.len() < GROUP_TABLE_CAPACITY_OFFSET + 8 {
+                continue;
+            }
+            let count_u16 = u16::from_le_bytes([hdr[GROUP_COUNT_OFFSET], hdr[GROUP_COUNT_OFFSET + 1]]) as u32;
+            let table_begin = u64::from_le_bytes(hdr[GROUP_TABLE_BEGIN_OFFSET..GROUP_TABLE_BEGIN_OFFSET + 8].try_into().unwrap()) as usize;
+            if table_begin != 0 && (layer_count == 0 || count_u16 == layer_count) {
+                return Ok(LocatedLayerTable {
+                    count_address: group.saturating_add(GROUP_COUNT_OFFSET),
+                    table_address: table_begin,
+                    group_address: group,
+                    layer_count: count_u16,
+                });
+            }
+        }
+    }
+
+    Err(format!(
+        "Could not locate {} layer table with {layer_count} layers in PID {pid}. \
+Make sure you are inside the vinyl group editor with the group ungrouped and run Decal Lab as Administrator if access is denied.",
+        profile.label
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn locate_layer_table(_pid: u32, _game: &str, _layer_count: u32) -> Result<LocatedLayerTable, String> {
+    Err("Memory scanning is only supported on Windows.".to_string())
+}
+
+fn known_sig(profile: &GameProfile) -> &'static [u8] {
+    profile.signature_patterns.first().copied().unwrap_or(KNOWN_LIVERY_SIGNATURE)
+}
+
+#[cfg(windows)]
+pub fn export_fh6_layer_table_to_json(
+    pid: u32,
+    game: &str,
+    layer_count: u32,
+    out_path: &std::path::Path,
+) -> Result<usize, String> {
+    use serde_json::json;
+
+    if layer_count == 0 {
+        return Err("Layer count must be greater than 0.".to_string());
+    }
+    let profile = get_profile(game)?;
+    let located = locate_layer_table(pid, game, layer_count)?;
+    let mem = ProcessMemory::open(pid, false)?;
+
+    let mut shapes = Vec::with_capacity(layer_count as usize);
+    for idx in 0..layer_count as usize {
+        let Some(entry_addr) = idx.checked_mul(8).and_then(|off| located.table_address.checked_add(off)) else {
+            continue;
+        };
+        let ptr = mem.dereference_pointer(entry_addr);
+        if ptr == 0 {
+            continue;
+        }
+        let raw = {
+            let full = mem.read(ptr, FULL_LAYER_SIZE);
+            if full.len() >= MIN_LAYER_DECODE_SIZE {
+                full
+            } else {
+                mem.read(ptr, GROUPED_SAFE_LAYER_SIZE)
+            }
+        };
+        let min_required = MIN_LAYER_DECODE_SIZE
+            .max(profile.layer_position_offset + 8)
+            .max(profile.layer_scale_offset + 8)
+            .max(profile.layer_rotation_offset + 4)
+            .max(profile.layer_color_offset + 4)
+            .max(profile.layer_shape_id_offset + 2);
+        if raw.len() < min_required {
+            continue;
+        }
+        let px = f32::from_le_bytes(raw[profile.layer_position_offset..profile.layer_position_offset + 4].try_into().unwrap());
+        let py = f32::from_le_bytes(raw[profile.layer_position_offset + 4..profile.layer_position_offset + 8].try_into().unwrap());
+        let sx = f32::from_le_bytes(raw[profile.layer_scale_offset..profile.layer_scale_offset + 4].try_into().unwrap());
+        let sy = f32::from_le_bytes(raw[profile.layer_scale_offset + 4..profile.layer_scale_offset + 8].try_into().unwrap());
+        let rot = f32::from_le_bytes(raw[profile.layer_rotation_offset..profile.layer_rotation_offset + 4].try_into().unwrap());
+        let c = &raw[profile.layer_color_offset..profile.layer_color_offset + 4];
+        let shape_byte = raw[profile.layer_shape_id_offset] as u32;
+        let shape_word = u16::from_le_bytes([raw[profile.layer_shape_id_offset], raw[profile.layer_shape_id_offset + 1]]) as u32;
+        let type_code = TYPE_CODE_BASE + shape_byte;
+
+        shapes.push(json!({
+            "type": type_code,
+            "shape_id_byte": shape_byte,
+            "shape_id_word": shape_word,
+            "data": [px, py, sx, sy, rot],
+            "color": [c[0], c[1], c[2], c[3]],
+        }));
+    }
+
+    let exported = shapes.len();
+    let payload = json!({
+        "format": "decal_lab_fh6_full_shape",
+        "game": profile.key,
+        "count": exported,
+        "requested_count": layer_count,
+        "group_address": format!("0x{:x}", located.group_address),
+        "table_address": format!("0x{:x}", located.table_address),
+        "shapes": shapes,
+    });
+
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("Failed to serialize export JSON: {e}"))?;
+    std::fs::write(out_path, text)
+        .map_err(|e| format!("Failed to write export JSON '{}': {e}", out_path.display()))?;
+    Ok(exported)
+}
+
+#[cfg(not(windows))]
+pub fn export_fh6_layer_table_to_json(
+    _pid: u32,
+    _game: &str,
+    _layer_count: u32,
+    _out_path: &std::path::Path,
+) -> Result<usize, String> {
+    Err("Forza layer export is only supported on Windows.".to_string())
+}
+
+#[cfg(windows)]
+pub fn import_json_into_fh6_layer_table(
+    pid: u32,
+    game: &str,
+    layer_count: u32,
+    json_path: &std::path::Path,
+    manual_count_addr: Option<usize>,
+    manual_table_addr: Option<usize>,
+) -> Result<usize, String> {
+    let profile = get_profile(game)?;
+    let raw_json = std::fs::read_to_string(json_path)
+        .map_err(|e| format!("Failed to read JSON '{}': {e}", json_path.display()))?;
+    let val: serde_json::Value = serde_json::from_str(&raw_json)
+        .map_err(|e| format!("Invalid geometry JSON '{}': {e}", json_path.display()))?;
+    let shapes = val
+        .get("shapes")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "JSON file does not contain a 'shapes' array.".to_string())?;
+
+    let table_addr = match manual_table_addr {
+        Some(a) => a,
+        None => locate_layer_table(pid, game, layer_count)?.table_address,
+    };
+    let _count_addr = manual_count_addr;
+
+    let mem = ProcessMemory::open(pid, true)?;
+    let write_count = shapes.len().min(layer_count as usize);
+
+    for (idx, shape) in shapes.iter().take(write_count).enumerate() {
+        let Some(entry_addr) = idx.checked_mul(8).and_then(|off| table_addr.checked_add(off)) else {
+            continue;
+        };
+        let ptr = mem.dereference_pointer(entry_addr);
+        if ptr == 0 {
+            continue;
+        }
+        let data = shape.get("data").and_then(serde_json::Value::as_array);
+        let color = shape.get("color").and_then(serde_json::Value::as_array);
+        let shape_type = shape.get("type").and_then(serde_json::Value::as_u64).unwrap_or(1) as u32;
+        let shape_byte = shape
+            .get("shape_id_byte")
+            .and_then(serde_json::Value::as_u64)
+            .map(|b| b as u8)
+            .unwrap_or_else(|| (shape_type.saturating_sub(TYPE_CODE_BASE)) as u8);
+
+        if let Some(d) = data {
+            let px = d.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let py = d.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let mut pos_bytes = [0u8; 8];
+            pos_bytes[0..4].copy_from_slice(&px.to_le_bytes());
+            pos_bytes[4..8].copy_from_slice(&py.to_le_bytes());
+            mem.write(ptr.saturating_add(profile.layer_position_offset), &pos_bytes)?;
+
+            if d.len() >= 4 {
+                let sx = d.get(2).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32;
+                let sy = d.get(3).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32;
+                let mut scale_bytes = [0u8; 8];
+                scale_bytes[0..4].copy_from_slice(&sx.to_le_bytes());
+                scale_bytes[4..8].copy_from_slice(&sy.to_le_bytes());
+                mem.write(ptr.saturating_add(profile.layer_scale_offset), &scale_bytes)?;
+            }
+            if let Some(rot) = d.get(4).and_then(serde_json::Value::as_f64) {
+                mem.write(ptr.saturating_add(profile.layer_rotation_offset), &(rot as f32).to_le_bytes())?;
+            }
+        }
+        if let Some(c) = color {
+            if c.len() >= 4 {
+                let rgba = [
+                    c[0].as_u64().unwrap_or(255) as u8,
+                    c[1].as_u64().unwrap_or(255) as u8,
+                    c[2].as_u64().unwrap_or(255) as u8,
+                    c[3].as_u64().unwrap_or(255) as u8,
+                ];
+                mem.write(ptr.saturating_add(profile.layer_color_offset), &rgba)?;
+            }
+        }
+        mem.write(ptr.saturating_add(profile.layer_shape_id_offset), &[shape_byte])?;
+    }
+
+    Ok(write_count)
+}
+
+#[cfg(not(windows))]
+pub fn import_json_into_fh6_layer_table(
+    _pid: u32,
+    _game: &str,
+    _layer_count: u32,
+    _json_path: &std::path::Path,
+    _manual_count_addr: Option<usize>,
+    _manual_table_addr: Option<usize>,
+) -> Result<usize, String> {
+    Err("Forza layer import is only supported on Windows.".to_string())
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320u32;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Write a standard uncompressed (STORE) ZIP archive with pure Rust (zero external zip crate).
+pub fn write_simple_zip(out_path: &std::path::Path, entries: &[(&str, &[u8])]) -> Result<(), String> {
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+    }
+    if entries.len() > u16::MAX as usize {
+        return Err(format!("Too many zip entries ({})", entries.len()));
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+
+    for &(name, data) in entries {
+        let name_bytes = name.as_bytes();
+        if name_bytes.len() > u16::MAX as usize {
+            return Err(format!("Zip entry name too long: {}", name_bytes.len()));
+        }
+        let size = u32::try_from(data.len())
+            .map_err(|_| format!("Zip entry '{}' exceeds 4 GiB ZIP32 limit", name))?;
+        let offset = u32::try_from(buf.len())
+            .map_err(|_| "Zip archive exceeds 4 GiB ZIP32 limit".to_string())?;
+        let crc = crc32_ieee(data);
+
+        // Local file header
+        buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes());  // flags
+        buf.extend_from_slice(&0u16.to_le_bytes());  // compression = STORE
+        buf.extend_from_slice(&0u16.to_le_bytes());  // mod time
+        buf.extend_from_slice(&0u16.to_le_bytes());  // mod date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+        buf.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());  // extra len
+        buf.extend_from_slice(name_bytes);
+        buf.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes());  // flags
+        central.extend_from_slice(&0u16.to_le_bytes());  // method = STORE
+        central.extend_from_slice(&0u16.to_le_bytes());  // mod time
+        central.extend_from_slice(&0u16.to_le_bytes());  // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());  // extra len
+        central.extend_from_slice(&0u16.to_le_bytes());  // comment len
+        central.extend_from_slice(&0u16.to_le_bytes());  // disk number
+        central.extend_from_slice(&0u16.to_le_bytes());  // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes());  // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = buf.len() as u32;
+    let cd_size = central.len() as u32;
+    buf.extend_from_slice(&central);
+
+    // End of central directory
+    buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // disk
+    buf.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&cd_size.to_le_bytes());
+    buf.extend_from_slice(&cd_offset.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    std::fs::write(out_path, buf)
+        .map_err(|e| format!("Failed to write zip '{}': {e}", out_path.display()))
 }

@@ -16,6 +16,7 @@ pub const RADIUS_SUBCARD: f32 = 12.0;
 pub const RADIUS_CONTROL: f32 = 10.0;
 pub const RADIUS_BTN_SM: f32 = 9.0;
 pub const RADIUS_BTN_LG: f32 = 12.0;
+#[allow(dead_code)]
 pub const RADIUS_PILL: f32 = 999.0;
 
 /// Shell and layout spacing.
@@ -76,7 +77,9 @@ pub struct Theme {
     pub amber: Color32,
     pub coral: Color32,
     pub coral_bg: Color32,
+    #[allow(dead_code)]
     pub coral_bg_hover: Color32,
+    #[allow(dead_code)]
     pub coral_bg_active: Color32,
     pub coral_border: Color32,
     pub coral_text: Color32,

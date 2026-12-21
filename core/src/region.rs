@@ -92,6 +92,124 @@ pub fn crop_normalized_region(
     Ok((cx, cy, cw, ch))
 }
 
+/// Compute normalized bounding box `(nx, ny, nw, nh)` of a polygon in `0.0..=1.0`.
+pub fn polygon_normalized_bbox(points: &[[f32; 2]]) -> Option<(f32, f32, f32, f32)> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mut min_x = 1.0f32;
+    let mut min_y = 1.0f32;
+    let mut max_x = 0.0f32;
+    let mut max_y = 0.0f32;
+    for &[x, y] in points {
+        let cx = x.clamp(0.0, 1.0);
+        let cy = y.clamp(0.0, 1.0);
+        min_x = min_x.min(cx);
+        min_y = min_y.min(cy);
+        max_x = max_x.max(cx);
+        max_y = max_y.max(cy);
+    }
+    let w = (max_x - min_x).max(0.01);
+    let h = (max_y - min_y).max(0.01);
+    Some((min_x, min_y, w.min(1.0 - min_x), h.min(1.0 - min_y)))
+}
+
+/// Merge shapes generated from a cropped region back into the base full-image geometry JSON.
+/// Translates each shape's `(x, y)` coordinates by `(crop_x, crop_y)` and updates layer totals.
+pub fn merge_region_shapes_into_json(
+    base_json: &Path,
+    region_json: &Path,
+    crop_box: (u32, u32, u32, u32),
+    out_json: &Path,
+) -> Result<usize, String> {
+    let base_raw = fs::read_to_string(base_json)
+        .map_err(|e| format!("Failed to read base JSON '{}': {e}", base_json.display()))?;
+    let region_raw = fs::read_to_string(region_json)
+        .map_err(|e| format!("Failed to read region JSON '{}': {e}", region_json.display()))?;
+
+    let mut base_val: Value = serde_json::from_str(&base_raw)
+        .map_err(|e| format!("Invalid base JSON: {e}"))?;
+    let region_val: Value = serde_json::from_str(&region_raw)
+        .map_err(|e| format!("Invalid region JSON: {e}"))?;
+
+    let region_shapes = region_val
+        .get("shapes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let (cx, cy, _, _) = crop_box;
+    let dx = cx as f64;
+    let dy = cy as f64;
+
+    let mut translated: Vec<Value> = Vec::with_capacity(region_shapes.len());
+    for mut s in region_shapes {
+        let stype = s.get("type").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(data) = s.get_mut("data").and_then(Value::as_array_mut) {
+            match stype {
+                1 | 2 | 16 | 32 | 64 | 65 | 66 | 67 | 68 | 69 => {
+                    if let Some(v) = data.get(0).and_then(Value::as_f64) {
+                        data[0] = json!(v + dx);
+                    }
+                    if let Some(v) = data.get(1).and_then(Value::as_f64) {
+                        data[1] = json!(v + dy);
+                    }
+                    if stype == 1 {
+                        if let Some(v) = data.get(2).and_then(Value::as_f64) {
+                            data[2] = json!(v + dx);
+                        }
+                        if let Some(v) = data.get(3).and_then(Value::as_f64) {
+                            data[3] = json!(v + dy);
+                        }
+                    }
+                }
+                4 => {
+                    for i in [0, 2, 4] {
+                        if let Some(v) = data.get(i).and_then(Value::as_f64) {
+                            data[i] = json!(v + dx);
+                        }
+                    }
+                    for i in [1, 3, 5] {
+                        if let Some(v) = data.get(i).and_then(Value::as_f64) {
+                            data[i] = json!(v + dy);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(v) = data.get(0).and_then(Value::as_f64) {
+                        data[0] = json!(v + dx);
+                    }
+                    if let Some(v) = data.get(1).and_then(Value::as_f64) {
+                        data[1] = json!(v + dy);
+                    }
+                }
+            }
+        }
+        translated.push(s);
+    }
+
+    let total_count = if let Some(arr) = base_val.get_mut("shapes").and_then(Value::as_array_mut) {
+        arr.extend(translated);
+        arr.len()
+    } else {
+        let count = translated.len();
+        if let Some(obj) = base_val.as_object_mut() {
+            obj.insert("shapes".to_string(), Value::Array(translated));
+        }
+        count
+    };
+
+    if let Some(parent) = out_json.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&base_val)
+        .map_err(|e| format!("Failed to serialize merged JSON: {e}"))?;
+    fs::write(out_json, text)
+        .map_err(|e| format!("Failed to write merged JSON '{}': {e}", out_json.display()))?;
+    Ok(total_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

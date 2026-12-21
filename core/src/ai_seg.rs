@@ -205,14 +205,19 @@ pub fn detect_subject_mask_birefnet(
     let outputs = sess
         .run(ort::inputs![input_name.as_str() => input_tensor])
         .map_err(|e| format!("BiRefNet inference failed: {e}"))?;
-    let (_, slice) = outputs[outputs.len() - 1]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| format!("BiRefNet output extraction failed: {e}"))?;
-
-    if slice.len() < plane {
-        return Err(format!("BiRefNet output too small: {} < {plane}", slice.len()));
+    let mut chosen_slice: Option<Vec<f32>> = None;
+    for idx in (0..outputs.len()).rev() {
+        if let Ok((_, s)) = outputs[idx].try_extract_tensor::<f32>() {
+            if s.len() >= plane {
+                chosen_slice = Some(s[..plane].to_vec());
+                break;
+            }
+        }
     }
-    let raw = &slice[..plane];
+    let raw_vec = chosen_slice.ok_or_else(|| {
+        "BiRefNet output missing f32 mask tensor (fp16-only output is not supported)".to_string()
+    })?;
+    let raw = raw_vec.as_slice();
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
     for &v in raw {
@@ -380,16 +385,35 @@ pub fn decode_edgesam_prompts(
         .map_err(|e| format!("EdgeSAM labels tensor error: {e}"))?;
 
     let input_names: Vec<String> = sess.inputs().iter().map(|i| i.name().to_string()).collect();
+    let mask_in_t = Tensor::from_array(([1usize, 1, 256, 256], vec![0.0f32; 256 * 256]))
+        .map_err(|e| format!("EdgeSAM mask_input tensor error: {e}"))?;
+    let has_mask_t = Tensor::from_array(([1usize], vec![0.0f32]))
+        .map_err(|e| format!("EdgeSAM has_mask_input tensor error: {e}"))?;
     let mut run_inputs: Vec<(String, ort::session::SessionInputValue<'_>)> = Vec::new();
+    let mut matched_emb = false;
+    let mut matched_coords = false;
+    let mut matched_labels = false;
     for name in &input_names {
         let lower = name.to_ascii_lowercase();
         if lower.contains("embed") {
             run_inputs.push((name.clone(), emb_t.view().into()));
+            matched_emb = true;
         } else if lower.contains("coord") {
             run_inputs.push((name.clone(), coords_t.view().into()));
+            matched_coords = true;
         } else if lower.contains("label") {
             run_inputs.push((name.clone(), labels_t.view().into()));
+            matched_labels = true;
+        } else if lower.contains("has_mask") {
+            run_inputs.push((name.clone(), has_mask_t.view().into()));
+        } else if lower.contains("mask_input") {
+            run_inputs.push((name.clone(), mask_in_t.view().into()));
         }
+    }
+    if !(matched_emb && matched_coords && matched_labels) {
+        return Err(format!(
+            "EdgeSAM decoder input mismatch (found inputs: {input_names:?})"
+        ));
     }
     let outputs = sess
         .run(run_inputs)
@@ -463,7 +487,10 @@ mod tests {
 
     #[test]
     fn inspect_and_smoke_test_downloaded_models() {
-        let models_dir = PathBuf::from(r"C:\Users\Alex\AppData\Local\decal-lab\runtime\models");
+        let base = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let models_dir = base.join("decal-lab").join("runtime").join("models");
         let (enc, dec) = edgesam_paths(&models_dir);
         let bi = birefnet_model_path(&models_dir);
         if enc.is_file() {

@@ -116,7 +116,8 @@ pub struct OpenClApi {
 }
 
 unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
-    let cname = CString::new(name).unwrap();
+    let cname = CString::new(name)
+        .map_err(|e| format!("invalid OpenCL symbol name '{name}': {e}"))?;
     let ptr = GetProcAddress(module, cname.as_ptr());
     if ptr.is_null() {
         return Err(format!("missing OpenCL symbol: {name}"));
@@ -125,7 +126,7 @@ unsafe fn load_sym<T>(module: *mut c_void, name: &str) -> Result<T, String> {
 }
 
 unsafe fn load_opt_sym<T>(module: *mut c_void, name: &str) -> Option<T> {
-    let cname = CString::new(name).unwrap();
+    let cname = CString::new(name).ok()?;
     let ptr = GetProcAddress(module, cname.as_ptr());
     if ptr.is_null() {
         None
@@ -136,7 +137,8 @@ unsafe fn load_opt_sym<T>(module: *mut c_void, name: &str) -> Option<T> {
 
 impl OpenClApi {
     pub fn load() -> Result<Self, String> {
-        let lib_name = CString::new("OpenCL.dll").unwrap();
+        let lib_name = CString::new("OpenCL.dll")
+            .map_err(|e| format!("invalid OpenCL.dll name: {e}"))?;
         let module = unsafe { LoadLibraryA(lib_name.as_ptr()) };
         if module.is_null() {
             return Err("OpenCL.dll could not be loaded. Update your GPU drivers.".to_string());
@@ -352,16 +354,46 @@ impl ClContext {
             return Err("No OpenCL GPU devices found.".to_string());
         }
 
+        let want_name = std::env::var("DECAL_LAB_GPU_NAME")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let want_vendor = std::env::var("DECAL_LAB_GPU_VENDOR")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+
         candidates.sort_by(|a, b| {
-            (b.is_gpu, b.is_discrete, b.vram_mb, b.compute_units).cmp(&(
-                a.is_gpu,
-                a.is_discrete,
-                a.vram_mb,
-                a.compute_units,
-            ))
+            let a_name_match = !want_name.is_empty()
+                && a.name.to_ascii_lowercase().contains(&want_name);
+            let b_name_match = !want_name.is_empty()
+                && b.name.to_ascii_lowercase().contains(&want_name);
+            let a_vendor_match = !want_vendor.is_empty()
+                && a.vendor.to_ascii_lowercase().contains(&want_vendor);
+            let b_vendor_match = !want_vendor.is_empty()
+                && b.vendor.to_ascii_lowercase().contains(&want_vendor);
+            (
+                b_name_match,
+                b_vendor_match,
+                b.is_gpu,
+                b.is_discrete,
+                b.vram_mb,
+                b.compute_units,
+            )
+                .cmp(&(
+                    a_name_match,
+                    a_vendor_match,
+                    a.is_gpu,
+                    a.is_discrete,
+                    a.vram_mb,
+                    a.compute_units,
+                ))
         });
 
-        let chosen = candidates.into_iter().next().unwrap();
+        let chosen = candidates
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No suitable OpenCL device found.".to_string())?;
         let mut err: cl_int = 0;
         let props: [isize; 3] = [CL_CONTEXT_PLATFORM, chosen.platform as isize, 0];
         let context = unsafe {
@@ -398,7 +430,8 @@ impl ClContext {
         } else {
             format!("-cl-fast-relaxed-math -cl-mad-enable {}", extra_opts.trim())
         };
-        let opts = CString::new(full_opts.as_str()).unwrap();
+        let opts = CString::new(full_opts.as_str())
+            .map_err(|e| format!("invalid OpenCL build options: {e}"))?;
         let cache_path = self.program_cache_path(source, &full_opts);
 
         if let Some(create_bin) = self.api.clCreateProgramWithBinary {
@@ -848,7 +881,8 @@ pub struct ClProgram<'a> {
 
 impl<'a> ClProgram<'a> {
     pub fn kernel(&self, name: &str) -> Result<ClKernel<'a>, String> {
-        let cname = CString::new(name).unwrap();
+        let cname = CString::new(name)
+            .map_err(|e| format!("invalid OpenCL kernel name '{name}': {e}"))?;
         let mut err: cl_int = 0;
         let kernel = unsafe { (self.ctx.api.clCreateKernel)(self.program, cname.as_ptr(), &mut err) };
         if err != CL_SUCCESS || kernel.is_null() {

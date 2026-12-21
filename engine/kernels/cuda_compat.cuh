@@ -76,7 +76,9 @@ static __device__ __forceinline__ float native_sqrt(float x) {
     return sqrtf(x);
 }
 static __device__ __forceinline__ float native_recip(float x) {
-    return __frcp_rn(x);
+    float y;
+    asm("rcp.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
 }
 static __device__ __forceinline__ float native_cos(float x) {
     return __cosf(x);

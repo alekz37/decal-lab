@@ -135,7 +135,7 @@ impl AppPaths {
 
 fn is_dev_checkout(dir: &Path) -> bool {
     dir.join("config").join("settings").is_dir()
-        || (dir.join("Cargo.toml").is_file() && dir.join("src").is_dir())
+        || (dir.join("Cargo.toml").is_file() && dir.join("core").is_dir() && dir.join("engine").is_dir())
 }
 
 fn find_dev_root(cwd: Option<&Path>, exe: Option<&Path>) -> Option<PathBuf> {

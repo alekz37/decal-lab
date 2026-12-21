@@ -35,7 +35,12 @@ impl GpuDevice {
     pub fn label(&self) -> String {
         let mut details = Vec::new();
         if self.memory_mb > 0 {
-            details.push(format!("{:.0} GB", self.memory_mb as f64 / 1024.0));
+            let gb = self.memory_mb as f64 / 1024.0;
+            if (gb - gb.round()).abs() < 0.05 {
+                details.push(format!("{:.0} GB", gb));
+            } else {
+                details.push(format!("{:.1} GB", gb));
+            }
         }
         if self.compute_units > 0 {
             details.push(format!("{} CU", self.compute_units));

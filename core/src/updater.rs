@@ -17,7 +17,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_DISPLAY_NAME: &str = "Decal Lab";
 pub const GITHUB_REPO: &str = "alekz37/decal-lab";
 pub const RELEASES_URL: &str = "https://github.com/alekz37/decal-lab/releases";
@@ -42,6 +42,9 @@ impl SemVer {
         let major = parts.next()?.parse().ok()?;
         let minor = parts.next().unwrap_or("0").parse().ok()?;
         let patch = parts.next().unwrap_or("0").parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
         Some(Self { major, minor, patch })
     }
 }
@@ -146,7 +149,10 @@ pub fn parse_latest_release_json(raw: &str) -> Result<ReleaseInfo, String> {
             asset_url = asset
                 .get("browser_download_url")
                 .and_then(serde_json::Value::as_str)
-                .filter(|u| u.starts_with("https://"))
+                .filter(|u| {
+                    u.starts_with("https://github.com/")
+                        || u.starts_with("https://objects.githubusercontent.com/")
+                })
                 .map(str::to_string);
             asset_size = asset
                 .get("size")
@@ -171,6 +177,7 @@ pub fn check_latest_release() -> Result<ReleaseInfo, String> {
     let output = new_silent_command("curl.exe")
         .args([
             "-sSL",
+            "--fail",
             "--max-time",
             "15",
             "-H",
@@ -203,8 +210,14 @@ pub fn download_update_exe(
     expected_size: u64,
     on_progress: impl Fn(f32),
 ) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("Refusing to download update over non-HTTPS URL".to_string());
+    if !url.starts_with("https://github.com/")
+        && !url.starts_with("https://objects.githubusercontent.com/")
+    {
+        return Err("Refusing to download update from untrusted URL".to_string());
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create update dir '{}': {e}", parent.display()))?;
     }
     let _ = std::fs::remove_file(dest);
     let ua = format!("Decal-Lab/{APP_VERSION}");
@@ -270,20 +283,33 @@ pub fn verify_pe_exe(path: &Path) -> Result<(), String> {
     if &header != b"MZ" {
         return Err("Downloaded file is not a valid Windows executable".to_string());
     }
+    // Note: cryptographic signature / SHA-256 verification should be checked when release checksums are provided.
+    if meta.len() > 2 * 1024 * 1024 * 1024 {
+        return Err("Downloaded update file is unexpectedly large".to_string());
+    }
     Ok(())
 }
 
 /// Launch a detached helper script that waits for this process to exit, replaces `target_exe`
 /// with `staged_exe`, restarts the updated executable, and cleans itself up.
 #[cfg(windows)]
+fn escape_batch_value(val: &str) -> Result<String, String> {
+    if val.chars().any(|c| matches!(c, '\r' | '\n' | '"')) {
+        return Err("Update path contains unsupported characters".to_string());
+    }
+    Ok(val.replace('%', "%%"))
+}
+
+#[cfg(windows)]
 pub fn spawn_replace_and_restart(staged_exe: &Path, target_exe: &Path) -> Result<(), String> {
     let pid = std::process::id();
     let script_path = std::env::temp_dir().join(format!("decal-lab-apply-update-{pid}.cmd"));
-    let staged = staged_exe.to_string_lossy();
-    let target = target_exe.to_string_lossy();
+    let staged = escape_batch_value(&staged_exe.to_string_lossy())?;
+    let target = escape_batch_value(&target_exe.to_string_lossy())?;
 
     let script = format!(
         "@echo off\r\n\
+setlocal DisableDelayedExpansion\r\n\
 set \"PID={pid}\"\r\n\
 set \"SRC={staged}\"\r\n\
 set \"DST={target}\"\r\n\
@@ -294,8 +320,10 @@ if not errorlevel 1 (\r\n\
   goto waitloop\r\n\
 )\r\n\
 copy /Y \"%SRC%\" \"%DST%\" >NUL\r\n\
+if errorlevel 1 goto cleanup\r\n\
 del /F /Q \"%SRC%\" >NUL 2>&1\r\n\
 start \"\" \"%DST%\"\r\n\
+:cleanup\r\n\
 del /F /Q \"%~f0\" >NUL 2>&1\r\n"
     );
 

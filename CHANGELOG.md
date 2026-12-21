@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.1.1 / 2026-12-21
+
+- **Neural Subject Segmentation & Detail Balance (`core`, `ui`, `engine`)**
+  - Added on-demand ONNX Runtime neural segmentation (`core/src/ai_seg.rs`, `ort` 2.0.0-rc) with **BiRefNet_lite** (`512×512`) automatic subject detection and **EdgeSAM 3X** interactive point/box segmentation with cached `[1, 256, 64, 64]` embeddings.
+  - Added automatic fallback chain (`BiRefNet_lite` → `u2netp.onnx` → native CV), mask cache suffix `.birefnet_v3.mask.png`, and 2-pass separable box-blur feathering (`apply_feather`).
+  - Wired `subject_focus` (`-subject-mask`, `-subject-detail`, `-bg-detail`) end-to-end from UI to `decal-lab-engine.exe` via `SubjectFocusArgs` and `build_engine_args()`.
+- **Edit Subject Selection Modal Overhaul (`ui`)**
+  - Overhauled `ui/src/modals/subject.rs` with EdgeSAM tools (`SamAdd`, `SamSub`, `SamBox`), Smart Brush (`SmartBrushAdd`, `SmartBrushSub`), Brush, Magic Wand, Rect, Ellipse, and Clear Points.
+  - Added view modes (`Tint`, `Edge`, `B/W`, `Cutout`), Original compare toggle, mask refinement ops (`Grow`, `Shrink`, `Close`, `Smooth`, `Largest`, `Fill Holes`, `Invert`, `All`, `Clear`), Reset View, zoom/pan (scroll wheel + Space/Middle drag), keyboard shortcuts (`Ctrl+Z/Y`, `[`/`]`, `0`, `Alt` flip `+/-`, `Escape`), custom vector icons, and hover tooltips.
+  - Added `BiRefNet` / `ONNX` / `Edited` / `CV` status badge and automatic `edgesam_prepare` trigger when opening the modal.
+- **Native Engine Performance, Pyramid & Pause/Resume (`engine`, `core`, `ui`)**
+  - Added `half4` **mip1** (`1/2`-res) and **mip2** (`1/4`-res) L2-resident pyramids while keeping full-res `float4` precision (`+55%` faster / `-35.4%` total on `2560×1440` Arc 140V; `2.83×` faster on `1800×1800` opaque).
+  - Added subgroup reductions/broadcasts (`cl_khr_subgroups`, `cl_intel_required_subgroup_size`), affine UV precomputation, `inv_nx` reciprocal fixup loops, and NVIDIA OpenCL tuning (`hc_wg_size=256`, `-cl-nv-opt-level=3`).
+  - Added cooperative `PauseController` on `stdin` with `RunnerCommand` (`Pause`/`Resume`/`Stop`), instant stop via `TerminateProcess`, pause-aware ETA, and 36×36 Pause/Play toggle in the UI.
+  - Raised log buffer cap from 500 to 5000 lines (`MAX_LOG_LINES`), added `DECAL_LAB_PROFILE` phase timing, and enabled `[profile.release] lto = "thin"`.
+- **CUDA Backend Scaffolding & Cross-Vendor Compatibility (`engine`)**
+  - Added `cuda_compat.cuh`, `cuda_ffi.rs`, and `gpu_backend.rs` abstraction with dual OpenCL/CUDA kernel compatibility (`DL_STATIC_INLINE`, PTX `rcp.approx.f32`).
+  - Hardened thread `join()` handling in `image_io.rs` and updated `opencl_ffi.rs` / `cuda_ffi.rs` / `main.rs`; rebuilt `bin/decal-lab-engine.exe`.
+- **Native Text Rendering, Region & FH6 Memory Improvements (`core`, `ui`)**
+  - Added native glyph rendering support (`ab_glyph = "0.2"`, `core/src/text.rs`), expanded `core/src/native_mem.rs` and `core/src/region.rs`, and updated `ui/src/native_dispatch.rs`, `ui/src/app.rs`, `ui/src/tabs/draw.rs`, `ui/src/modals/ingame_preview.rs`, `ui/src/json_renderer.rs`, `ui/src/image_util.rs`, `ui/src/rpc.rs`, `ui/src/theme.rs`, and `ui/src/widgets.rs`.
+- **Updater, Preferences, Paths & Documentation (`core`, `docs`)**
+  - Hardened `core/src/prefs.rs` sanitization (parallel jobs cap `1..=64`, trimmed lowercase language, window size bounds), `core/src/updater.rs`, `core/src/gpu.rs` VRAM label formatting (decimal GB when non-integer), and `core/src/paths.rs` `is_dev_checkout` detection.
+  - Added `logs/` to `.gitignore`, refreshed README highlights and screenshots, and updated `graphify-out/` knowledge graph.
+
 ## v2.0.6 / 2026-12-19
 
 - **Turbo OpenCL Engine (`forza-painter-turbo`)**
