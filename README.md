@@ -77,11 +77,6 @@ cargo build --release --workspace
 Copy-Item target\release\decal-lab-engine.exe bin\decal-lab-engine.exe -Force
 ```
 
-### Run
-```powershell
-.\target\release\decal-lab-ui.exe
-```
-
 ### Test
 ```powershell
 cargo test --workspace
