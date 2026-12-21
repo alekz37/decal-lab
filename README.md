@@ -17,7 +17,7 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/decal-lab-app.png" alt="Decal Lab — Main Interface" width="100%" />
+  <img src="docs/screenshots/decal-lab-app.png" alt="Decal Lab — Main Interface (Auto GPU)" width="100%" />
 </p>
 
 ## Features
