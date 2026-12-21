@@ -35,7 +35,8 @@ __kernel void hill_climb_step(
     __global GpuShape *mutants_out,
     int shape_mode,
     int enable_gradients,
-    int enable_skew
+    int enable_skew,
+    int has_transparency
 ) {
     int g = get_group_id(0);
     int seed_idx = g / mutations_per_seed;
@@ -46,11 +47,11 @@ __kernel void hill_climb_step(
 
     __local int l_cx, l_cy, l_w, l_h, l_rot, l_alpha, l_shape_type;
     __local int l_bx0, l_by0, l_bx1, l_by1, l_stride, l_nx, l_scount;
-    __local float l_wp, l_hp, l_sn, l_cs, l_skew;
+    __local float l_dudx, l_dudy, l_u0, l_dvdx, l_dvdy, l_v0, l_sn, l_cs, l_skew;
     __local float l_opt_r, l_opt_g, l_opt_b;
-    __local float3 l_opaque_lab, l_ref_lab;
+    __local float3 l_opaque_lab;
     __local int l_valid, l_fixed_color, l_coh;
-    __local float smem[12][EVAL_WG_SIZE];
+    __local float smem[12][HC_WG_SIZE];
 
     if (lid == 0) {
         GpuShape base = seeds[seed_idx];
@@ -333,7 +334,14 @@ __kernel void hill_climb_step(
         l_stride = stride;
         l_nx = nx;
         l_scount = nx * ny;
-        shape_params_from_wh(stype, ew, eh, &l_wp, &l_hp);
+        float dudx, dudy, u0, dvdx, dvdy, v0;
+        shape_affine_from_params(stype, cx, cy, ew, eh, sn, cs, skew, &dudx, &dudy, &u0, &dvdx, &dvdy, &v0);
+        l_dudx = dudx;
+        l_dudy = dudy;
+        l_u0 = u0;
+        l_dvdx = dvdx;
+        l_dvdy = dvdy;
+        l_v0 = v0;
         l_sn = sn;
         l_cs = cs;
         l_skew = skew;
@@ -341,52 +349,69 @@ __kernel void hill_climb_step(
         l_opt_r = fr;
         l_opt_g = fg;
         l_opt_b = fb;
-        l_ref_lab = target_lab[cy * img_w + cx].xyz;
+        if (fixed_color != 0 && al == 255 && !is_gradient_shape(stype)) {
+            l_opaque_lab = rgb255_to_oklab(fr, fg, fb);
+        }
     }
     barrier(CLK_LOCAL_MEM_FENCE);
 
     int scount = l_scount;
     int nx = l_nx;
+    float inv_nx = 1.0f / (float)nx;
     int stride = l_stride;
     int bx0 = l_bx0;
     int by0 = l_by0;
     int cx = l_cx;
     int cy = l_cy;
     int stype = l_shape_type;
-    float wp = l_wp;
-    float hp = l_hp;
-    float sn = l_sn;
-    float cs = l_cs;
-    float skew = l_skew;
-    float3 ref_lab = l_ref_lab;
+    float dudx = l_dudx, dudy = l_dudy, u0 = l_u0;
+    float dvdx = l_dvdx, dvdy = l_dvdy, v0 = l_v0;
 
-    // Pass 1: Oklab mean for opaque solids, exact sRGB-blend solver for semi-transparent/gradients
+    // Pass 1: Oklab mean for opaque solids, exact sRGB-blend solver for semi-transparent/gradients,
+    // and fused single-pass error evaluation when l_fixed_color == 1.
     float s_m2 = 0.0f;
     float s_md0 = 0.0f, s_md1 = 0.0f, s_md2 = 0.0f;
     float s_m2c0 = 0.0f, s_m2c1 = 0.0f, s_m2c2 = 0.0f;
     float s_e0 = 0.0f, s_cnt = 0.0f, s_trans_cnt = 0.0f, s_unpainted = 0.0f, s_px_cnt = 0.0f;
+    float s_e1_fused = 0.0f;
     bool solid_opaque = (l_alpha == 255 && !is_gradient_shape(stype));
+    bool fixed_col = (l_fixed_color != 0);
+    float af = (float)l_alpha * (1.0f / 255.0f);
+    float opt_r = l_opt_r;
+    float opt_g = l_opt_g;
+    float opt_b = l_opt_b;
+    float3 fixed_olab = l_opaque_lab;
 
     int off_s = stride >> 1;
-    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-        int gy = k / nx;
+    for (int k = lid; k < scount; k += HC_WG_SIZE) {
+        int gy = (int)((float)k * inv_nx);
         int gx = k - gy * nx;
+        while (gx >= nx) { gy++; gx -= nx; }
+        while (gx < 0) { gy--; gx += nx; }
         int px = min(l_bx1, bx0 + gx * stride + off_s);
         int py = min(l_by1, by0 + gy * stride + off_s);
-        float m = shape_mask_fh6(stype, px, py, cx, cy, wp, hp, sn, cs, skew);
+        float fpx = (float)px;
+        float fpy = (float)py;
+        float u = fma(fpx, dudx, fma(fpy, dudy, u0));
+        float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
+        float m = shape_mask_uv(stype, u, v);
         if (m > 0.0f) {
             int idx = py * img_w + px;
             float4 tl = target_lab[idx];
             if (tl.w > 0.0f) {
                 float w = tl.w;
-                float4 crgb = canvas_rgb[idx];
-                if (l_fixed_color == 0) {
-                    if (solid_opaque) {
+                if (solid_opaque) {
+                    if (!fixed_col) {
                         s_m2 += w;
                         s_md0 += w * tl.x;
                         s_md1 += w * tl.y;
                         s_md2 += w * tl.z;
                     } else {
+                        s_e1_fused += w * perceptual_energy(fixed_olab, tl.xyz);
+                    }
+                } else {
+                    float4 crgb = canvas_rgb[idx];
+                    if (!fixed_col) {
                         uchar4 trgba = target_rgba[idx];
                         float dr = (float)trgba.x - crgb.x;
                         float dg = (float)trgba.y - crgb.y;
@@ -400,11 +425,18 @@ __kernel void hill_climb_step(
                         s_m2c0 += wm2 * crgb.x;
                         s_m2c1 += wm2 * crgb.y;
                         s_m2c2 += wm2 * crgb.z;
+                    } else {
+                        float eff_a = af * m;
+                        float inv_a = 1.0f - eff_a;
+                        float nr = inv_a * crgb.x + eff_a * opt_r;
+                        float ng = inv_a * crgb.y + eff_a * opt_g;
+                        float nb = inv_a * crgb.z + eff_a * opt_b;
+                        s_e1_fused += w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tl.xyz);
                     }
+                    s_unpainted += w * max(0.0f, 1.0f - crgb.w);
                 }
                 s_e0 += canvas_lab[idx].w;
                 s_cnt += w;
-                s_unpainted += w * max(0.0f, 1.0f - crgb.w);
                 s_px_cnt += 1.0f;
             } else {
                 s_trans_cnt += (-tl.w) * (is_gradient_shape(stype) ? fmax(m, 0.45f) : m);
@@ -412,7 +444,7 @@ __kernel void hill_climb_step(
         }
     }
 
-    if (l_fixed_color == 0) {
+    if (!fixed_col) {
         smem[0][lid] = s_m2;
         smem[1][lid] = s_md0;
         smem[2][lid] = s_md1;
@@ -420,6 +452,8 @@ __kernel void hill_climb_step(
         smem[4][lid] = s_m2c0;
         smem[5][lid] = s_m2c1;
         smem[6][lid] = s_m2c2;
+    } else {
+        smem[0][lid] = s_e1_fused;
     }
     smem[7][lid] = s_e0;
     smem[8][lid] = s_cnt;
@@ -428,12 +462,14 @@ __kernel void hill_climb_step(
     smem[11][lid] = s_px_cnt;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+    for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
-            if (l_fixed_color == 0) {
+            if (!fixed_col) {
                 for (int c = 0; c < 7; ++c) {
                     smem[c][lid] += smem[c][lid + off];
                 }
+            } else {
+                smem[0][lid] += smem[0][lid + off];
             }
             smem[7][lid] += smem[7][lid + off];
             smem[8][lid] += smem[8][lid + off];
@@ -443,37 +479,21 @@ __kernel void hill_climb_step(
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    float tot_m2 = smem[0][0];
+    float tot_md0 = smem[1][0];
+    float tot_md1 = smem[2][0];
+    float tot_md2 = smem[3][0];
+    float tot_m2c0 = smem[4][0];
+    float tot_m2c1 = smem[5][0];
+    float tot_m2c2 = smem[6][0];
+    float tot_e0 = smem[7][0];
+    float tot_cnt = smem[8][0];
+    float tot_trans = smem[9][0];
+    float tot_unp = smem[10][0];
+    float tot_px = smem[11][0];
+    float tot_e1_fused = smem[0][0];
 
-    if (lid == 0) {
-        float cnt = smem[8][0];
-        float m2 = smem[0][0];
-        if (cnt < 1e-3f || (l_fixed_color == 0 && m2 < 1e-4f) || (stride > 1 && smem[11][0] < 4.0f)) {
-            l_valid = 0;
-        } else {
-            l_valid = 1;
-            if (l_fixed_color == 0) {
-                if (solid_opaque) {
-                    float3 s_lab = (float3)(smem[1][0], smem[2][0], smem[3][0]) / max(1e-5f, m2);
-                    float3 rgb = round(oklab_to_rgb255(s_lab));
-                    l_opt_r = quantize_channel(rgb.x, posterize_levels);
-                    l_opt_g = quantize_channel(rgb.y, posterize_levels);
-                    l_opt_b = quantize_channel(rgb.z, posterize_levels);
-                } else {
-                    float af = (float)l_alpha * (1.0f / 255.0f);
-                    float denom = max(1e-5f, af * m2);
-                    l_opt_r = quantize_channel((smem[1][0] + af * smem[4][0]) / denom, posterize_levels);
-                    l_opt_g = quantize_channel((smem[2][0] + af * smem[5][0]) / denom, posterize_levels);
-                    l_opt_b = quantize_channel((smem[3][0] + af * smem[6][0]) / denom, posterize_levels);
-                }
-            }
-            if (l_alpha == 255 && !is_gradient_shape(stype)) {
-                l_opaque_lab = rgb255_to_oklab(l_opt_r, l_opt_g, l_opt_b);
-            }
-        }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-
-    if (l_valid == 0) {
+    if (tot_cnt < 1e-3f || (!fixed_col && tot_m2 < 1e-4f) || (stride > 1 && tot_px < 4.0f)) {
         if (lid == 0) {
             GpuShape bad;
             bad.delta = 1e30f;
@@ -483,67 +503,101 @@ __kernel void hill_climb_step(
         return;
     }
 
-    float af = (float)l_alpha * (1.0f / 255.0f);
-    float opt_r = l_opt_r;
-    float opt_g = l_opt_g;
-    float opt_b = l_opt_b;
-    float e1 = 0.0f;
-
-    if (l_alpha == 255 && !is_gradient_shape(stype)) {
-        float3 olab = l_opaque_lab;
-        for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-            int gy = k / nx;
-            int gx = k - gy * nx;
-            int px = min(l_bx1, bx0 + gx * stride + off_s);
-            int py = min(l_by1, by0 + gy * stride + off_s);
-            if (shape_mask_fh6(stype, px, py, cx, cy, wp, hp, sn, cs, skew) > 0.0f) {
-                float4 tl = target_lab[py * img_w + px];
-                if (tl.w > 0.0f) {
-                    e1 += tl.w * perceptual_energy(olab, tl.xyz);
-                }
+    float tot_e1 = tot_e1_fused;
+    if (!fixed_col) {
+        if (lid == 0) {
+            if (solid_opaque) {
+                float3 s_lab = (float3)(tot_md0, tot_md1, tot_md2) / max(1e-5f, tot_m2);
+                float3 rgb = round(oklab_to_rgb255(s_lab));
+                l_opt_r = quantize_channel(rgb.x, posterize_levels);
+                l_opt_g = quantize_channel(rgb.y, posterize_levels);
+                l_opt_b = quantize_channel(rgb.z, posterize_levels);
+                l_opaque_lab = rgb255_to_oklab(l_opt_r, l_opt_g, l_opt_b);
+            } else {
+                float denom = max(1e-5f, af * tot_m2);
+                l_opt_r = quantize_channel((tot_md0 + af * tot_m2c0) / denom, posterize_levels);
+                l_opt_g = quantize_channel((tot_md1 + af * tot_m2c1) / denom, posterize_levels);
+                l_opt_b = quantize_channel((tot_md2 + af * tot_m2c2) / denom, posterize_levels);
             }
-        }
-    } else {
-        for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-            int gy = k / nx;
-            int gx = k - gy * nx;
-            int px = min(l_bx1, bx0 + gx * stride + off_s);
-            int py = min(l_by1, by0 + gy * stride + off_s);
-            float m = shape_mask_fh6(stype, px, py, cx, cy, wp, hp, sn, cs, skew);
-            if (m > 0.0f) {
-                int idx = py * img_w + px;
-                float4 tl = target_lab[idx];
-                if (tl.w > 0.0f) {
-                    float eff_a = af * m;
-                    float inv_a = 1.0f - eff_a;
-                    float4 crgb = canvas_rgb[idx];
-                    float nr = inv_a * crgb.x + eff_a * opt_r;
-                    float ng = inv_a * crgb.y + eff_a * opt_g;
-                    float nb = inv_a * crgb.z + eff_a * opt_b;
-                    e1 += tl.w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tl.xyz);
-                }
-            }
-        }
-    }
-
-    smem[0][lid] = e1;
-    barrier(CLK_LOCAL_MEM_FENCE);
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
-        if (lid < off) {
-            smem[0][lid] += smem[0][lid + off];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
+
+        opt_r = l_opt_r;
+        opt_g = l_opt_g;
+        opt_b = l_opt_b;
+        float e1 = 0.0f;
+
+        if (solid_opaque) {
+            float3 olab = l_opaque_lab;
+            for (int k = lid; k < scount; k += HC_WG_SIZE) {
+                int gy = (int)((float)k * inv_nx);
+                int gx = k - gy * nx;
+                while (gx >= nx) { gy++; gx -= nx; }
+                while (gx < 0) { gy--; gx += nx; }
+                int px = min(l_bx1, bx0 + gx * stride + off_s);
+                int py = min(l_by1, by0 + gy * stride + off_s);
+                float fpx = (float)px;
+                float fpy = (float)py;
+                float u = fma(fpx, dudx, fma(fpy, dudy, u0));
+                float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
+                if (shape_mask_uv(stype, u, v) > 0.0f) {
+                    float4 tl = target_lab[py * img_w + px];
+                    if (tl.w > 0.0f) {
+                        e1 += tl.w * perceptual_energy(olab, tl.xyz);
+                    }
+                }
+            }
+        } else {
+            for (int k = lid; k < scount; k += HC_WG_SIZE) {
+                int gy = (int)((float)k * inv_nx);
+                int gx = k - gy * nx;
+                while (gx >= nx) { gy++; gx -= nx; }
+                while (gx < 0) { gy--; gx += nx; }
+                int px = min(l_bx1, bx0 + gx * stride + off_s);
+                int py = min(l_by1, by0 + gy * stride + off_s);
+                float fpx = (float)px;
+                float fpy = (float)py;
+                float u = fma(fpx, dudx, fma(fpy, dudy, u0));
+                float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
+                float m = shape_mask_uv(stype, u, v);
+                if (m > 0.0f) {
+                    int idx = py * img_w + px;
+                    float4 tl = target_lab[idx];
+                    if (tl.w > 0.0f) {
+                        float eff_a = af * m;
+                        float inv_a = 1.0f - eff_a;
+                        float4 crgb = canvas_rgb[idx];
+                        float nr = inv_a * crgb.x + eff_a * opt_r;
+                        float ng = inv_a * crgb.y + eff_a * opt_g;
+                        float nb = inv_a * crgb.z + eff_a * opt_b;
+                        e1 += tl.w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), tl.xyz);
+                    }
+                }
+            }
+        }
+
+        smem[0][lid] = e1;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
+            if (lid < off) {
+                smem[0][lid] += smem[0][lid + off];
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+        }
+        tot_e1 = smem[0][0];
     }
 
     if (lid == 0) {
         float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
         float spill_alpha = 0.85f + 0.15f * af;
-        float v_spill = eval_vertex_spill(target_lab, img_w, img_h, l_shape_type, cx, cy, l_w, l_h, l_sn, l_cs, l_skew);
-        float spill = smem[9][0] * spill_alpha * 420.0f;
+        float v_spill = (has_transparency != 0)
+            ? eval_vertex_spill(target_lab, img_w, img_h, l_shape_type, cx, cy, l_w, l_h, l_sn, l_cs, l_skew)
+            : 0.0f;
+        float spill = tot_trans * spill_alpha * 420.0f;
         float v_pen = v_spill * 220.0f;
-        float sliver_pen = ((smem[9][0] > 0.0f || v_spill > 0.0f) && min(l_w, l_h) <= 1 && (is_gradient_shape(l_shape_type) || l_shape_type == 67 || fabs(l_skew) > 0.35f)) ? 600.0f : 0.0f;
-        float uncov_pen = smem[10][0] * (1.0f - af) * 85.0f * area_scale;
-        float delta = (smem[0][0] + spill - smem[7][0]) * area_scale + v_pen + uncov_pen + sliver_pen;
+        float sliver_pen = ((tot_trans > 0.0f || v_spill > 0.0f) && min(l_w, l_h) <= 1 && (is_gradient_shape(l_shape_type) || l_shape_type == 67 || fabs(l_skew) > 0.35f)) ? 600.0f : 0.0f;
+        float uncov_pen = tot_unp * (1.0f - af) * 85.0f * area_scale;
+        float delta = (tot_e1 + spill - tot_e0) * area_scale + v_pen + uncov_pen + sliver_pen;
         GpuShape out_sh;
         out_sh.x = cx;
         out_sh.y = cy;
@@ -591,7 +645,7 @@ __kernel void reduce_hc_winners(
     int base = seed_idx * mutations_per_seed;
     float best_d = 1e30f;
     int best_i = -1;
-    for (int i = lid; i < mutations_per_seed; i += EVAL_WG_SIZE) {
+    for (int i = lid; i < mutations_per_seed; i += HC_WG_SIZE) {
         GpuShape m = mutants[base + i];
         if (m.a > 0
             && isfinite(m.delta)
@@ -604,13 +658,13 @@ __kernel void reduce_hc_winners(
         }
     }
 
-    __local float l_delta[EVAL_WG_SIZE];
-    __local int l_idx[EVAL_WG_SIZE];
+    __local float l_delta[HC_WG_SIZE];
+    __local int l_idx[HC_WG_SIZE];
     l_delta[lid] = best_d;
     l_idx[lid] = best_i;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+    for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             if (l_delta[lid + off] < l_delta[lid]) {
                 l_delta[lid] = l_delta[lid + off];
@@ -619,8 +673,9 @@ __kernel void reduce_hc_winners(
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    int win_i = l_idx[0];
 
-    if (lid == 0 && l_idx[0] >= 0) {
-        seeds[seed_idx] = mutants[base + l_idx[0]];
+    if (lid == 0 && win_i >= 0) {
+        seeds[seed_idx] = mutants[base + win_i];
     }
 }

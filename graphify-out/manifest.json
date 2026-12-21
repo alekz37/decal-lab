@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797781018.933036,
-    "seen": 1797782323.2442741,
-    "ast_hash": "63195dd177a43949f11ce109953aba41",
+    "mtime": 1797850264.773298,
+    "seen": 1797859373.5549316,
+    "ast_hash": "d76e6caa25e99187a091b98b8c15cc87",
     "semantic_hash": ""
   },
   "assets/imgs/ayylmao.png": {
@@ -144,9 +144,9 @@
     "semantic_hash": ""
   },
   "engine/src/gpu_engine.rs": {
-    "mtime": 1797668530.4068873,
-    "seen": 1797721439.540832,
-    "ast_hash": "1f7afa732a60aaca5362e2fe9825a3b3",
+    "mtime": 1797862704.6380415,
+    "seen": 1797862801.6765301,
+    "ast_hash": "55c0da1388c15be7b6ed3ab967cd8632",
     "semantic_hash": ""
   },
   "engine/src/image_io.rs": {
@@ -168,15 +168,15 @@
     "semantic_hash": ""
   },
   "engine/src/main.rs": {
-    "mtime": 1797781014.6171627,
-    "seen": 1797782323.242241,
-    "ast_hash": "b79df7664938d99d2393cf432ac46a67",
+    "mtime": 1797858329.7376134,
+    "seen": 1797859373.5519602,
+    "ast_hash": "b0ad5b3d73a1849b52a526b0c46f73fc",
     "semantic_hash": ""
   },
   "engine/src/opencl_ffi.rs": {
-    "mtime": 1797781014.618164,
-    "seen": 1797782323.2423155,
-    "ast_hash": "8ddf7ec7a4faed8b9a2d4210819d4597",
+    "mtime": 1797858507.3028295,
+    "seen": 1797859373.552057,
+    "ast_hash": "56e18f97d37c6e9fd93ed9c3bc86f726",
     "semantic_hash": ""
   },
   ".specify/memory/constitution.md": {
@@ -660,9 +660,9 @@
     "semantic_hash": ""
   },
   "ui/src/native_dispatch.rs": {
-    "mtime": 1797781018.9310365,
-    "seen": 1797782323.2430167,
-    "ast_hash": "dbec918814a0dd1418b7580a68be2b34",
+    "mtime": 1797789318.8030977,
+    "seen": 1797859373.5533698,
+    "ast_hash": "2fd11992e407dbc3cc12ae56ea1e1efb",
     "semantic_hash": ""
   },
   "core/src/fh6_resources.rs": {
@@ -696,9 +696,9 @@
     "semantic_hash": ""
   },
   "core/src/updater.rs": {
-    "mtime": 1797781336.539525,
-    "seen": 1797782323.2417846,
-    "ast_hash": "37c821a903a9251cf12eec571da1793b",
+    "mtime": 1797789337.586642,
+    "seen": 1797859373.5511591,
+    "ast_hash": "81bce9d1b7587ba0c56e49b91785cb0e",
     "semantic_hash": ""
   },
   "core/src/workspace.rs": {
@@ -711,6 +711,12 @@
     "mtime": 1797781021.3349097,
     "seen": 1797782323.2423956,
     "ast_hash": "5dcb72f30c735812bd5291688c159bce",
+    "semantic_hash": ""
+  },
+  "docs/screenshots/decal-lab-app.png": {
+    "mtime": 1797849620.703585,
+    "seen": 1797859373.5582414,
+    "ast_hash": "0b89f1f082ecd30dcf1090e71fcb8143",
     "semantic_hash": ""
   }
 }

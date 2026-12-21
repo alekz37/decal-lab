@@ -35,6 +35,7 @@ pub const CL_DEVICE_GLOBAL_MEM_SIZE: cl_uint = 0x101F;
 pub const CL_DEVICE_NAME: cl_uint = 0x102B;
 pub const CL_DEVICE_VENDOR: cl_uint = 0x102C;
 pub const CL_DRIVER_VERSION: cl_uint = 0x102D;
+pub const CL_DEVICE_EXTENSIONS: cl_uint = 0x1030;
 pub const CL_DEVICE_HOST_UNIFIED_MEMORY: cl_uint = 0x1035;
 pub const CL_DEVICE_BOARD_NAME_AMD: cl_uint = 0x4038;
 
@@ -182,6 +183,7 @@ pub struct DeviceDescriptor {
     pub board_name: String,
     pub vendor: String,
     pub driver_version: String,
+    pub extensions: String,
     pub is_gpu: bool,
     pub is_discrete: bool,
     pub vram_mb: u64,
@@ -322,6 +324,9 @@ impl ClContext {
                 let driver_version = info_string(|sz, buf, out_sz| unsafe {
                     (api.clGetDeviceInfo)(dev, CL_DRIVER_VERSION, sz, buf, out_sz)
                 });
+                let extensions = info_string(|sz, buf, out_sz| unsafe {
+                    (api.clGetDeviceInfo)(dev, CL_DEVICE_EXTENSIONS, sz, buf, out_sz)
+                });
                 let vram_mb = device_u64(&api, dev, CL_DEVICE_GLOBAL_MEM_SIZE) / (1024 * 1024);
                 let compute_units = device_u32(&api, dev, CL_DEVICE_MAX_COMPUTE_UNITS);
                 let unified = device_u32(&api, dev, CL_DEVICE_HOST_UNIFIED_MEMORY) != 0;
@@ -333,6 +338,7 @@ impl ClContext {
                     board_name,
                     vendor,
                     driver_version,
+                    extensions,
                     is_gpu,
                     is_discrete: !unified,
                     vram_mb,

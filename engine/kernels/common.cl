@@ -4,6 +4,37 @@
 #define EVAL_WG_SIZE 64
 #endif
 
+#ifndef HC_WG_SIZE
+#define HC_WG_SIZE EVAL_WG_SIZE
+#endif
+
+#ifdef USE_SUBGROUPS
+#pragma OPENCL EXTENSION cl_khr_subgroups : enable
+#endif
+
+#ifdef USE_INTEL_REQD_SG
+#define EVAL_SG_ATTR __attribute__((intel_reqd_sub_group_size(EVAL_WG_SIZE)))
+#else
+#define EVAL_SG_ATTR
+#endif
+
+inline float4 load_lab4(__global const half *buf, int idx) {
+    return vload_half4((size_t)idx, buf);
+}
+
+inline float load_lab_w(__global const half *buf, int idx) {
+    return vload_half((size_t)idx * 4u + 3u, buf);
+}
+
+inline void store_lab4(__global half *buf, int idx, float4 v) {
+    v.w = clamp(v.w, -65000.0f, 65000.0f);
+    vstore_half4(v, (size_t)idx, buf);
+}
+
+inline void store_lab_w(__global half *buf, int idx, float w) {
+    vstore_half(clamp(w, -65000.0f, 65000.0f), (size_t)idx * 4u + 3u, buf);
+}
+
 #ifndef M_PI_F
 #define M_PI_F 3.14159265358979323846f
 #endif
@@ -345,6 +376,74 @@ inline float shape_mask_fh6(
 inline float quantize_channel(float val, int posterize_levels) {
     (void)posterize_levels;
     return round(clamp(val, 0.0f, 255.0f));
+}
+
+inline void shape_affine_from_params(
+    int stype, int cx, int cy, int ew, int eh, float sn, float cs, float skew,
+    float *dudx, float *dudy, float *u0,
+    float *dvdx, float *dvdy, float *v0
+) {
+    float iw = 1.0f / max(1.0f, (float)ew);
+    float ih = 1.0f / max(1.0f, (float)eh);
+    float dx_u, dy_u, dx_v, dy_v;
+    if (stype == 16) {
+        dx_u = cs * iw;
+        dy_u = sn * iw;
+        dx_v = sn * ih;
+        dy_v = -cs * ih;
+    } else {
+        float eff_skew = (stype == 68) ? 0.0f : skew;
+        dx_u = (cs + eff_skew * sn) * iw;
+        dy_u = (sn - eff_skew * cs) * iw;
+        dx_v = -sn * ih;
+        dy_v = cs * ih;
+    }
+    *dudx = dx_u;
+    *dudy = dy_u;
+    *u0 = -((float)cx * dx_u + (float)cy * dy_u);
+    *dvdx = dx_v;
+    *dvdy = dy_v;
+    *v0 = -((float)cx * dx_v + (float)cy * dy_v);
+}
+
+inline float shape_mask_uv(int shape_type, float u, float v) {
+    if (shape_type == 16) {
+        return (fma(u, u, v * v) <= 1.0f) ? 1.0f : 0.0f;
+    }
+    if (shape_type == 68) {
+        float r2 = fma(u, u, v * v);
+        if (r2 >= 1.0f) return 0.0f;
+        return clamp(1.0f - native_sqrt(r2), 0.0f, 1.0f);
+    }
+    if (fabs(u) > 1.0f + 1e-4f || fabs(v) > 1.0f + 1e-4f) {
+        return 0.0f;
+    }
+    if (shape_type == 2) {
+        return 1.0f;
+    } else if (shape_type == 4) {
+        return (fabs(u) <= 0.5f * (v + 1.0f) + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 32) {
+        float t = 0.5f * (v + 1.0f);
+        return (fma(u, u, t * t) <= 1.0f + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 64) {
+        return (v >= u - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 65) {
+        float du = u + 1.0f;
+        float dv = v + 1.0f;
+        return (fma(du, du, dv * dv) <= 4.0f + 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 66) {
+        float du = u - 1.0f;
+        float dv = v + 1.0f;
+        return (fma(du, du, dv * dv) >= 4.0f - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 67) {
+        float du = u + 1.0f;
+        float dv = v + 1.0f;
+        float r2 = fma(du, du, dv * dv);
+        return (r2 <= 4.0f + 1e-4f && r2 >= 1.6889f - 1e-4f) ? 1.0f : 0.0f;
+    } else if (shape_type == 69) {
+        return clamp(0.5f * (1.0f - v), 0.0f, 1.0f);
+    }
+    return 0.0f;
 }
 
 inline float eval_vertex_spill(

@@ -629,6 +629,18 @@ fn run_single_job(
     let initial_stage_alpha = if has_progressive_weights { 0.30 } else { 1.0 };
     let mut pw_stage_level: u8 = if has_progressive_weights { 0 } else { 2 };
 
+    let has_profile = env::var_os("DECAL_LAB_PROFILE").is_some();
+    let mut prof_init = Duration::ZERO;
+    let mut prof_eval = Duration::ZERO;
+    let mut prof_exact = Duration::ZERO;
+    let mut prof_hc = Duration::ZERO;
+    let mut prof_rast = Duration::ZERO;
+    let mut prof_err_grid = Duration::ZERO;
+    let mut prof_prune = Duration::ZERO;
+    let mut prof_polish = Duration::ZERO;
+    let mut prof_io = Duration::ZERO;
+    let mut prof_iters = 0u32;
+
     let session = engine.init_session(
         program,
         &loaded_img,
@@ -640,6 +652,10 @@ fn run_single_job(
         effective_bg_detail,
         initial_stage_alpha,
     )?;
+    if has_profile {
+        let _ = engine.ctx.finish();
+        prof_init = job_t0.elapsed();
+    }
 
     if shapes.len() > 1 {
         let gpu_resumed: Vec<GpuShape> = shapes[1..]
@@ -689,7 +705,12 @@ fn run_single_job(
     let mut last_preview_layer: Option<u32> = None;
 
     if cur_layer < stop_at && args.importance_ratio > 0.0 {
+        let t_eg = if has_profile { Some(Instant::now()) } else { None };
         session.update_error_grid_and_cdf(None)?;
+        if let Some(t) = t_eg {
+            let _ = engine.ctx.finish();
+            prof_err_grid += t.elapsed();
+        }
     }
 
     let mut consecutive_misses = 0u32;
@@ -711,6 +732,7 @@ fn run_single_job(
             let trigger = (cull_stage == 0 && cur_layer >= (stop_at * 60) / 100)
                 || (cull_stage == 1 && effective_prune_passes >= 2 && cur_layer >= (stop_at * 88) / 100);
             if trigger {
+                let t_pr = if has_profile { Some(Instant::now()) } else { None };
                 cull_stage += 1;
                 let gpu_drawables: Vec<GpuShape> = shapes[1..]
                     .iter()
@@ -821,6 +843,10 @@ fn run_single_job(
                         }
                     }
                 }
+                if let Some(t) = t_pr {
+                    let _ = engine.ctx.finish();
+                    prof_prune += t.elapsed();
+                }
             }
         }
 
@@ -869,6 +895,12 @@ fn run_single_job(
         } else {
             args.importance_ratio
         };
+        let t_ev = if has_profile {
+            prof_iters += 1;
+            Some(Instant::now())
+        } else {
+            None
+        };
         let mut candidates = session.evaluate_candidates(
             sample_count,
             cur_layer,
@@ -881,6 +913,9 @@ fn run_single_job(
             effective_gradients,
             effective_skew,
         )?;
+        if let Some(t) = t_ev {
+            prof_eval += t.elapsed();
+        }
 
         candidates.retain(|s| s.a > 0 && s.delta.is_finite() && s.delta < 0.0);
         candidates.sort_by(|a, b| a.delta.partial_cmp(&b.delta).unwrap_or(std::cmp::Ordering::Equal));
@@ -927,6 +962,7 @@ fn run_single_job(
             (wave, rem_compact)
         };
 
+        let t_ex = if has_profile { Some(Instant::now()) } else { None };
         let mut verified = evaluate_and_verify_wave(
             &session,
             exact_wave,
@@ -951,6 +987,9 @@ fn run_single_job(
                 effective_skew,
             )?;
         }
+        if let Some(t) = t_ex {
+            prof_exact += t.elapsed();
+        }
 
         let mut picked = select_disjoint_batch(
             &verified,
@@ -974,6 +1013,7 @@ fn run_single_job(
 
         if settings.mutated_samples > 0 {
             let pre_hc = picked.clone();
+            let t_hc = if has_profile { Some(Instant::now()) } else { None };
             session.hill_climb_batch(
                 &mut picked,
                 settings.mutated_samples,
@@ -985,6 +1025,9 @@ fn run_single_job(
                 effective_gradients,
                 effective_skew,
             )?;
+            if let Some(t) = t_hc {
+                prof_hc += t.elapsed();
+            }
             for (p, orig) in picked.iter_mut().zip(pre_hc.iter()) {
                 if !(p.a > 0 && p.delta.is_finite() && p.delta < orig.delta) {
                     *p = *orig;
@@ -1023,9 +1066,19 @@ fn run_single_job(
             session.update_prim_cdf(&cdf_buf)?;
         }
 
+        let t_ra = if has_profile { Some(Instant::now()) } else { None };
         session.rasterize_shapes(&picked)?;
+        if let Some(t) = t_ra {
+            let _ = engine.ctx.finish();
+            prof_rast += t.elapsed();
+        }
         if args.importance_ratio > 0.0 && cur_layer + (picked.len() as u32) < stop_at {
+            let t_eg = if has_profile { Some(Instant::now()) } else { None };
             session.update_error_grid_and_cdf(Some(&picked))?;
+            if let Some(t) = t_eg {
+                let _ = engine.ctx.finish();
+                prof_err_grid += t.elapsed();
+            }
         }
 
         let mut need_preview = false;
@@ -1083,6 +1136,7 @@ fn run_single_job(
 
     // Post-pass in-place Oklab color polish (strictly preserving resume prefix)
     if effective_post_polish && shapes.len() > resume_prefix_drawables + 1 && stop_at >= 50 {
+        let t_po = if has_profile { Some(Instant::now()) } else { None };
         let mut gpu_drawables: Vec<GpuShape> = shapes[1..]
             .iter()
             .filter_map(|s| {
@@ -1105,8 +1159,13 @@ fn run_single_job(
                 flush_stdout();
             }
         }
+        if let Some(t) = t_po {
+            let _ = engine.ctx.finish();
+            prof_polish += t.elapsed();
+        }
     }
 
+    let t_io = if has_profile { Some(Instant::now()) } else { None };
     checkpoint_worker.finish()?;
     if saved_checkpoints.contains(&cur_layer) && cur_layer == stop_at {
         let final_ckpt = PathBuf::from(format!("{}.{}.json", out_prefix.display(), cur_layer));
@@ -1123,8 +1182,27 @@ fn run_single_job(
         }
         worker.finish();
     }
+    if let Some(t) = t_io {
+        prof_io += t.elapsed();
+    }
 
     let elapsed_s = job_t0.elapsed().as_secs_f64();
+    if has_profile {
+        println!(
+            "PROFILE_MS: total={:.1} iters={} init={:.1} eval={:.1} exact={:.1} hc={:.1} rast={:.1} err_grid={:.1} prune={:.1} polish={:.1} io={:.1}",
+            elapsed_s * 1000.0,
+            prof_iters,
+            prof_init.as_secs_f64() * 1000.0,
+            prof_eval.as_secs_f64() * 1000.0,
+            prof_exact.as_secs_f64() * 1000.0,
+            prof_hc.as_secs_f64() * 1000.0,
+            prof_rast.as_secs_f64() * 1000.0,
+            prof_err_grid.as_secs_f64() * 1000.0,
+            prof_prune.as_secs_f64() * 1000.0,
+            prof_polish.as_secs_f64() * 1000.0,
+            prof_io.as_secs_f64() * 1000.0
+        );
+    }
     let quality_metrics = if args.metrics {
         let (rw, rh, rendered_rgba) = session.read_preview_rgba(0, false)?;
         let m = compute_quality_metrics(&loaded_img.rgba, &rendered_rgba, rw, rh);

@@ -2,7 +2,7 @@
 
 #define CDF_WG_SIZE 256
 
-__kernel void compute_error_grid_cells(
+__kernel EVAL_SG_ATTR void compute_error_grid_cells(
     __global const float4 *canvas_lab,
     __global float *error_grid,
     int grid_size,
@@ -42,16 +42,25 @@ __kernel void compute_error_grid_cells(
     int cw = x1 - x0;
     int ch = y1 - y0;
     int total = cw * ch;
+    float inv_cw = 1.0f / (float)cw;
 
-    __local float l_sum[EVAL_WG_SIZE];
     float acc = 0.0f;
     for (int k = lid; k < total; k += EVAL_WG_SIZE) {
-        int dy = k / cw;
+        int dy = (int)((float)k * inv_cw);
         int dx = k - dy * cw;
+        while (dx >= cw) { dy++; dx -= cw; }
+        while (dx < 0) { dy--; dx += cw; }
         int px = x0 + dx;
         int py = y0 + dy;
         acc += canvas_lab[py * img_w + px].w;
     }
+#ifdef USE_SUBGROUPS
+    float total_acc = sub_group_reduce_add(acc);
+    if (lid == 0) {
+        error_grid[cell_id] = total_acc;
+    }
+#else
+    __local float l_sum[EVAL_WG_SIZE];
     l_sum[lid] = acc;
     barrier(CLK_LOCAL_MEM_FENCE);
 
@@ -65,6 +74,7 @@ __kernel void compute_error_grid_cells(
     if (lid == 0) {
         error_grid[cell_id] = l_sum[0];
     }
+#endif
 }
 
 __kernel void build_error_cdf(

@@ -805,18 +805,20 @@ __kernel void polish_layer_colors_pass(
     int nx = (bw + stride - 1) / stride;
     int ny = (bh + stride - 1) / stride;
     int scount = nx * ny;
+    float inv_nx = 1.0f / (float)nx;
 
     float3 old_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
 
-    __local float smem[6][EVAL_WG_SIZE];
     float s_w2 = 0.0f;
     float s_wdR = 0.0f, s_wdG = 0.0f, s_wdB = 0.0f;
     float s_weff = 0.0f;
     float s_old_err = 0.0f;
 
-    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-        int gy = k / nx;
+    for (int k = lid; k < scount; k += HC_WG_SIZE) {
+        int gy = (int)((float)k * inv_nx);
         int gx = k - gy * nx;
+        while (gx >= nx) { gy++; gx -= nx; }
+        while (gx < 0) { gy--; gx += nx; }
         int px = min(bx1, bx0 + gx * stride + off_s);
         int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
@@ -838,6 +840,7 @@ __kernel void polish_layer_colors_pass(
         }
     }
 
+    __local float smem[6][HC_WG_SIZE];
     smem[0][lid] = s_w2;
     smem[1][lid] = s_wdR;
     smem[2][lid] = s_wdG;
@@ -846,7 +849,7 @@ __kernel void polish_layer_colors_pass(
     smem[5][lid] = s_old_err;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+    for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             for (int c = 0; c < 6; ++c) {
                 smem[c][lid] += smem[c][lid + off];
@@ -854,42 +857,37 @@ __kernel void polish_layer_colors_pass(
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    float tot_w2 = smem[0][0];
+    float tot_wdR = smem[1][0];
+    float tot_wdG = smem[2][0];
+    float tot_wdB = smem[3][0];
+    float tot_weff = smem[4][0];
+    float tot_old_err = smem[5][0];
 
-    __local float3 l_new_rgb;
-    __local int l_has_cand;
-    if (lid == 0) {
-        float tot_w2 = smem[0][0];
-        if (tot_w2 < 0.25f) {
-            l_has_cand = 0;
-        } else {
-            l_has_cand = 1;
-            float mean_w = tot_w2 / max(1e-5f, smem[4][0]);
-            float damp = (mean_w >= 0.70f) ? 1.0f : semi_damp;
-            float inv_w2 = damp / tot_w2;
-            float3 rgb = (float3)(
-                clamp(round(old_rgb.x + smem[1][0] * inv_w2), 0.0f, 255.0f),
-                clamp(round(old_rgb.y + smem[2][0] * inv_w2), 0.0f, 255.0f),
-                clamp(round(old_rgb.z + smem[3][0] * inv_w2), 0.0f, 255.0f)
-            );
-            rgb.x = quantize_channel(rgb.x, posterize_levels);
-            rgb.y = quantize_channel(rgb.y, posterize_levels);
-            rgb.z = quantize_channel(rgb.z, posterize_levels);
-            l_new_rgb = rgb;
-        }
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
+    if (tot_w2 < 0.25f) return;
 
-    if (l_has_cand == 0) return;
+    float mean_w = tot_w2 / max(1e-5f, tot_weff);
+    float damp = (mean_w >= 0.70f) ? 1.0f : semi_damp;
+    float inv_w2 = damp / tot_w2;
+    float3 new_rgb = (float3)(
+        clamp(round(old_rgb.x + tot_wdR * inv_w2), 0.0f, 255.0f),
+        clamp(round(old_rgb.y + tot_wdG * inv_w2), 0.0f, 255.0f),
+        clamp(round(old_rgb.z + tot_wdB * inv_w2), 0.0f, 255.0f)
+    );
+    new_rgb.x = quantize_channel(new_rgb.x, posterize_levels);
+    new_rgb.y = quantize_channel(new_rgb.y, posterize_levels);
+    new_rgb.z = quantize_channel(new_rgb.z, posterize_levels);
 
-    float3 new_rgb = l_new_rgb;
     if (fabs(new_rgb.x - old_rgb.x) < 0.5f && fabs(new_rgb.y - old_rgb.y) < 0.5f && fabs(new_rgb.z - old_rgb.z) < 0.5f) {
         return;
     }
 
     float s_new_err = 0.0f;
-    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-        int gy = k / nx;
+    for (int k = lid; k < scount; k += HC_WG_SIZE) {
+        int gy = (int)((float)k * inv_nx);
         int gx = k - gy * nx;
+        while (gx >= nx) { gy++; gx -= nx; }
+        while (gx < 0) { gy--; gx += nx; }
         int px = min(bx1, bx0 + gx * stride + off_s);
         int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
@@ -905,14 +903,15 @@ __kernel void polish_layer_colors_pass(
     }
     smem[0][lid] = s_new_err;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+    for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             smem[0][lid] += smem[0][lid + off];
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    float tot_new_err = smem[0][0];
 
-    if (lid == 0 && smem[0][0] < smem[5][0] - 1e-3f) {
+    if (lid == 0 && tot_new_err < tot_old_err - 1e-3f) {
         sh.r = (uchar)clamp(new_rgb.x, 0.0f, 255.0f);
         sh.g = (uchar)clamp(new_rgb.y, 0.0f, 255.0f);
         sh.b = (uchar)clamp(new_rgb.z, 0.0f, 255.0f);
@@ -1000,19 +999,18 @@ __kernel void compute_layer_removal_deltas(
     int nx = (bw + stride - 1) / stride;
     int ny = (bh + stride - 1) / stride;
     int scount = nx * ny;
+    float inv_nx = 1.0f / (float)nx;
     float3 sh_rgb = (float3)((float)sh.r, (float)sh.g, (float)sh.b);
-
-    __local float smem_d[EVAL_WG_SIZE];
-    __local float smem_p[EVAL_WG_SIZE];
-    __local int smem_f[EVAL_WG_SIZE];
 
     float s_delta = 0.0f;
     float s_seen_px = 0.0f;
     int s_flags = 0; // bit 1 = ambiguous (occluded or opaque)
 
-    for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
-        int gy = k / nx;
+    for (int k = lid; k < scount; k += HC_WG_SIZE) {
+        int gy = (int)((float)k * inv_nx);
         int gx = k - gy * nx;
+        while (gx >= nx) { gy++; gx -= nx; }
+        while (gx < 0) { gy--; gx += nx; }
         int px = min(bx1, bx0 + gx * stride + off_s);
         int py = min(by1, by0 + gy * stride + off_s);
         int idx = py * img_w + px;
@@ -1037,12 +1035,15 @@ __kernel void compute_layer_removal_deltas(
         }
     }
 
+    __local float smem_d[HC_WG_SIZE];
+    __local float smem_p[HC_WG_SIZE];
+    __local int smem_f[HC_WG_SIZE];
     smem_d[lid] = s_delta;
     smem_p[lid] = s_seen_px;
     smem_f[lid] = s_flags;
     barrier(CLK_LOCAL_MEM_FENCE);
 
-    for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
+    for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
         if (lid < off) {
             smem_d[lid] += smem_d[lid + off];
             smem_p[lid] += smem_p[lid + off];
@@ -1050,14 +1051,93 @@ __kernel void compute_layer_removal_deltas(
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
+    float tot_delta = smem_d[0];
+    float tot_seen = smem_p[0];
+    int any_ambig = ((smem_f[0] & 2) != 0);
 
     if (lid == 0) {
         float area_scale = (float)area / max(1.0f, (float)scount);
-        float est_seen = smem_p[0] * area_scale;
-        if ((smem_f[0] & 2) != 0 || smem_p[0] <= 0.0f || est_seen < 0.75f * (float)expected_vis_px[c]) {
+        float est_seen = tot_seen * area_scale;
+        if (any_ambig || tot_seen <= 0.0f || est_seen < 0.75f * (float)expected_vis_px[c]) {
             deltas_out[c] = 1e30f;
         } else {
-            deltas_out[c] = smem_d[0] * area_scale;
+            deltas_out[c] = tot_delta * area_scale;
+        }
+    }
+}
+
+// Build L2-resident 1/4-resolution half4 mip2 pyramid for coarse candidate screening.
+__kernel void build_lab_mip2_region(
+    __global const float4 *target_lab,
+    __global const float4 *canvas_lab,
+    __global half *target_lab_mip2,
+    __global half *canvas_lab_mip2,
+    int img_w,
+    int img_h,
+    int mip_w,
+    int mip_h,
+    int mx0,
+    int my0,
+    int mx1,
+    int my1,
+    int update_target
+) {
+    int mx = mx0 + get_global_id(0);
+    int my = my0 + get_global_id(1);
+    if (mx > mx1 || my > my1 || mx >= mip_w || my >= mip_h) return;
+
+    int x0 = mx << 2;
+    int y0 = my << 2;
+    int x1 = min(img_w, x0 + 4);
+    int y1 = min(img_h, y0 + 4);
+
+    float3 cl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float e0_sum = 0.0f;
+    float3 tl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float w_pos_sum = 0.0f;
+    float w_neg_sum = 0.0f;
+    int n_tot = 0;
+    int n_pos = 0;
+
+    for (int py = y0; py < y1; ++py) {
+        int row = py * img_w;
+        for (int px = x0; px < x1; ++px) {
+            int idx = row + px;
+            float4 tl = target_lab[idx];
+            float4 cl = canvas_lab[idx];
+            n_tot++;
+            if (tl.w > 0.0f) {
+                n_pos++;
+                cl_sum += cl.xyz;
+                e0_sum += cl.w;
+                if (update_target != 0) {
+                    tl_sum += tl.xyz;
+                    w_pos_sum += tl.w;
+                }
+            } else if (update_target != 0) {
+                w_neg_sum += tl.w;
+            }
+        }
+    }
+
+    int midx = my * mip_w + mx;
+    float inv_tot = 1.0f / (float)max(1, n_tot);
+    if (n_pos > 0) {
+        float inv_pos = 1.0f / (float)n_pos;
+        store_lab4(canvas_lab_mip2, midx, (float4)(cl_sum * inv_pos, e0_sum * inv_tot));
+    } else {
+        store_lab4(canvas_lab_mip2, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+
+    if (update_target != 0) {
+        if (w_neg_sum < 0.0f) {
+            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : (float3)(0.0f, 0.0f, 0.0f);
+            store_lab4(target_lab_mip2, midx, (float4)(avg_t, w_neg_sum * inv_tot));
+        } else if (n_pos > 0) {
+            float inv_pos = 1.0f / (float)n_pos;
+            store_lab4(target_lab_mip2, midx, (float4)(tl_sum * inv_pos, w_pos_sum * inv_tot));
+        } else {
+            store_lab4(target_lab_mip2, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
         }
     }
 }
