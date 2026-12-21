@@ -14,6 +14,12 @@
 
 This is an independent repository based on [`bvzrays/forza-painter-fh6`](https://github.com/bvzrays/forza-painter-fh6). It keeps the same core goal and JSON/FH6 compatibility, rebuilt as a standalone Rust workspace with a native desktop UI instead of the Python + WebView2 stack, and introduces a brand-new vinyl generation engine written in Rust + OpenCL to significantly boost performance.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/decal-lab-app.png" alt="Decal Lab — Main Interface" width="100%" />
+</p>
+
 ## Features
 
 - **Native Rust + OpenCL GPU Engine (`decal-lab-engine.exe`)**
