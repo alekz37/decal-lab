@@ -1,21 +1,50 @@
 //! Direct native runner for `bin/decal-lab-engine.exe` (zero Python needed for generation).
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerCommand {
+    Pause,
+    Resume,
+    Stop,
+}
 
 #[derive(Clone, Debug)]
 pub enum RunnerEvent {
     Log(String),
     Progress { percent: f32, text: String },
     Preview(PathBuf),
+    Paused,
+    Resumed,
     Finished { ok: bool, message: String },
 }
+
+#[cfg(windows)]
+fn terminate_process_by_pid(pid: u32) {
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    extern "system" {
+        fn OpenProcess(access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn TerminateProcess(process: isize, exit_code: u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle != 0 {
+            let _ = TerminateProcess(handle, 1);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn terminate_process_by_pid(_pid: u32) {}
 
 /// Parse stdout progress line `[107/1800] ...` -> `(cur, tot, percent)`.
 pub fn parse_progress_counts(line: &str) -> Option<(u32, u32, f32)> {
@@ -116,6 +145,8 @@ pub fn spawn_engine(
     output_base: PathBuf,
     preview_path: PathBuf,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    cmd_rx: Receiver<RunnerCommand>,
     tx: Sender<RunnerEvent>,
 ) -> Result<thread::JoinHandle<()>, String> {
     if !engine_exe.is_file() {
@@ -139,6 +170,7 @@ pub fn spawn_engine(
             .arg(&output_base)
             .arg("-preview")
             .arg(&preview_path)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -187,11 +219,59 @@ pub fn spawn_engine(
             })
         });
 
-        let stopped_by_cancel = AtomicBool::new(false);
+        let child_pid = child.id();
+        let child_exited = Arc::new(AtomicBool::new(false));
+        let stopped_by_cancel = Arc::new(AtomicBool::new(false));
+        let mut child_stdin = child.stdin.take();
+        {
+            let cancel_ctl = Arc::clone(&cancel);
+            let pause_ctl = Arc::clone(&pause);
+            let exited_ctl = Arc::clone(&child_exited);
+            let stopped_ctl = Arc::clone(&stopped_by_cancel);
+            thread::spawn(move || {
+                while let Ok(cmd) = cmd_rx.recv() {
+                    if exited_ctl.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match cmd {
+                        RunnerCommand::Pause => {
+                            pause_ctl.store(true, Ordering::SeqCst);
+                            if let Some(ref mut sin) = child_stdin {
+                                let _ = sin.write_all(b"pause\n");
+                                let _ = sin.flush();
+                            }
+                        }
+                        RunnerCommand::Resume => {
+                            pause_ctl.store(false, Ordering::SeqCst);
+                            if let Some(ref mut sin) = child_stdin {
+                                let _ = sin.write_all(b"resume\n");
+                                let _ = sin.flush();
+                            }
+                        }
+                        RunnerCommand::Stop => {
+                            stopped_ctl.store(true, Ordering::SeqCst);
+                            cancel_ctl.store(true, Ordering::SeqCst);
+                            pause_ctl.store(false, Ordering::SeqCst);
+                            if let Some(ref mut sin) = child_stdin {
+                                let _ = sin.write_all(b"resume\n");
+                                let _ = sin.flush();
+                            }
+                            if !exited_ctl.load(Ordering::SeqCst) {
+                                terminate_process_by_pid(child_pid);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
             let mut first_layer: Option<(u32, Instant)> = None;
+            let mut paused_total = Duration::ZERO;
+            let mut pause_started: Option<Instant> = None;
             loop {
                 buf.clear();
                 match reader.read_until(b'\n', &mut buf) {
@@ -203,11 +283,26 @@ pub fn spawn_engine(
                             break;
                         }
                         let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                        if line.starts_with("[paused]") {
+                            if pause_started.is_none() {
+                                pause_started = Some(Instant::now());
+                            }
+                            let _ = tx.send(RunnerEvent::Paused);
+                        } else if line.starts_with("[resumed]") {
+                            if let Some(ps) = pause_started.take() {
+                                paused_total += ps.elapsed();
+                            }
+                            let _ = tx.send(RunnerEvent::Resumed);
+                        }
                         if let Some((cur, tot, pct)) = parse_progress_counts(&line) {
                             let (start_cur, start_t) = *first_layer.get_or_insert((cur, Instant::now()));
                             let done = cur.saturating_sub(start_cur);
                             let left = tot.saturating_sub(cur);
-                            let elapsed = start_t.elapsed().as_secs_f64();
+                            let active_pause = pause_started.map(|p| p.elapsed()).unwrap_or(Duration::ZERO);
+                            let elapsed = start_t
+                                .elapsed()
+                                .saturating_sub(paused_total + active_pause)
+                                .as_secs_f64();
                             let rem_secs = if done >= 2 && left > 0 && elapsed >= 0.05 {
                                 let secs_per_layer = elapsed / done as f64;
                                 Some((secs_per_layer * left as f64).round().max(0.0) as u64)
@@ -234,6 +329,8 @@ pub fn spawn_engine(
         }
 
         let status = child.wait();
+        child_exited.store(true, Ordering::SeqCst);
+        pause.store(false, Ordering::SeqCst);
         let cancelled = stopped_by_cancel.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
         let ok = !cancelled && status.map(|s| s.success()).unwrap_or(false);
         let message = if cancelled {

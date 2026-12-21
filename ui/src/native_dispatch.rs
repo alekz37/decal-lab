@@ -24,7 +24,9 @@ pub struct NativeDispatcher {
     images: Vec<PathBuf>,
     json_files: Vec<PathBuf>,
     cancel_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
     generation_running: Arc<AtomicBool>,
+    engine_cmd_tx: Arc<Mutex<Option<Sender<decal_lab_core::runner::RunnerCommand>>>>,
     latest_release: Arc<Mutex<Option<decal_lab_core::updater::ReleaseInfo>>>,
 }
 
@@ -43,7 +45,9 @@ impl NativeDispatcher {
             images: Vec::new(),
             json_files: Vec::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            pause_flag: Arc::new(AtomicBool::new(false)),
             generation_running: Arc::new(AtomicBool::new(false)),
+            engine_cmd_tx: Arc::new(Mutex::new(None)),
             latest_release: Arc::new(Mutex::new(None)),
         }
     }
@@ -143,6 +147,7 @@ impl NativeDispatcher {
             "release_url": decal_lab_core::updater::RELEASES_URL,
             "generator_available": self.engine_exe.is_file(),
             "generation_running": self.generation_running.load(Ordering::Relaxed),
+            "generation_paused": self.pause_flag.load(Ordering::Relaxed),
             "parallel_jobs": prefs.generator_parallel_jobs.max(1),
             "max_parallel_jobs": 4,
             "selected_gpu_key": prefs.generator_gpu_device,
@@ -625,6 +630,7 @@ impl NativeDispatcher {
                     return id;
                 }
                 self.cancel_flag.store(false, Ordering::SeqCst);
+                self.pause_flag.store(false, Ordering::SeqCst);
 
                 let payload = args.get(0).cloned().unwrap_or_else(|| json!({}));
                 let tmp_ini = self.paths.data_root.join("runtime").join("settings").join("_active_run.ini");
@@ -660,25 +666,46 @@ impl NativeDispatcher {
                     &first_img,
                 );
                 let (ev_tx, ev_rx) = mpsc::channel();
+                let (cmd_tx, cmd_rx) = mpsc::channel();
+                if let Ok(mut slot) = self.engine_cmd_tx.lock() {
+                    *slot = Some(cmd_tx);
+                }
                 let cancel = Arc::clone(&self.cancel_flag);
+                let pause = Arc::clone(&self.pause_flag);
                 let running = Arc::clone(&self.generation_running);
+                let cmd_slot = Arc::clone(&self.engine_cmd_tx);
                 let engine_exe = self.engine_exe.clone();
                 let tx_ui = self.tx.clone();
                 let ctx_bg = ctx.clone();
 
-                let _ = decal_lab_core::runner::spawn_engine(
+                let spawn_res = decal_lab_core::runner::spawn_engine(
                     engine_exe,
                     first_img,
                     tmp_ini,
                     out_base.clone(),
                     preview_path,
                     cancel,
+                    pause,
+                    cmd_rx,
                     ev_tx,
                 );
+                if let Err(err) = spawn_res {
+                    if let Ok(mut slot) = self.engine_cmd_tx.lock() {
+                        *slot = None;
+                    }
+                    self.generation_running.store(false, Ordering::SeqCst);
+                    self.respond_err(id, err, ctx);
+                    return id;
+                }
 
                 self.emit(
                     "status",
-                    json!({ "label": "Running", "state": "running", "generation_running": true }),
+                    json!({
+                        "label": "Running",
+                        "state": "running",
+                        "generation_running": true,
+                        "generation_paused": false,
+                    }),
                     ctx,
                 );
                 thread::spawn(move || {
@@ -702,14 +729,40 @@ impl NativeDispatcher {
                                     payload: json!({ "path": path.to_string_lossy() }),
                                 });
                             }
+                            RunnerEvent::Paused => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "status".to_string(),
+                                    payload: json!({
+                                        "label": "Paused",
+                                        "state": "paused",
+                                        "generation_running": true,
+                                        "generation_paused": true,
+                                    }),
+                                });
+                            }
+                            RunnerEvent::Resumed => {
+                                let _ = tx_ui.send(BackendMsg::Event {
+                                    event: "status".to_string(),
+                                    payload: json!({
+                                        "label": "Running",
+                                        "state": "running",
+                                        "generation_running": true,
+                                        "generation_paused": false,
+                                    }),
+                                });
+                            }
                             RunnerEvent::Finished { ok, message } => {
                                 running.store(false, Ordering::SeqCst);
+                                if let Ok(mut slot) = cmd_slot.lock() {
+                                    *slot = None;
+                                }
                                 let _ = tx_ui.send(BackendMsg::Event {
                                     event: "status".to_string(),
                                     payload: json!({
                                         "label": message,
                                         "state": if ok { "done" } else { "failed" },
                                         "generation_running": false,
+                                        "generation_paused": false,
                                     }),
                                 });
                                 let out_json = out_base.with_extension("json");
@@ -724,11 +777,74 @@ impl NativeDispatcher {
                         ctx_bg.request_repaint();
                     }
                     running.store(false, Ordering::SeqCst);
+                    if let Ok(mut slot) = cmd_slot.lock() {
+                        *slot = None;
+                    }
                 });
                 self.respond_ok(id, json!({ "ok": true, "started": true }), ctx);
             }
+            "pause_generate" => {
+                if self.generation_running.load(Ordering::SeqCst) {
+                    let sent = self
+                        .engine_cmd_tx
+                        .lock()
+                        .ok()
+                        .and_then(|slot| {
+                            slot.as_ref()
+                                .map(|tx| tx.send(decal_lab_core::runner::RunnerCommand::Pause).is_ok())
+                        })
+                        .unwrap_or(false);
+                    if sent && self.generation_running.load(Ordering::SeqCst) {
+                        self.pause_flag.store(true, Ordering::SeqCst);
+                        self.emit(
+                            "status",
+                            json!({
+                                "label": "Paused",
+                                "state": "paused",
+                                "generation_running": true,
+                                "generation_paused": true,
+                            }),
+                            ctx,
+                        );
+                    }
+                }
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
+            "resume_generate" => {
+                if self.generation_running.load(Ordering::SeqCst) {
+                    let sent = self
+                        .engine_cmd_tx
+                        .lock()
+                        .ok()
+                        .and_then(|slot| {
+                            slot.as_ref()
+                                .map(|tx| tx.send(decal_lab_core::runner::RunnerCommand::Resume).is_ok())
+                        })
+                        .unwrap_or(false);
+                    if sent && self.generation_running.load(Ordering::SeqCst) {
+                        self.pause_flag.store(false, Ordering::SeqCst);
+                        self.emit(
+                            "status",
+                            json!({
+                                "label": "Running",
+                                "state": "running",
+                                "generation_running": true,
+                                "generation_paused": false,
+                            }),
+                            ctx,
+                        );
+                    }
+                }
+                self.respond_ok(id, json!({ "ok": true }), ctx);
+            }
             "stop_generate" => {
                 self.cancel_flag.store(true, Ordering::SeqCst);
+                self.pause_flag.store(false, Ordering::SeqCst);
+                if let Ok(slot) = self.engine_cmd_tx.lock() {
+                    if let Some(ref tx) = *slot {
+                        let _ = tx.send(decal_lab_core::runner::RunnerCommand::Stop);
+                    }
+                }
                 self.respond_ok(id, json!({ "ok": true }), ctx);
             }
             "get_ingame_preview_data" => {

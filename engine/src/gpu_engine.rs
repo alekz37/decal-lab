@@ -363,7 +363,7 @@ impl GpuEngine {
             dev.compute_units
         );
         println!(
-            "OpenCL Optimizations: wg={}/{}, subgroups={}, mip2_l2=on, nv_opt={}",
+            "OpenCL Optimizations: wg={}/{}, subgroups={}, mip1_mip2_l2=on, nv_opt={}",
             eval_wg_size,
             hc_wg_size,
             if use_subgroups { "on" } else { "off" },
@@ -447,6 +447,15 @@ impl GpuEngine {
         let d_trans_dist = self.ctx.alloc_ro_copy(&trans_dist)?;
         let d_canvas_rgb = self.ctx.alloc_rw(total_pixels * 16)?;
         let d_canvas_lab = self.ctx.alloc_rw(total_pixels * 16)?;
+        let mip1_w = if img.width >= 512 && img.height >= 512 {
+            (img.width + 1) / 2
+        } else {
+            0
+        };
+        let mip1_h = if mip1_w > 0 { (img.height + 1) / 2 } else { 0 };
+        let mip1_bytes = ((mip1_w as usize) * (mip1_h as usize)).max(1) * 8;
+        let d_target_lab_mip1 = self.ctx.alloc_rw(mip1_bytes)?;
+        let d_canvas_lab_mip1 = self.ctx.alloc_rw(mip1_bytes)?;
         let mip_w = if img.width >= 512 && img.height >= 512 {
             (img.width + 3) / 4
         } else {
@@ -535,6 +544,8 @@ impl GpuEngine {
             engine: self,
             width: img.width,
             height: img.height,
+            mip1_w,
+            mip1_h,
             mip_w,
             mip_h,
             grid_size,
@@ -548,6 +559,8 @@ impl GpuEngine {
             d_target_alpha,
             d_canvas_rgb,
             d_canvas_lab,
+            d_target_lab_mip1,
+            d_canvas_lab_mip1,
             d_target_lab_mip2,
             d_canvas_lab_mip2,
             d_struct_tensor,
@@ -582,6 +595,7 @@ impl GpuEngine {
             k_pw_reduce,
             k_pw_scale,
             k_refresh_err,
+            k_mip1: prog.kernel("build_lab_mip1_region")?,
             k_mip2: prog.kernel("build_lab_mip2_region")?,
             k_preview: prog.kernel("downsample_canvas_preview")?,
         };
@@ -590,6 +604,16 @@ impl GpuEngine {
             session.normalize_pixel_weights()?;
         }
         session.refresh_errors()?;
+        let mip1_w_i = mip1_w as i32;
+        let mip1_h_i = mip1_h as i32;
+        session.k_mip1.set_buf(0, &session.d_target_lab)?;
+        session.k_mip1.set_buf(1, &session.d_canvas_lab)?;
+        session.k_mip1.set_buf(2, &session.d_target_lab_mip1)?;
+        session.k_mip1.set_buf(3, &session.d_canvas_lab_mip1)?;
+        session.k_mip1.set_val(4, &w_i)?;
+        session.k_mip1.set_val(5, &h_i)?;
+        session.k_mip1.set_val(6, &mip1_w_i)?;
+        session.k_mip1.set_val(7, &mip1_h_i)?;
         let mip_w_i = mip_w as i32;
         let mip_h_i = mip_h as i32;
         session.k_mip2.set_buf(0, &session.d_target_lab)?;
@@ -623,6 +647,10 @@ impl GpuEngine {
         session.k_eval.set_buf(22, &session.d_canvas_lab_mip2)?;
         session.k_eval.set_val(23, &mip_w_i)?;
         session.k_eval.set_val(24, &mip_h_i)?;
+        session.k_eval.set_buf(25, &session.d_target_lab_mip1)?;
+        session.k_eval.set_buf(26, &session.d_canvas_lab_mip1)?;
+        session.k_eval.set_val(27, &mip1_w_i)?;
+        session.k_eval.set_val(28, &mip1_h_i)?;
 
         session.k_reduce.set_buf(0, &session.d_candidates)?;
         session.k_reduce.set_buf(3, &session.d_reduced)?;
@@ -747,6 +775,8 @@ pub struct GpuSession<'a> {
     engine: &'a GpuEngine,
     pub width: u32,
     pub height: u32,
+    pub mip1_w: u32,
+    pub mip1_h: u32,
     pub mip_w: u32,
     pub mip_h: u32,
     pub grid_size: u32,
@@ -764,6 +794,10 @@ pub struct GpuSession<'a> {
     d_canvas_rgb: ClBuffer<'a>,
     #[allow(dead_code)]
     d_canvas_lab: ClBuffer<'a>,
+    #[allow(dead_code)]
+    d_target_lab_mip1: ClBuffer<'a>,
+    #[allow(dead_code)]
+    d_canvas_lab_mip1: ClBuffer<'a>,
     #[allow(dead_code)]
     d_target_lab_mip2: ClBuffer<'a>,
     #[allow(dead_code)]
@@ -804,6 +838,7 @@ pub struct GpuSession<'a> {
     k_pw_reduce: ClKernel<'a>,
     k_pw_scale: ClKernel<'a>,
     k_refresh_err: ClKernel<'a>,
+    k_mip1: ClKernel<'a>,
     k_mip2: ClKernel<'a>,
     k_preview: ClKernel<'a>,
 }
@@ -883,6 +918,33 @@ impl<'a> GpuSession<'a> {
         region: Option<(i32, i32, i32, i32)>,
         update_target: bool,
     ) -> Result<(), String> {
+        let [lx, ly] = self.engine.wg_2d;
+        let upd_t: i32 = if update_target { 1 } else { 0 };
+        if self.mip1_w > 0 && self.mip1_h > 0 {
+            let mw1 = self.mip1_w as i32;
+            let mh1 = self.mip1_h as i32;
+            let (mx0, my0, mx1, my1) = match region {
+                Some((ux0, uy0, ux1, uy1)) => (
+                    (ux0 >> 1).clamp(0, mw1 - 1),
+                    (uy0 >> 1).clamp(0, mh1 - 1),
+                    (ux1 >> 1).clamp(0, mw1 - 1),
+                    (uy1 >> 1).clamp(0, mh1 - 1),
+                ),
+                None => (0, 0, mw1 - 1, mh1 - 1),
+            };
+            if mx0 <= mx1 && my0 <= my1 {
+                let bw = (mx1 - mx0 + 1) as usize;
+                let bh = (my1 - my0 + 1) as usize;
+                let gx = ((bw + lx - 1) / lx) * lx;
+                let gy = ((bh + ly - 1) / ly) * ly;
+                self.k_mip1.set_val(8, &mx0)?;
+                self.k_mip1.set_val(9, &my0)?;
+                self.k_mip1.set_val(10, &mx1)?;
+                self.k_mip1.set_val(11, &my1)?;
+                self.k_mip1.set_val(12, &upd_t)?;
+                self.k_mip1.dispatch_2d([gx, gy], Some([lx, ly]))?;
+            }
+        }
         if self.mip_w == 0 || self.mip_h == 0 {
             return Ok(());
         }
@@ -902,10 +964,8 @@ impl<'a> GpuSession<'a> {
         }
         let bw = (mx1 - mx0 + 1) as usize;
         let bh = (my1 - my0 + 1) as usize;
-        let [lx, ly] = self.engine.wg_2d;
         let gx = ((bw + lx - 1) / lx) * lx;
         let gy = ((bh + ly - 1) / ly) * ly;
-        let upd_t: i32 = if update_target { 1 } else { 0 };
         self.k_mip2.set_val(8, &mx0)?;
         self.k_mip2.set_val(9, &my0)?;
         self.k_mip2.set_val(10, &mx1)?;

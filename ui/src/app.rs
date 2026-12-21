@@ -59,6 +59,7 @@ pub struct DecalLabApp {
     selected_process_idx: usize,
     generator_available: bool,
     generation_running: bool,
+    generation_paused: bool,
     release_url: String,
 
     gen_state: GenerateState,
@@ -160,6 +161,7 @@ impl DecalLabApp {
             selected_process_idx: 0,
             generator_available: engine_available,
             generation_running: false,
+            generation_paused: false,
             release_url: String::new(),
             gen_state: GenerateState::default(),
             import_state: ImportState::default(),
@@ -190,8 +192,8 @@ impl DecalLabApp {
     fn status_kind(&self) -> StatusKind {
         match self.status_state.as_str() {
             "running" | "stopping" => return StatusKind::Running,
+            "paused" | "stopped" => return StatusKind::Stopped,
             "failed" => return StatusKind::Error,
-            "stopped" => return StatusKind::Stopped,
             "done" | "ready" => {
                 if self.generator_available {
                     return StatusKind::Ready;
@@ -755,9 +757,15 @@ impl DecalLabApp {
                         self.gen_state.preview_vinyl_mtime = None;
                     }
                     self.generation_running = running;
+                    if !running {
+                        self.generation_paused = false;
+                    }
                     if !running && was_running {
                         self.maybe_load_gen_preview_vinyl();
                     }
+                }
+                if let Some(paused) = payload.get("generation_paused").and_then(Value::as_bool) {
+                    self.generation_paused = paused && self.generation_running;
                 }
             }
             "images_updated" => self.apply_images(payload, ctx),
@@ -955,6 +963,11 @@ impl DecalLabApp {
             self.gen_state.preview_vinyl_mtime = None;
         }
         self.generation_running = next_running;
+        self.generation_paused = next_running
+            && state
+                .get("generation_paused")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         self.gen_state.parallel_jobs = state
             .get("parallel_jobs")
             .and_then(Value::as_u64)
@@ -1311,9 +1324,10 @@ impl DecalLabApp {
     }
 
     fn push_log(&mut self, line: String) {
+        const MAX_LOG_LINES: usize = 5000;
         self.logs.push(line);
-        if self.logs.len() > 500 {
-            let drop_n = self.logs.len() - 500;
+        if self.logs.len() > MAX_LOG_LINES {
+            let drop_n = self.logs.len() - MAX_LOG_LINES;
             self.logs.drain(0..drop_n);
         }
     }
@@ -1910,6 +1924,7 @@ impl eframe::App for DecalLabApp {
                         &self.theme,
                         &mut self.gen_state,
                         self.generation_running,
+                        self.generation_paused,
                         true,
                         &mut actions,
                     );
@@ -2272,7 +2287,7 @@ mod responsive_tests {
                             match tab_idx {
                                 0 => {
                                     let mut a = Vec::new();
-                                    generate::draw(ui, &theme, &mut gen_state, false, true, &mut a);
+                                    generate::draw(ui, &theme, &mut gen_state, false, false, true, &mut a);
                                 }
                                 1 => {
                                     let mut a = Vec::new();

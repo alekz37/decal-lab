@@ -81,7 +81,11 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     __global const half *target_lab_mip2,
     __global const half *canvas_lab_mip2,
     int mip_w,
-    int mip_h
+    int mip_h,
+    __global const half *target_lab_mip1,
+    __global const half *canvas_lab_mip1,
+    int mip1_w,
+    int mip1_h
 ) {
     int g = get_group_id(0);
     int lid = get_local_id(0);
@@ -89,7 +93,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 
     __local int l_cx, l_cy, l_w, l_h, l_rot, l_shape_type;
     __local int l_bx0, l_by0, l_bx1, l_by1, l_stride, l_nx, l_sample_count;
-    __local int l_mbx0, l_mby0, l_mbx1, l_mby1, l_use_mip2, l_is_coarse;
+    __local int l_mbx0, l_mby0, l_mbx1, l_mby1, l_mip_mode, l_is_coarse;
     __local int l_x0, l_y0, l_cw, l_ch, l_do_snap, l_smart_prop;
     __local float l_dudx, l_dudy, l_u0, l_dvdx, l_dvdy, l_v0, l_skew, l_v_spill;
     __local float l_base_ang, l_tol, l_r_probe_max;
@@ -412,10 +416,15 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         if (area > 4096) {
             stride = clamp((int)ceil(native_sqrt((float)area / 4096.0f)), 1, 12);
         }
-        int use_mip2 = (mip_w > 0 && stride >= 3) ? 1 : 0;
-        int is_coarse = (use_mip2 != 0 || stride > 1) ? 1 : 0;
+        int mip_mode = 0;
+        if (mip_w > 0 && stride >= 3) {
+            mip_mode = 2;
+        } else if (mip1_w > 0 && stride == 2) {
+            mip_mode = 1;
+        }
+        int is_coarse = (mip_mode != 0 || stride > 1) ? 1 : 0;
         int nx, ny, eff_stride, mbx0 = 0, mby0 = 0, mbx1 = 0, mby1 = 0;
-        if (use_mip2 != 0) {
+        if (mip_mode == 2) {
             mbx0 = bx0 >> 2;
             mby0 = by0 >> 2;
             mbx1 = min(mip_w - 1, bx1 >> 2);
@@ -426,6 +435,16 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             eff_stride = (m_area > 1024) ? clamp((int)ceil(native_sqrt((float)m_area / 1024.0f)), 1, 4) : 1;
             nx = (mbw + eff_stride - 1) / eff_stride;
             ny = (mbh + eff_stride - 1) / eff_stride;
+        } else if (mip_mode == 1) {
+            mbx0 = bx0 >> 1;
+            mby0 = by0 >> 1;
+            mbx1 = min(mip1_w - 1, bx1 >> 1);
+            mby1 = min(mip1_h - 1, by1 >> 1);
+            int mbw = max(1, mbx1 - mbx0 + 1);
+            int mbh = max(1, mby1 - mby0 + 1);
+            eff_stride = 1;
+            nx = mbw;
+            ny = mbh;
         } else {
             eff_stride = stride;
             nx = (bw + eff_stride - 1) / eff_stride;
@@ -446,7 +465,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         l_mby0 = mby0;
         l_mbx1 = mbx1;
         l_mby1 = mby1;
-        l_use_mip2 = use_mip2;
+        l_mip_mode = mip_mode;
         l_is_coarse = is_coarse;
         l_stride = eff_stride;
         l_nx = nx;
@@ -471,8 +490,13 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     int nx = l_nx;
     float inv_nx = 1.0f / (float)nx;
     int stride = l_stride;
-    int use_mip2 = l_use_mip2;
+    int mip_mode = l_mip_mode;
     int is_coarse = l_is_coarse;
+    int mip_w_cur = (mip_mode == 2) ? mip_w : mip1_w;
+    int mip_shift = mip_mode;
+    int mip_off = (mip_mode == 2) ? 2 : 1;
+    __global const half *t_mip = (mip_mode == 2) ? target_lab_mip2 : target_lab_mip1;
+    __global const half *c_mip = (mip_mode == 2) ? canvas_lab_mip2 : canvas_lab_mip1;
     int bx0 = l_bx0;
     int by0 = l_by0;
     int mbx0 = l_mbx0;
@@ -498,11 +522,11 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             while (gx >= nx) { gy++; gx -= nx; }
             while (gx < 0) { gy--; gx += nx; }
             int px, py, mx = 0, my = 0;
-            if (use_mip2 != 0) {
+            if (mip_mode != 0) {
                 mx = min(l_mbx1, mbx0 + gx * stride + off_s);
                 my = min(l_mby1, mby0 + gy * stride + off_s);
-                px = min(img_w - 1, (mx << 2) + 2);
-                py = min(img_h - 1, (my << 2) + 2);
+                px = min(img_w - 1, (mx << mip_shift) + mip_off);
+                py = min(img_h - 1, (my << mip_shift) + mip_off);
             } else {
                 px = min(l_bx1, bx0 + gx * stride + off_s);
                 py = min(l_by1, by0 + gy * stride + off_s);
@@ -513,10 +537,10 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
             if (shape_mask_uv(stype, u, v) > 0.0f) {
                 float4 tl, cl;
-                if (use_mip2 != 0) {
-                    int midx = my * mip_w + mx;
-                    tl = load_lab4(target_lab_mip2, midx);
-                    cl = load_lab4(canvas_lab_mip2, midx);
+                if (mip_mode != 0) {
+                    int midx = my * mip_w_cur + mx;
+                    tl = load_lab4(t_mip, midx);
+                    cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
                     tl = target_lab[idx];
@@ -550,11 +574,11 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             while (gx >= nx) { gy++; gx -= nx; }
             while (gx < 0) { gy--; gx += nx; }
             int px, py, mx = 0, my = 0;
-            if (use_mip2 != 0) {
+            if (mip_mode != 0) {
                 mx = min(l_mbx1, mbx0 + gx * stride + off_s);
                 my = min(l_mby1, mby0 + gy * stride + off_s);
-                px = min(img_w - 1, (mx << 2) + 2);
-                py = min(img_h - 1, (my << 2) + 2);
+                px = min(img_w - 1, (mx << mip_shift) + mip_off);
+                py = min(img_h - 1, (my << mip_shift) + mip_off);
             } else {
                 px = min(l_bx1, bx0 + gx * stride + off_s);
                 py = min(l_by1, by0 + gy * stride + off_s);
@@ -566,10 +590,10 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             float m = shape_mask_uv(stype, u, v);
             if (m > 0.0f) {
                 float4 tl, cl;
-                if (use_mip2 != 0) {
-                    int midx = my * mip_w + mx;
-                    tl = load_lab4(target_lab_mip2, midx);
-                    cl = load_lab4(canvas_lab_mip2, midx);
+                if (mip_mode != 0) {
+                    int midx = my * mip_w_cur + mx;
+                    tl = load_lab4(t_mip, midx);
+                    cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
                     tl = target_lab[idx];

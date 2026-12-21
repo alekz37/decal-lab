@@ -130,6 +130,76 @@ impl PreviewWorker {
     }
 }
 
+struct PauseController {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl PauseController {
+    fn spawn_stdin_listener() -> Self {
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let bg = Arc::clone(&state);
+        thread::spawn(move || {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            let mut reader = std::io::BufReader::new(stdin.lock());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        // EOF / closed pipe: never stay trapped paused.
+                        if let Ok(mut paused) = bg.0.lock() {
+                            if *paused {
+                                *paused = false;
+                                bg.1.notify_all();
+                            }
+                        }
+                        break;
+                    }
+                    Ok(_) => {
+                        let cmd = line.trim().to_ascii_lowercase();
+                        match cmd.as_str() {
+                            "pause" => {
+                                if let Ok(mut paused) = bg.0.lock() {
+                                    *paused = true;
+                                    bg.1.notify_all();
+                                }
+                            }
+                            "resume" => {
+                                if let Ok(mut paused) = bg.0.lock() {
+                                    *paused = false;
+                                    bg.1.notify_all();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+        Self { state }
+    }
+
+    fn wait_if_paused(&self, cur_layer: u32, stop_at: u32) {
+        let Ok(mut paused) = self.state.0.lock() else {
+            return;
+        };
+        if !*paused {
+            return;
+        }
+        println!("[paused] layer {cur_layer}/{stop_at}");
+        flush_stdout();
+        while *paused {
+            paused = match self.state.1.wait(paused) {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+        }
+        println!("[resumed] layer {cur_layer}/{stop_at}");
+        flush_stdout();
+    }
+}
+
 impl Drop for PreviewWorker {
     fn drop(&mut self) {
         self.finish();
@@ -718,7 +788,10 @@ fn run_single_job(
     let mut cdf_buf = bandit.build_cdf(effective_gradients && shape_mode_i32 != 10);
     session.update_prim_cdf(&cdf_buf)?;
 
+    let pause_ctrl = PauseController::spawn_stdin_listener();
+
     while cur_layer < stop_at {
+        pause_ctrl.wait_if_paused(cur_layer, stop_at);
         if pending_preview.as_ref().is_some_and(|p| p.is_ready()) {
             if let Some(prev) = pending_preview.take() {
                 let (pw, ph, rgba, pl, ps) = prev.finish()?;

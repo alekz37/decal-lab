@@ -291,6 +291,7 @@ pub fn draw(
     theme: &Theme,
     state: &mut GenerateState,
     generation_running: bool,
+    generation_paused: bool,
     can_generate: bool,
     actions: &mut Vec<GenerateAction>,
 ) {
@@ -301,7 +302,17 @@ pub fn draw(
         widgets::SplitLayout::SideBySide { left_w, right_w } => {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = SPLIT_GAP;
-                draw_controls(ui, theme, state, generation_running, can_generate, left_w, total_h, actions);
+                draw_controls(
+                    ui,
+                    theme,
+                    state,
+                    generation_running,
+                    generation_paused,
+                    can_generate,
+                    left_w,
+                    total_h,
+                    actions,
+                );
                 draw_preview(ui, theme, state, generation_running, right_w, total_h, actions);
             });
         }
@@ -313,7 +324,17 @@ pub fn draw(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = SPLIT_GAP;
                 draw_preview(ui, theme, state, generation_running, width, preview_h, actions);
-                draw_controls(ui, theme, state, generation_running, can_generate, width, controls_h, actions);
+                draw_controls(
+                    ui,
+                    theme,
+                    state,
+                    generation_running,
+                    generation_paused,
+                    can_generate,
+                    width,
+                    controls_h,
+                    actions,
+                );
             });
         }
     }
@@ -325,6 +346,7 @@ fn draw_controls(
     theme: &Theme,
     state: &mut GenerateState,
     generation_running: bool,
+    generation_paused: bool,
     can_generate: bool,
     left_w: f32,
     total_h: f32,
@@ -1272,67 +1294,82 @@ fn draw_controls(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let folder_w = 36.0;
-                        let rem = (inner_w - folder_w - 16.0).max(80.0);
+                        let pause_w = 36.0;
                         let compact_dock = inner_w < 385.0;
-                        let prim_lbl = if compact_dock {
-                            "Generate"
-                        } else {
-                            "Generate with current settings"
-                        };
-                        let stop_lbl = if compact_dock {
-                            "Stop"
-                        } else {
-                            "Stop current generation"
-                        };
-                        let prim_w = rem * 0.56;
-                        let stop_w = rem * 0.44;
-                        let can_start = !generation_running && !state.images.is_empty() && can_generate;
-                        if widgets::primary_button_expanded(
-                            ui,
-                            theme,
-                            prim_lbl,
-                            can_start,
-                            prim_w,
-                        )
-                        .clicked()
-                        {
-                            let profile_label = state
-                                .settings
-                                .get(state.selected_profile_idx)
-                                .map(|p| p.label.clone())
-                                .unwrap_or_default();
-                            let payload = json!({
-                                "profile_label": profile_label,
-                                "use_custom": state.custom.enabled,
-                                "custom_values": state.custom_values_json(),
-                                "subject_focus": {
-                                    "enabled": state.subject_focus_enabled,
-                                    "mode": match state.subject_detail_mode {
-                                        SubjectDetailMode::Auto => "auto",
-                                        SubjectDetailMode::Manual => "manual",
+                        if generation_running {
+                            let stop_w = (inner_w - pause_w - folder_w - 16.0).max(80.0);
+                            let stop_lbl = if compact_dock {
+                                "Stop"
+                            } else {
+                                "Stop current generation"
+                            };
+                            if widgets::danger_button_expanded(ui, theme, stop_lbl, true, stop_w)
+                                .clicked()
+                            {
+                                actions.push(GenerateAction::Call {
+                                    method: "stop_generate",
+                                    args: json!([]),
+                                });
+                            }
+                            let pause_tip = if generation_paused {
+                                "Resume generation"
+                            } else {
+                                "Pause generation"
+                            };
+                            if widgets::pause_play_icon_button(ui, theme, generation_paused)
+                                .on_hover_text(pause_tip)
+                                .clicked()
+                            {
+                                actions.push(GenerateAction::Call {
+                                    method: if generation_paused {
+                                        "resume_generate"
+                                    } else {
+                                        "pause_generate"
                                     },
-                                    "subject_detail": state.subject_detail,
-                                    "bg_detail": state.bg_detail,
-                                }
-                            });
-                            actions.push(GenerateAction::Call {
-                                method: "start_generate",
-                                args: json!([payload]),
-                            });
-                        }
-                        if widgets::danger_button_expanded(
-                            ui,
-                            theme,
-                            stop_lbl,
-                            generation_running,
-                            stop_w,
-                        )
-                        .clicked()
-                        {
-                            actions.push(GenerateAction::Call {
-                                method: "stop_generate",
-                                args: json!([]),
-                            });
+                                    args: json!([]),
+                                });
+                            }
+                        } else {
+                            let prim_w = (inner_w - folder_w - 8.0).max(80.0);
+                            let prim_lbl = if compact_dock {
+                                "Generate"
+                            } else {
+                                "Generate with current settings"
+                            };
+                            let can_start = !state.images.is_empty() && can_generate;
+                            if widgets::primary_button_expanded(
+                                ui,
+                                theme,
+                                prim_lbl,
+                                can_start,
+                                prim_w,
+                            )
+                            .clicked()
+                            {
+                                let profile_label = state
+                                    .settings
+                                    .get(state.selected_profile_idx)
+                                    .map(|p| p.label.clone())
+                                    .unwrap_or_default();
+                                let payload = json!({
+                                    "profile_label": profile_label,
+                                    "use_custom": state.custom.enabled,
+                                    "custom_values": state.custom_values_json(),
+                                    "subject_focus": {
+                                        "enabled": state.subject_focus_enabled,
+                                        "mode": match state.subject_detail_mode {
+                                            SubjectDetailMode::Auto => "auto",
+                                            SubjectDetailMode::Manual => "manual",
+                                        },
+                                        "subject_detail": state.subject_detail,
+                                        "bg_detail": state.bg_detail,
+                                    }
+                                });
+                                actions.push(GenerateAction::Call {
+                                    method: "start_generate",
+                                    args: json!([payload]),
+                                });
+                            }
                         }
                         if widgets::folder_icon_button(ui, theme)
                             .on_hover_text("Open output folder")

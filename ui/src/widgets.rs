@@ -662,6 +662,67 @@ pub fn close_icon_button(ui: &mut Ui, theme: &Theme, size: f32) -> Response {
     response
 }
 
+/// Crisp vector pause/play icon button (36×36, matching the Output folder button).
+pub fn pause_play_icon_button(ui: &mut Ui, theme: &Theme, paused: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("h"), response.hovered(), ANIM_FAST);
+    let (top_col, bot_col, border, icon_col) = if paused {
+        let base_top = Color32::from_rgb(0x1f, 0x3b, 0x6b);
+        let base_bot = Color32::from_rgb(0x14, 0x28, 0x4d);
+        let hov_top = Color32::from_rgb(0x28, 0x4f, 0x8f);
+        let hov_bot = Color32::from_rgb(0x1b, 0x36, 0x66);
+        let (t, b) = if response.is_pointer_button_down_on() {
+            (base_bot, base_top)
+        } else {
+            (lerp_color(base_top, hov_top, hover_t), lerp_color(base_bot, hov_bot, hover_t))
+        };
+        let bd = lerp_color(
+            Color32::from_rgba_premultiplied(88, 152, 255, 160),
+            Color32::from_rgba_premultiplied(128, 180, 255, 220),
+            hover_t,
+        );
+        (t, b, bd, Color32::WHITE)
+    } else {
+        let (t, b) = if response.is_pointer_button_down_on() {
+            (theme.btn_top_active, theme.btn_bot_active)
+        } else {
+            (
+                lerp_color(theme.btn_top_idle, theme.btn_top_hover, hover_t),
+                lerp_color(theme.btn_bot_idle, theme.btn_bot_hover, hover_t),
+            )
+        };
+        let bd = lerp_color(theme.border, theme.border_strong, hover_t);
+        (t, b, bd, theme.text_primary)
+    };
+    paint_gradient_rounded_rect(ui.painter(), rect, RADIUS_BTN_LG, top_col, bot_col, border);
+
+    let c = rect.center();
+    if paused {
+        // Play triangle
+        let pts = vec![
+            Pos2::new(c.x - 4.5, c.y - 6.0),
+            Pos2::new(c.x + 6.0, c.y),
+            Pos2::new(c.x - 4.5, c.y + 6.0),
+        ];
+        ui.painter().add(egui::Shape::convex_polygon(pts, icon_col, Stroke::NONE));
+    } else {
+        // Pause double bars
+        let bar_w = 3.2;
+        let bar_h = 11.5;
+        let gap = 2.2;
+        let left = Rect::from_center_size(Pos2::new(c.x - (bar_w * 0.5 + gap * 0.5), c.y), Vec2::new(bar_w, bar_h));
+        let right = Rect::from_center_size(Pos2::new(c.x + (bar_w * 0.5 + gap * 0.5), c.y), Vec2::new(bar_w, bar_h));
+        ui.painter().rect_filled(left, CornerRadius::same(1), icon_col);
+        ui.painter().rect_filled(right, CornerRadius::same(1), icon_col);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
 /// Crisp vector folder icon button matching the Output button beside Stop.
 pub fn folder_icon_button(ui: &mut Ui, theme: &Theme) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());

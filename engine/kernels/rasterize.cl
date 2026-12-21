@@ -1141,3 +1141,79 @@ __kernel void build_lab_mip2_region(
         }
     }
 }
+
+// Build L2-resident 1/2-resolution half4 mip1 pyramid for stride-2 candidate screening.
+__kernel void build_lab_mip1_region(
+    __global const float4 *target_lab,
+    __global const float4 *canvas_lab,
+    __global half *target_lab_mip1,
+    __global half *canvas_lab_mip1,
+    int img_w,
+    int img_h,
+    int mip_w,
+    int mip_h,
+    int mx0,
+    int my0,
+    int mx1,
+    int my1,
+    int update_target
+) {
+    int mx = mx0 + get_global_id(0);
+    int my = my0 + get_global_id(1);
+    if (mx > mx1 || my > my1 || mx >= mip_w || my >= mip_h) return;
+
+    int x0 = mx << 1;
+    int y0 = my << 1;
+    int x1 = min(img_w, x0 + 2);
+    int y1 = min(img_h, y0 + 2);
+
+    float3 cl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float e0_sum = 0.0f;
+    float3 tl_sum = (float3)(0.0f, 0.0f, 0.0f);
+    float w_pos_sum = 0.0f;
+    float w_neg_sum = 0.0f;
+    int n_tot = 0;
+    int n_pos = 0;
+
+    for (int py = y0; py < y1; ++py) {
+        int row = py * img_w;
+        for (int px = x0; px < x1; ++px) {
+            int idx = row + px;
+            float4 tl = target_lab[idx];
+            float4 cl = canvas_lab[idx];
+            n_tot++;
+            if (tl.w > 0.0f) {
+                n_pos++;
+                cl_sum += cl.xyz;
+                e0_sum += cl.w;
+                if (update_target != 0) {
+                    tl_sum += tl.xyz;
+                    w_pos_sum += tl.w;
+                }
+            } else if (update_target != 0) {
+                w_neg_sum += tl.w;
+            }
+        }
+    }
+
+    int midx = my * mip_w + mx;
+    float inv_tot = 1.0f / (float)max(1, n_tot);
+    if (n_pos > 0) {
+        float inv_pos = 1.0f / (float)n_pos;
+        store_lab4(canvas_lab_mip1, midx, (float4)(cl_sum * inv_pos, e0_sum * inv_tot));
+    } else {
+        store_lab4(canvas_lab_mip1, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+
+    if (update_target != 0) {
+        if (w_neg_sum < 0.0f) {
+            float3 avg_t = (n_pos > 0) ? (tl_sum / (float)n_pos) : (float3)(0.0f, 0.0f, 0.0f);
+            store_lab4(target_lab_mip1, midx, (float4)(avg_t, w_neg_sum * inv_tot));
+        } else if (n_pos > 0) {
+            float inv_pos = 1.0f / (float)n_pos;
+            store_lab4(target_lab_mip1, midx, (float4)(tl_sum * inv_pos, w_pos_sum * inv_tot));
+        } else {
+            store_lab4(target_lab_mip1, midx, (float4)(0.0f, 0.0f, 0.0f, 0.0f));
+        }
+    }
+}
