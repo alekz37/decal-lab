@@ -346,7 +346,7 @@ impl GpuEngine {
         }
         .max(32);
         let hc_wg_size = if is_nvidia {
-            32
+            256usize.min(max_wg)
         } else {
             64usize.min(max_wg)
         }

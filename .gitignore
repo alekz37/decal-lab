@@ -23,4 +23,7 @@ target/
 engine/target/
 graphify-out/cache/
 
+# Python virtual environment
+.venv/
+
 Decal Lab.exe
