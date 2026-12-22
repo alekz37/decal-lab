@@ -59,6 +59,8 @@ pub struct DecalLabApp {
     selected_process_idx: usize,
     generator_available: bool,
     active_backend: Option<String>,
+    backend_pref: String,
+    cuda_available: bool,
     generation_running: bool,
     generation_paused: bool,
     release_url: String,
@@ -162,6 +164,8 @@ impl DecalLabApp {
             selected_process_idx: 0,
             generator_available: engine_available,
             active_backend: None,
+            backend_pref: "auto".to_string(),
+            cuda_available: cfg!(windows) && Path::new(r"C:\Windows\System32\nvcuda.dll").is_file(),
             generation_running: false,
             generation_paused: false,
             release_url: String::new(),
@@ -1002,6 +1006,12 @@ impl DecalLabApp {
             .get("generator_available")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        if let Some(be) = state.get("generator_backend").and_then(Value::as_str) {
+            self.backend_pref = be.to_string();
+        }
+        if let Some(avail) = state.get("cuda_available").and_then(Value::as_bool) {
+            self.cuda_available = avail;
+        }
         let next_running = state
             .get("generation_running")
             .and_then(Value::as_bool)
@@ -1899,16 +1909,61 @@ impl DecalLabApp {
                         self.call("set_ui_theme", json!([theme_name]));
                     }
                     if show_gpu_badge {
-                        widgets::badge_pill(
-                            ui,
-                            &self.theme,
-                            &gpu_label,
-                            if self.generator_available {
-                                self.theme.text_muted
-                            } else {
-                                self.theme.coral
-                            },
+                        let can_switch = self.generator_available
+                            && !self.generation_running
+                            && self.cuda_available;
+                        let pill_color = if !self.generator_available {
+                            self.theme.coral
+                        } else if gpu_label.starts_with("CUDA") {
+                            self.theme.accent
+                        } else {
+                            self.theme.text_muted
+                        };
+                        let resp = ui.add(
+                            egui::Button::new(
+                                RichText::new(&gpu_label)
+                                    .size(10.8)
+                                    .color(pill_color),
+                            )
+                            .fill(egui::Color32::from_rgba_unmultiplied(
+                                pill_color.r(),
+                                pill_color.g(),
+                                pill_color.b(),
+                                28,
+                            ))
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    pill_color.r(),
+                                    pill_color.g(),
+                                    pill_color.b(),
+                                    90,
+                                ),
+                            ))
+                            .corner_radius(egui::CornerRadius::same(10)),
                         );
+                        let resp = if can_switch {
+                            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Click to switch between CUDA and OpenCL")
+                        } else if !self.generator_available {
+                            resp.on_hover_text("Engine executable not found")
+                        } else if self.generation_running {
+                            resp.on_hover_text("Cannot switch GPU backend while running")
+                        } else {
+                            resp.on_hover_text("CUDA not available on this system (OpenCL only)")
+                        };
+                        if can_switch && resp.clicked() {
+                            let currently_cuda = self.backend_pref == "cuda"
+                                || self.active_backend.as_deref() == Some("CUDA GPU");
+                            let next = if currently_cuda { "opencl" } else { "cuda" };
+                            self.backend_pref = next.to_string();
+                            self.active_backend = Some(if next == "cuda" {
+                                "CUDA GPU".to_string()
+                            } else {
+                                "OpenCL GPU".to_string()
+                            });
+                            self.call("set_generator_backend", json!([next]));
+                        }
                     }
                     if show_inline_progress {
                         ui.label(

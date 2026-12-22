@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const SUPPORTED_UI_LANGUAGES: &[&str] = &["en", "pt-br", "zh", "zh-tw", "ko", "es", "it"];
 pub const SUPPORTED_UI_GLASS_MODES: &[&str] = &["full", "eco"];
 pub const SUPPORTED_UI_THEMES: &[&str] = &["glass", "oled"];
+pub const SUPPORTED_GENERATOR_BACKENDS: &[&str] = &["auto", "opencl", "cuda"];
 
 static PREF_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -32,6 +33,10 @@ fn default_ui_theme() -> String {
     "glass".to_string()
 }
 
+fn default_generator_backend() -> String {
+    "auto".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct UiPreferences {
@@ -42,6 +47,8 @@ pub struct UiPreferences {
     pub write_workspace_signature: bool,
     pub text_import_shape_notice_dismissed: bool,
     pub generator_gpu_device: String,
+    #[serde(default = "default_generator_backend")]
+    pub generator_backend: String,
     #[serde(default = "default_one")]
     pub generator_parallel_jobs: i32,
     pub subject_focus_enabled: bool,
@@ -67,6 +74,7 @@ impl Default for UiPreferences {
             write_workspace_signature: true,
             text_import_shape_notice_dismissed: false,
             generator_gpu_device: String::new(),
+            generator_backend: default_generator_backend(),
             generator_parallel_jobs: 1,
             subject_focus_enabled: false,
             subject_detail_mode: default_subject_detail_mode(),
@@ -106,6 +114,12 @@ impl UiPreferences {
             theme
         } else {
             "glass".to_string()
+        };
+        let be = self.generator_backend.trim().to_ascii_lowercase();
+        self.generator_backend = if SUPPORTED_GENERATOR_BACKENDS.contains(&be.as_str()) {
+            be
+        } else {
+            "auto".to_string()
         };
         let sf_mode = self.subject_detail_mode.trim().to_ascii_lowercase();
         self.subject_detail_mode = if sf_mode == "manual" {

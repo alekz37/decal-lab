@@ -157,6 +157,8 @@ impl NativeDispatcher {
             "parallel_jobs": prefs.generator_parallel_jobs.max(1),
             "max_parallel_jobs": 4,
             "selected_gpu_key": prefs.generator_gpu_device,
+            "generator_backend": prefs.generator_backend,
+            "cuda_available": cfg!(windows) && Path::new(r"C:\Windows\System32\nvcuda.dll").is_file(),
             "subject_focus_enabled": prefs.subject_focus_enabled,
             "subject_detail_mode": prefs.subject_detail_mode,
             "ui_theme": prefs.ui_theme,
@@ -287,6 +289,26 @@ impl NativeDispatcher {
                 prefs.ui_theme = theme.to_string();
                 match decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
                     Ok(()) => self.respond_ok(id, json!({ "ok": true, "ui_theme": theme }), ctx),
+                    Err(e) => self.respond_err(id, e, ctx),
+                }
+            }
+            "set_generator_backend" => {
+                let raw = args.get(0).and_then(Value::as_str).unwrap_or("auto");
+                let norm = raw.trim().to_ascii_lowercase();
+                let backend = match norm.as_str() {
+                    "cuda" => "cuda",
+                    "opencl" => "opencl",
+                    _ => "auto",
+                };
+                let prefs_path = self.paths.preferences_path();
+                let mut prefs = decal_lab_core::prefs::load_ui_preferences(&prefs_path);
+                prefs.generator_backend = backend.to_string();
+                match decal_lab_core::prefs::save_ui_preferences_atomic(&prefs_path, &prefs) {
+                    Ok(()) => self.respond_ok(
+                        id,
+                        json!({ "ok": true, "generator_backend": backend }),
+                        ctx,
+                    ),
                     Err(e) => self.respond_err(id, e, ctx),
                 }
             }
@@ -847,10 +869,12 @@ impl NativeDispatcher {
                     Some(dev) => {
                         gpu_env_overrides.insert("DECAL_LAB_GPU_NAME".to_string(), dev.name.clone());
                         gpu_env_overrides.insert("DECAL_LAB_GPU_VENDOR".to_string(), dev.vendor_kind.clone());
-                        let chosen_backend = if dev.vendor_kind == "nvidia" {
-                            "auto"
-                        } else {
-                            "opencl"
+                        let chosen_backend = match prefs.generator_backend.as_str() {
+                            "opencl" => "opencl",
+                            "cuda" if dev.vendor_kind == "nvidia" => "cuda",
+                            "cuda" => "opencl",
+                            _ if dev.vendor_kind == "nvidia" => "auto",
+                            _ => "opencl",
                         };
                         self.emit(
                             "log",
@@ -864,7 +888,7 @@ impl NativeDispatcher {
                         );
                         Some(chosen_backend.to_string())
                     }
-                    None => Some("auto".to_string()),
+                    None => Some(prefs.generator_backend.clone()),
                 };
                 if prefs.generator_parallel_jobs > 1 && queue.len() > 1 {
                     self.emit(
