@@ -414,6 +414,41 @@ mod tests {
         // Too-short buffer yields (0, false)
         assert_eq!(score_layer_blob(&raw[..16], profile), (0, false));
     }
+
+    #[test]
+    fn converts_legacy_geometry_to_save_safe_fh6_fields() {
+        let rect = serde_json::json!({
+            "type": 2,
+            "data": [100.0, -50.0, 254.0, 127.0, 30.0],
+            "color": [255, 10, 20, 255]
+        });
+        let w = parse_fh6_write_shape(0, &rect).expect("rect should convert");
+        assert_eq!(w.shape_word, 0x0065);
+        assert_eq!(w.x, 100.0);
+        assert_eq!(w.y, 50.0);
+        assert!((w.sx - 2.0).abs() < 1e-5);
+        assert!((w.sy - 1.0).abs() < 1e-5);
+        assert!((w.rotation - 330.0).abs() < 1e-5);
+
+        let ellipse = serde_json::json!({
+            "type": 8,
+            "data": [0.0, 10.0, 126.0, 63.0, 45.0],
+            "color": [1, 2, 3, 255]
+        });
+        let we = parse_fh6_write_shape(1, &ellipse).expect("ellipse should convert");
+        assert_eq!(we.shape_word, 0x0066);
+        assert!((we.sx - 2.0).abs() < 1e-5);
+        assert!((we.sy - 1.0).abs() < 1e-5);
+        assert_eq!(we.rotation, 0.0);
+
+        // Transparent sentinel is skipped
+        let sentinel = serde_json::json!({
+            "type": 1,
+            "data": [0.0, 0.0, 1000.0, 1000.0, 0.0],
+            "color": [0, 0, 0, 0]
+        });
+        assert!(parse_fh6_write_shape(0, &sentinel).is_none());
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1018,6 +1053,164 @@ pub fn export_fh6_layer_table_to_json(
     Err("Forza layer export is only supported on Windows.".to_string())
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug)]
+struct Fh6WriteShape {
+    shape_word: u16,
+    x: f32,
+    y: f32,
+    sx: f32,
+    sy: f32,
+    rotation: f32,
+    skew: f32,
+    color: [u8; 4],
+    mask: bool,
+}
+
+#[cfg(any(windows, test))]
+fn parse_fh6_write_shape(index: usize, shape: &serde_json::Value) -> Option<Fh6WriteShape> {
+    let data = shape.get("data").and_then(serde_json::Value::as_array)?;
+    if data.len() < 4 {
+        return None;
+    }
+    let color_arr = shape.get("color").and_then(serde_json::Value::as_array);
+    let color = match color_arr {
+        Some(c) if c.len() >= 4 => [
+            c[0].as_u64().unwrap_or(255).min(255) as u8,
+            c[1].as_u64().unwrap_or(255).min(255) as u8,
+            c[2].as_u64().unwrap_or(255).min(255) as u8,
+            c[3].as_u64().unwrap_or(255).min(255) as u8,
+        ],
+        Some(c) if c.len() == 3 => [
+            c[0].as_u64().unwrap_or(255).min(255) as u8,
+            c[1].as_u64().unwrap_or(255).min(255) as u8,
+            c[2].as_u64().unwrap_or(255).min(255) as u8,
+            255,
+        ],
+        _ => [255, 255, 255, 255],
+    };
+
+    let mask = ["mask", "is_mask", "isMask"]
+        .iter()
+        .find_map(|k| shape.get(*k).and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| {
+            data.get(6)
+                .and_then(serde_json::Value::as_f64)
+                .map(|v| (v as i64) != 0)
+                .unwrap_or(false)
+        });
+
+    let has_explicit_word = [
+        "shape_word",
+        "shapeWord",
+        "type_word",
+        "typeWord",
+        "shape_id_word",
+        "shape_id_byte",
+        "font_shape",
+        "fontShape",
+    ]
+    .iter()
+    .any(|k| shape.get(*k).is_some());
+
+    let shape_type = shape.get("type").and_then(serde_json::Value::as_u64).unwrap_or(1) as u32;
+
+    if !has_explicit_word
+        && matches!(
+            shape_type,
+            1 | 2 | 4 | 8 | 16 | 32 | 64 | 65 | 66 | 67 | 68 | 69
+        )
+    {
+        if color[3] == 0 {
+            return None;
+        }
+        let x = data.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+        let y = data.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+        let w = data.get(2).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+        let h = data.get(3).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+        let mut rot = data.get(4).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+        let skew = data.get(5).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+
+        let (shape_word, div_x, div_y): (u16, f32, f32) = match shape_type {
+            1 | 2 => {
+                if shape_type != 2 {
+                    rot = 0.0;
+                }
+                (0x0065, 127.0, 127.0)
+            }
+            4 => (0x0067, 127.0, 110.0),
+            32 => (0x006D, 127.0, 63.5),
+            64 => (0x0068, 128.5, 128.5),
+            65 => (0x0082, 128.5, 128.5),
+            66 => (0x008A, 128.5, 128.5),
+            67 => (0x0081, 128.5, 128.5),
+            68 => (0x00E4, 128.4, 128.4),
+            69 => (0x00D5, 128.5, 128.5),
+            8 | 16 => {
+                if shape_type != 16 {
+                    rot = 0.0;
+                }
+                (0x0066, 63.0, 63.0)
+            }
+            _ => (0x0066, 63.0, 63.0),
+        };
+        return Some(Fh6WriteShape {
+            shape_word,
+            x,
+            y: -y,
+            sx: w / div_x,
+            sy: h / div_y,
+            rotation: (360.0 - rot).rem_euclid(360.0),
+            skew,
+            color,
+            mask,
+        });
+    }
+
+    // Transparent canvas sentinel at index 0
+    if index == 0 && color[3] == 0 {
+        let x = data.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let y = data.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let w = data.get(2).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let h = data.get(3).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        if x == 0.0 && y == 0.0 && w > 0.0 && h > 0.0 {
+            return None;
+        }
+    }
+
+    let shape_word = shape
+        .get("shape_id_word")
+        .or_else(|| shape.get("shape_word"))
+        .or_else(|| shape.get("shapeWord"))
+        .or_else(|| shape.get("type_word"))
+        .or_else(|| shape.get("typeWord"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|w| w as u16)
+        .or_else(|| {
+            shape
+                .get("shape_id_byte")
+                .and_then(serde_json::Value::as_u64)
+                .map(|b| (b & 0xFF) as u16)
+        })
+        .unwrap_or_else(|| shape_type.saturating_sub(TYPE_CODE_BASE) as u16);
+
+    if shape_word == 0 {
+        return None;
+    }
+
+    Some(Fh6WriteShape {
+        shape_word,
+        x: data.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+        y: data.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+        sx: data.get(2).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32,
+        sy: data.get(3).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32,
+        rotation: data.get(4).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+        skew: data.get(5).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32,
+        color,
+        mask,
+    })
+}
+
 #[cfg(windows)]
 pub fn import_json_into_fh6_layer_table(
     pid: u32,
@@ -1037,6 +1230,15 @@ pub fn import_json_into_fh6_layer_table(
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "JSON file does not contain a 'shapes' array.".to_string())?;
 
+    let prepared: Vec<Fh6WriteShape> = shapes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| parse_fh6_write_shape(i, s))
+        .collect();
+    if prepared.is_empty() {
+        return Err("JSON contains no valid FH6-compatible shapes to import.".to_string());
+    }
+
     let table_addr = match manual_table_addr {
         Some(a) => a,
         None => locate_layer_table(pid, game, layer_count)?.table_address,
@@ -1044,9 +1246,9 @@ pub fn import_json_into_fh6_layer_table(
     let _count_addr = manual_count_addr;
 
     let mem = ProcessMemory::open(pid, true)?;
-    let write_count = shapes.len().min(layer_count as usize);
+    let write_count = prepared.len().min(layer_count as usize);
 
-    for (idx, shape) in shapes.iter().take(write_count).enumerate() {
+    for (idx, item) in prepared.iter().take(write_count).enumerate() {
         let Some(entry_addr) = idx.checked_mul(8).and_then(|off| table_addr.checked_add(off)) else {
             continue;
         };
@@ -1054,47 +1256,45 @@ pub fn import_json_into_fh6_layer_table(
         if ptr == 0 {
             continue;
         }
-        let data = shape.get("data").and_then(serde_json::Value::as_array);
-        let color = shape.get("color").and_then(serde_json::Value::as_array);
-        let shape_type = shape.get("type").and_then(serde_json::Value::as_u64).unwrap_or(1) as u32;
-        let shape_byte = shape
-            .get("shape_id_byte")
-            .and_then(serde_json::Value::as_u64)
-            .map(|b| b as u8)
-            .unwrap_or_else(|| (shape_type.saturating_sub(TYPE_CODE_BASE)) as u8);
 
-        if let Some(d) = data {
-            let px = d.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let py = d.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let mut pos_bytes = [0u8; 8];
-            pos_bytes[0..4].copy_from_slice(&px.to_le_bytes());
-            pos_bytes[4..8].copy_from_slice(&py.to_le_bytes());
-            mem.write(ptr.saturating_add(profile.layer_position_offset), &pos_bytes)?;
+        let mut pos_bytes = [0u8; 8];
+        pos_bytes[0..4].copy_from_slice(&item.x.to_le_bytes());
+        pos_bytes[4..8].copy_from_slice(&item.y.to_le_bytes());
+        mem.write(ptr.saturating_add(profile.layer_position_offset), &pos_bytes)?;
 
-            if d.len() >= 4 {
-                let sx = d.get(2).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32;
-                let sy = d.get(3).and_then(serde_json::Value::as_f64).unwrap_or(1.0) as f32;
-                let mut scale_bytes = [0u8; 8];
-                scale_bytes[0..4].copy_from_slice(&sx.to_le_bytes());
-                scale_bytes[4..8].copy_from_slice(&sy.to_le_bytes());
-                mem.write(ptr.saturating_add(profile.layer_scale_offset), &scale_bytes)?;
-            }
-            if let Some(rot) = d.get(4).and_then(serde_json::Value::as_f64) {
-                mem.write(ptr.saturating_add(profile.layer_rotation_offset), &(rot as f32).to_le_bytes())?;
-            }
+        let mut scale_bytes = [0u8; 8];
+        scale_bytes[0..4].copy_from_slice(&item.sx.to_le_bytes());
+        scale_bytes[4..8].copy_from_slice(&item.sy.to_le_bytes());
+        mem.write(ptr.saturating_add(profile.layer_scale_offset), &scale_bytes)?;
+
+        mem.write(ptr.saturating_add(profile.layer_rotation_offset), &item.rotation.to_le_bytes())?;
+        mem.write(ptr.saturating_add(profile.layer_skew_offset), &item.skew.to_le_bytes())?;
+        mem.write(ptr.saturating_add(profile.layer_color_offset), &item.color)?;
+        mem.write(ptr.saturating_add(profile.layer_mask_offset), &[if item.mask { 1 } else { 0 }])?;
+        mem.write(ptr.saturating_add(profile.layer_shape_id_offset), &item.shape_word.to_le_bytes())?;
+    }
+
+    // Clear any remaining unused template layers so old shapes don't bleed through
+    let mut zero_pos = [0u8; 8];
+    zero_pos[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+    zero_pos[4..8].copy_from_slice(&0.0f32.to_le_bytes());
+    let mut min_scale = [0u8; 8];
+    min_scale[0..4].copy_from_slice(&0.001f32.to_le_bytes());
+    min_scale[4..8].copy_from_slice(&0.001f32.to_le_bytes());
+    for idx in write_count..(layer_count as usize) {
+        let Some(entry_addr) = idx.checked_mul(8).and_then(|off| table_addr.checked_add(off)) else {
+            continue;
+        };
+        let ptr = mem.dereference_pointer(entry_addr);
+        if ptr == 0 {
+            continue;
         }
-        if let Some(c) = color {
-            if c.len() >= 4 {
-                let rgba = [
-                    c[0].as_u64().unwrap_or(255) as u8,
-                    c[1].as_u64().unwrap_or(255) as u8,
-                    c[2].as_u64().unwrap_or(255) as u8,
-                    c[3].as_u64().unwrap_or(255) as u8,
-                ];
-                mem.write(ptr.saturating_add(profile.layer_color_offset), &rgba)?;
-            }
-        }
-        mem.write(ptr.saturating_add(profile.layer_shape_id_offset), &[shape_byte])?;
+        let _ = mem.write(ptr.saturating_add(profile.layer_position_offset), &zero_pos);
+        let _ = mem.write(ptr.saturating_add(profile.layer_scale_offset), &min_scale);
+        let _ = mem.write(ptr.saturating_add(profile.layer_rotation_offset), &0.0f32.to_le_bytes());
+        let _ = mem.write(ptr.saturating_add(profile.layer_skew_offset), &0.0f32.to_le_bytes());
+        let _ = mem.write(ptr.saturating_add(profile.layer_color_offset), &[0, 0, 0, 0]);
+        let _ = mem.write(ptr.saturating_add(profile.layer_mask_offset), &[0]);
     }
 
     Ok(write_count)
