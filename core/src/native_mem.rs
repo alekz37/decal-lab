@@ -28,9 +28,11 @@ pub struct GameProfile {
 pub const KNOWN_LIVERY_SIGNATURE: &[u8] = &[0x12, 0x47, 0x9B, 0x13, 0x29, 0xD9, 0xA2, 0xB1];
 
 const COMMON_SCAN_REGIONS: &[(usize, usize)] = &[
+    (0x0400_0000, 0x0200_0000),
     (0x0600_0000, 0x0200_0000),
     (0x0800_0000, 0x0200_0000),
     (0x0A00_0000, 0x0200_0000),
+    (0x0C00_0000, 0x0200_0000),
 ];
 
 pub const PROFILE_FH6: GameProfile = GameProfile {
@@ -95,6 +97,24 @@ pub fn find_signature(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Find all occurrences of `needle` inside `haystack`.
+pub fn find_all_signatures(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    let mut start = 0;
+    while start + needle.len() <= haystack.len() {
+        if let Some(pos) = haystack[start..].windows(needle.len()).position(|w| w == needle) {
+            hits.push(start + pos);
+            start += pos + 1;
+        } else {
+            break;
+        }
+    }
+    hits
 }
 
 #[cfg(windows)]
@@ -227,8 +247,35 @@ impl ProcessMemory {
     }
 
     pub fn scan_block(&self, start_address: usize, block_size: usize, pattern: &[u8]) -> Option<usize> {
-        let mem = self.read(start_address, block_size);
-        find_signature(&mem, pattern)
+        self.scan_block_all(start_address, block_size, pattern).into_iter().next()
+    }
+
+    /// Scan `start_address..start_address+block_size` in 64 KiB chunks so that a single
+    /// uncommitted or guarded page does not cause the entire region read to fail, and return
+    /// all matching offsets relative to `start_address`.
+    pub fn scan_block_all(&self, start_address: usize, block_size: usize, pattern: &[u8]) -> Vec<usize> {
+        const CHUNK_SIZE: usize = 64 * 1024;
+        if pattern.is_empty() || block_size < pattern.len() {
+            return Vec::new();
+        }
+        let overlap = pattern.len().saturating_sub(1);
+        let mut hits = Vec::new();
+        let mut offset = 0usize;
+        while offset < block_size {
+            let remaining = block_size - offset;
+            let read_len = remaining.min(CHUNK_SIZE + overlap);
+            let mem = self.read(start_address.saturating_add(offset), read_len);
+            if mem.len() >= pattern.len() {
+                for rel in find_all_signatures(&mem, pattern) {
+                    let abs_rel = offset + rel;
+                    if abs_rel + pattern.len() <= block_size && hits.last() != Some(&abs_rel) {
+                        hits.push(abs_rel);
+                    }
+                }
+            }
+            offset = offset.saturating_add(CHUNK_SIZE);
+        }
+        hits
     }
 }
 
@@ -341,9 +388,13 @@ pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<Loca
     let mem = ProcessMemory::open(pid, false)?;
     let base = mem.base_address()?;
 
+    let mut sig_hits = 0usize;
+    let mut found_counts: Vec<u32> = Vec::new();
+
     for &(offset, size) in profile.scan_regions {
         let scan_start = base.saturating_add(offset);
-        if let Some(hit_rel) = mem.scan_block(scan_start, size, known_sig(profile)) {
+        for hit_rel in mem.scan_block_all(scan_start, size, known_sig(profile)) {
+            sig_hits += 1;
             let sig_addr = scan_start.saturating_add(hit_rel);
             let root = mem.dereference_pointer(sig_addr.saturating_add(profile.livery_root_pointer_offset));
             if root == 0 {
@@ -367,19 +418,35 @@ pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<Loca
             }
             let count_u16 = u16::from_le_bytes([hdr[GROUP_COUNT_OFFSET], hdr[GROUP_COUNT_OFFSET + 1]]) as u32;
             let table_begin = u64::from_le_bytes(hdr[GROUP_TABLE_BEGIN_OFFSET..GROUP_TABLE_BEGIN_OFFSET + 8].try_into().unwrap()) as usize;
-            if table_begin != 0 && (layer_count == 0 || count_u16 == layer_count) {
-                return Ok(LocatedLayerTable {
-                    count_address: group.saturating_add(GROUP_COUNT_OFFSET),
-                    table_address: table_begin,
-                    group_address: group,
-                    layer_count: count_u16,
-                });
+            if table_begin != 0 {
+                if layer_count == 0 || count_u16 == layer_count {
+                    return Ok(LocatedLayerTable {
+                        count_address: group.saturating_add(GROUP_COUNT_OFFSET),
+                        table_address: table_begin,
+                        group_address: group,
+                        layer_count: count_u16,
+                    });
+                }
+                if !found_counts.contains(&count_u16) {
+                    found_counts.push(count_u16);
+                }
             }
         }
     }
 
+    let detail = if sig_hits == 0 {
+        "No matching signature was found in process memory.".to_string()
+    } else if !found_counts.is_empty() {
+        format!(
+            "Found {sig_hits} signature hit(s) with layer count(s) {:?}, expected {layer_count}.",
+            found_counts
+        )
+    } else {
+        format!("Found {sig_hits} signature hit(s), but the pointer chain did not resolve to an active layer table.")
+    };
+
     Err(format!(
-        "Could not locate {} layer table with {layer_count} layers in PID {pid}. \
+        "Could not locate {} layer table with {layer_count} layers in PID {pid}. {detail} \
 Make sure you are inside the vinyl group editor with the group ungrouped and run Decal Lab as Administrator if access is denied.",
         profile.label
     ))
