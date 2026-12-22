@@ -390,30 +390,47 @@ pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<Loca
 
     let mut sig_hits = 0usize;
     let mut found_counts: Vec<u32> = Vec::new();
+    let mut hit_notes: Vec<String> = Vec::new();
 
     for &(offset, size) in profile.scan_regions {
         let scan_start = base.saturating_add(offset);
         for hit_rel in mem.scan_block_all(scan_start, size, known_sig(profile)) {
             sig_hits += 1;
             let sig_addr = scan_start.saturating_add(hit_rel);
+            let mod_off = sig_addr.saturating_sub(base);
             let root = mem.dereference_pointer(sig_addr.saturating_add(profile.livery_root_pointer_offset));
             if root == 0 {
+                if hit_notes.len() < 4 {
+                    hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: root=0"));
+                }
                 continue;
             }
             let editor = mem.dereference_pointer(root.saturating_add(profile.editor_pointer_offset));
             if editor == 0 {
+                if hit_notes.len() < 4 {
+                    hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: editor=0 (root=0x{root:x})"));
+                }
                 continue;
             }
             let livery = mem.dereference_pointer(editor.saturating_add(profile.livery_pointer_offset));
             if livery == 0 {
+                if hit_notes.len() < 4 {
+                    hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: livery=0 (editor=0x{editor:x})"));
+                }
                 continue;
             }
             let group = mem.dereference_pointer(livery.saturating_add(profile.livery_group_offset));
             if group == 0 {
+                if hit_notes.len() < 4 {
+                    hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: group=0 (livery=0x{livery:x})"));
+                }
                 continue;
             }
             let hdr = mem.read(group, GROUP_HEADER_READ_SIZE);
             if hdr.len() < GROUP_TABLE_CAPACITY_OFFSET + 8 {
+                if hit_notes.len() < 4 {
+                    hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: hdr_len={} (group=0x{group:x})", hdr.len()));
+                }
                 continue;
             }
             let count_u16 = u16::from_le_bytes([hdr[GROUP_COUNT_OFFSET], hdr[GROUP_COUNT_OFFSET + 1]]) as u32;
@@ -430,6 +447,8 @@ pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<Loca
                 if !found_counts.contains(&count_u16) {
                     found_counts.push(count_u16);
                 }
+            } else if hit_notes.len() < 4 {
+                hit_notes.push(format!("#{sig_hits}@+0x{mod_off:x}: table_begin=0 (count={count_u16})"));
             }
         }
     }
@@ -440,6 +459,11 @@ pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<Loca
         format!(
             "Found {sig_hits} signature hit(s) with layer count(s) {:?}, expected {layer_count}.",
             found_counts
+        )
+    } else if !hit_notes.is_empty() {
+        format!(
+            "Found {sig_hits} signature hit(s), but the pointer chain did not resolve ({}).",
+            hit_notes.join("; ")
         )
     } else {
         format!("Found {sig_hits} signature hit(s), but the pointer chain did not resolve to an active layer table.")
