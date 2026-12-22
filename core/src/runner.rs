@@ -212,12 +212,16 @@ pub fn spawn_engine(
         return Err(format!("Missing engine binary: {}", engine_exe.display()));
     }
     if let Some(p) = output_base.parent() {
-        std::fs::create_dir_all(p)
-            .map_err(|e| format!("Failed to create output dir '{}': {e}", p.display()))?;
+        if !p.as_os_str().is_empty() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("Failed to create output dir '{}': {e}", p.display()))?;
+        }
     }
     if let Some(p) = preview_path.parent() {
-        std::fs::create_dir_all(p)
-            .map_err(|e| format!("Failed to create preview dir '{}': {e}", p.display()))?;
+        if !p.as_os_str().is_empty() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("Failed to create preview dir '{}': {e}", p.display()))?;
+        }
     }
 
     let handle = thread::spawn(move || {

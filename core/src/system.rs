@@ -64,7 +64,7 @@ pub fn list_game_processes() -> Vec<GameProcess> {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let exe_name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
-                if exe_name == "forzahorizon6.exe" {
+                if exe_name == "forzahorizon6.exe" || exe_name == "forzahorizon6-win64-shipping.exe" {
                     result.push(GameProcess {
                         pid: entry.th32ProcessID,
                         profile: "fh6",

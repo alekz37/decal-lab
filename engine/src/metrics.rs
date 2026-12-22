@@ -77,8 +77,9 @@ pub fn compute_quality_metrics(
 ) -> QualityMetrics {
     let w = width as usize;
     let h = height as usize;
-    let total = w * h;
-    if total == 0 || target_rgba.len() < total * 4 || rendered_rgba.len() < total * 4 {
+    let total = w.checked_mul(h).unwrap_or(0);
+    let needed = total.checked_mul(4).unwrap_or(usize::MAX);
+    if total == 0 || target_rgba.len() < needed || rendered_rgba.len() < needed {
         return QualityMetrics {
             rmse: 0.0,
             psnr: 100.0,

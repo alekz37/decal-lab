@@ -565,12 +565,18 @@ impl ClContext {
             return;
         }
         if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
-        let tmp = cache_path.with_extension(format!("{}.tmp", std::process::id()));
+        static CL_CACHE_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let seq = CL_CACHE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = cache_path.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
         if std::fs::write(&tmp, &buf).is_ok() {
-            let _ = std::fs::rename(&tmp, cache_path);
-            let _ = std::fs::remove_file(&tmp);
+            if std::fs::rename(&tmp, cache_path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 

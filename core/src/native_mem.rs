@@ -153,7 +153,15 @@ impl ProcessMemory {
     pub fn read(&self, address: usize, size: usize) -> Vec<u8> {
         use std::ffi::c_void;
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-        let mut buf = vec![0u8; size];
+        const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+        if size == 0 || size > MAX_READ_BYTES {
+            return Vec::new();
+        }
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(size).is_err() {
+            return Vec::new();
+        }
+        buf.resize(size, 0u8);
         let mut read = 0usize;
         let ok = unsafe {
             ReadProcessMemory(

@@ -146,7 +146,11 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                     profile = Some(take_val(&mut i)?);
                 }
                 "backend" => {
-                    backend = take_val(&mut i)?.to_ascii_lowercase();
+                    let norm = take_val(&mut i)?.trim().to_ascii_lowercase();
+                    if !matches!(norm.as_str(), "auto" | "cuda" | "opencl") {
+                        return Err(format!("invalid -backend value: {norm}"));
+                    }
+                    backend = norm;
                 }
                 "seed" => {
                     let raw = take_val(&mut i)?;
@@ -154,9 +158,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                         .trim()
                         .parse()
                         .map_err(|_| format!("invalid -seed value: {raw}"))?;
-                    if parsed >= 0 {
-                        seed = Some(parsed as u64);
+                    if parsed < 0 {
+                        return Err(format!("invalid negative -seed value: {raw}"));
                     }
+                    seed = Some(parsed as u64);
                 }
                 "batch-k" => {
                     let raw = take_val(&mut i)?;
@@ -209,11 +214,21 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                 }
                 "enable-gradients" => {
                     let raw = take_val(&mut i)?;
-                    enable_gradients = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+                    let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "yes" | "on" => true,
+                        "0" | "false" | "no" | "off" => false,
+                        _ => return Err(format!("invalid -enable-gradients value: {raw}")),
+                    };
+                    enable_gradients = Some(parsed);
                 }
                 "enable-skew" => {
                     let raw = take_val(&mut i)?;
-                    enable_skew = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+                    let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "yes" | "on" => true,
+                        "0" | "false" | "no" | "off" => false,
+                        _ => return Err(format!("invalid -enable-skew value: {raw}")),
+                    };
+                    enable_skew = Some(parsed);
                 }
                 "prune-passes" => {
                     let raw = take_val(&mut i)?;
@@ -222,7 +237,12 @@ pub fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
                 }
                 "post-polish" => {
                     let raw = take_val(&mut i)?;
-                    post_polish = Some(matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+                    let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "yes" | "on" => true,
+                        "0" | "false" | "no" | "off" => false,
+                        _ => return Err(format!("invalid -post-polish value: {raw}")),
+                    };
+                    post_polish = Some(parsed);
                 }
                 "subject-mask" => {
                     subject_mask = Some(PathBuf::from(take_val(&mut i)?));

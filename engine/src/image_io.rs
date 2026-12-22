@@ -34,10 +34,15 @@ fn bleed_rgb_from_alpha_threshold(
 ) {
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+    let Some(total) = w.checked_mul(h) else {
+        return;
+    };
+    let Some(needed) = total.checked_mul(4) else {
+        return;
+    };
+    if total == 0 || rgba.len() < needed {
         return;
     }
-    let total = w * h;
     let mut known = vec![false; total];
     let mut any_known = false;
     for (i, px) in rgba[..total * 4].chunks_exact(4).enumerate() {

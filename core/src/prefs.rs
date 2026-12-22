@@ -142,8 +142,10 @@ pub fn save_ui_preferences_atomic(path: &Path, prefs: &UiPreferences) -> Result<
     sanitized.sanitize();
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create prefs dir '{}': {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create prefs dir '{}': {e}", parent.display()))?;
+        }
     }
 
     // Preserve any unknown fields already present on disk.

@@ -276,8 +276,8 @@ fn looks_like_background(shape: &Value) -> bool {
     }
     let x = data[0].as_f64().unwrap_or(1.0);
     let y = data[1].as_f64().unwrap_or(1.0);
-    let w = data[2].as_f64().unwrap_or(0.0);
-    let h = data[3].as_f64().unwrap_or(0.0);
+    let w = data[2].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+    let h = data[3].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
     x == 0.0 && y == 0.0 && w > 0.0 && h > 0.0
 }
 
@@ -296,12 +296,12 @@ fn infer_size(payload: &Value, shapes: &[Value]) -> (u32, u32) {
     for s in shapes {
         if let Some(data) = s.get("data").and_then(Value::as_array) {
             if data.len() >= 4 {
-                let x = data[0].as_f64().unwrap_or(0.0).abs() as i64;
-                let y = data[1].as_f64().unwrap_or(0.0).abs() as i64;
-                let w = data[2].as_f64().unwrap_or(0.0).abs() as i64;
-                let h = data[3].as_f64().unwrap_or(0.0).abs() as i64;
-                max_x = max_x.max(x + w);
-                max_y = max_y.max(y + h);
+                let x = data[0].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).abs() as i64;
+                let y = data[1].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).abs() as i64;
+                let w = data[2].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).abs() as i64;
+                let h = data[3].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).abs() as i64;
+                max_x = max_x.max(x.saturating_add(w));
+                max_y = max_y.max(y.saturating_add(h));
             }
         }
     }
@@ -327,8 +327,8 @@ pub fn normalize_geometry_payload(payload: &Value) -> Result<Value, String> {
 
     let (background, drawables) = if looks_like_background(&normalized[0]) {
         let bg = normalized[0].clone();
-        let bg_w = bg["data"][2].as_f64().unwrap_or(0.0);
-        let bg_h = bg["data"][3].as_f64().unwrap_or(0.0);
+        let bg_w = bg["data"][2].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+        let bg_h = bg["data"][3].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
         if bg_w > MAX_IMAGE_DIMENSION as f64 || bg_h > MAX_IMAGE_DIMENSION as f64 {
             return Err(format!(
                 "geometry canvas dimensions exceed maximum ({bg_w}x{bg_h} > {MAX_IMAGE_DIMENSION})"
@@ -501,8 +501,8 @@ pub fn crop_geometry_json_file(
     }
 
     let bg = &shapes[0];
-    let max_w = bg["data"][2].as_f64().unwrap_or(1.0).round().max(1.0) as u32;
-    let max_h = bg["data"][3].as_f64().unwrap_or(1.0).round().max(1.0) as u32;
+    let max_w = bg["data"][2].as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).round().max(1.0) as u32;
+    let max_h = bg["data"][3].as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).round().max(1.0) as u32;
     let cx = x.round().clamp(0.0, (max_w.saturating_sub(1)) as f64) as u32;
     let cy = y.round().clamp(0.0, (max_h.saturating_sub(1)) as f64) as u32;
     let cw = w.round().clamp(1.0, (max_w - cx) as f64) as u32;
