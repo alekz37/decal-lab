@@ -1932,7 +1932,7 @@ impl DecalLabApp {
                                 28,
                             ))
                             .stroke(egui::Stroke::new(
-                                1.0,
+                                1.0_f32,
                                 egui::Color32::from_rgba_unmultiplied(
                                     pill_color.r(),
                                     pill_color.g(),

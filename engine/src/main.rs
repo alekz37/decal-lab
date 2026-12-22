@@ -840,8 +840,14 @@ fn run_single_job(
         }
         // Contribution-threshold occlusion pruning on fresh (non-resumed) runs.
         if !is_resumed && effective_prune_passes > 0 && stop_at >= 200 {
-            let trigger = (cull_stage == 0 && cur_layer >= (stop_at * 60) / 100)
-                || (cull_stage == 1 && effective_prune_passes >= 2 && cur_layer >= (stop_at * 88) / 100);
+            let trigger = if effective_prune_passes >= 3 {
+                (cull_stage == 0 && cur_layer >= (stop_at * 55) / 100)
+                    || (cull_stage == 1 && cur_layer >= (stop_at * 80) / 100)
+                    || (cull_stage == 2 && cur_layer >= (stop_at * 94) / 100)
+            } else {
+                (cull_stage == 0 && cur_layer >= (stop_at * 60) / 100)
+                    || (cull_stage == 1 && effective_prune_passes >= 2 && cur_layer >= (stop_at * 88) / 100)
+            };
             if trigger {
                 let t_pr = if has_profile { Some(Instant::now()) } else { None };
                 cull_stage += 1;

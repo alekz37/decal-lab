@@ -413,7 +413,7 @@ __kernel void rasterize_shapes_region(
     if (lid < num_shapes && lid < 64) {
         GpuShape sh = shapes[lid];
         if (sh.shape_type != 1) {
-            float theta = (float)sh.rot_deg * (M_PI_F / 180.0f);
+            float theta = sh.rot_deg * (M_PI_F / 180.0f);
             l_sn[lid] = sin(theta);
             l_cs[lid] = cos(theta);
             shape_params_from_wh(sh.shape_type, sh.w, sh.h, &l_wp[lid], &l_hp[lid]);
@@ -440,12 +440,12 @@ __kernel void rasterize_shapes_region(
 
         float mask = 0.0f;
         if (sh.shape_type == 1) {
-            float hw = 0.5f * (float)sh.w;
-            float hh = 0.5f * (float)sh.h;
+            float hw = 0.5f * sh.w;
+            float hh = 0.5f * sh.h;
             float fpx = (float)px;
             float fpy = (float)py;
-            bool hit = (fpx >= (float)sh.x - hw) && (fpx <= (float)sh.x + hw)
-                    && (fpy >= (float)sh.y - hh) && (fpy <= (float)sh.y + hh);
+            bool hit = (fpx >= sh.x - hw) && (fpx <= sh.x + hw)
+                    && (fpy >= sh.y - hh) && (fpy <= sh.y + hh);
             mask = hit ? 1.0f : 0.0f;
         } else {
             mask = shape_mask_fh6(sh.shape_type, px, py, sh.x, sh.y, l_wp[s_i], l_hp[s_i], l_sn[s_i], l_cs[s_i], l_skew[s_i]);
@@ -818,7 +818,7 @@ __kernel void polish_layer_colors_pass(
     if (bw <= 0 || bh <= 0) return;
 
     int area = bw * bh;
-    int stride = (area > 8192) ? clamp((int)ceil(native_sqrt((float)area / 8192.0f)), 1, 8) : 1;
+    int stride = (area > 16384) ? clamp((int)ceil(native_sqrt((float)area / 16384.0f)), 1, 6) : 1;
     int off_s = stride >> 1;
     int nx = (bw + stride - 1) / stride;
     int ny = (bh + stride - 1) / stride;

@@ -826,19 +826,22 @@ impl NativeDispatcher {
                     .or_else(|| {
                         presets
                             .iter()
-                            .find(|p| p.label.to_ascii_lowercase().contains("balanced"))
+                            .find(|p| p.label.to_ascii_lowercase().starts_with("4.") || p.label.to_ascii_lowercase().contains("high"))
                     })
                     .or_else(|| presets.first())
                     .map(|p| p.values.clone())
                     .unwrap_or_default();
-                if let Some(obj) = payload.get("custom_values").and_then(Value::as_object) {
-                    for (k, v) in obj {
-                        let s = match v {
-                            Value::String(s) => s.clone(),
-                            _ => v.to_string(),
-                        };
-                        if !s.trim().is_empty() {
-                            base_ini_map.insert(k.clone(), s);
+                let use_custom = payload.get("use_custom").and_then(Value::as_bool).unwrap_or(false);
+                if use_custom {
+                    if let Some(obj) = payload.get("custom_values").and_then(Value::as_object) {
+                        for (k, v) in obj {
+                            let s = match v {
+                                Value::String(s) => s.clone(),
+                                _ => v.to_string(),
+                            };
+                            if !s.trim().is_empty() {
+                                base_ini_map.insert(k.clone(), s);
+                            }
                         }
                     }
                 }

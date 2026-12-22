@@ -47,15 +47,15 @@ impl Default for CustomParams {
     fn default() -> Self {
         Self {
             enabled: false,
-            stop_at: "1800".to_string(),
-            max_resolution: "1800".to_string(),
-            random_samples: "112000".to_string(),
-            mutated_samples: "4096".to_string(),
-            save_at: "300,600,900,1200,1500,1800".to_string(),
+            stop_at: "2600".to_string(),
+            max_resolution: "2560".to_string(),
+            random_samples: "212000".to_string(),
+            mutated_samples: "6144".to_string(),
+            save_at: "650,1300,1950,2600".to_string(),
             preprocess_mode: "none".to_string(),
             shape_mode: "dynamic".to_string(),
-            batch_k: "0".to_string(),
-            perceptual_weight: 0.45,
+            batch_k: "2".to_string(),
+            perceptual_weight: 0.62,
             enable_gradients: true,
             enable_skew: true,
             force_opaque: false,
@@ -74,6 +74,7 @@ pub struct GenerateState {
     pub selected_image: Option<String>,
     pub settings: Vec<SettingProfile>,
     pub selected_profile_idx: usize,
+    pub custom_quality_profile_idx: usize,
     pub gpu_devices: Vec<GpuDevice>,
     pub selected_gpu_key: String,
     pub parallel_jobs: usize,
@@ -104,7 +105,8 @@ impl Default for GenerateState {
             images: Vec::new(),
             selected_image: None,
             settings: Vec::new(),
-            selected_profile_idx: 2,
+            selected_profile_idx: 3,
+            custom_quality_profile_idx: 3,
             gpu_devices: Vec::new(),
             selected_gpu_key: String::new(),
             parallel_jobs: 1,
@@ -132,10 +134,31 @@ impl Default for GenerateState {
 }
 
 impl GenerateState {
+    fn high_profile_idx(&self) -> usize {
+        self.settings
+            .iter()
+            .position(|p| p.label.to_ascii_lowercase().starts_with("4."))
+            .unwrap_or_else(|| 3.min(self.settings.len().saturating_sub(1)))
+    }
+
     pub fn sync_custom_from_profile(&mut self) {
-        let Some(prof) = self.settings.get(self.selected_profile_idx) else {
+        self.sync_custom_from_profile_idx(self.selected_profile_idx, false);
+        let is_layer_only_bump = self
+            .settings
+            .get(self.selected_profile_idx)
+            .is_some_and(|p| widgets::preset_info_tooltip(&p.label).is_some());
+        self.custom_quality_profile_idx = if is_layer_only_bump {
+            self.high_profile_idx()
+        } else {
+            self.selected_profile_idx
+        };
+    }
+
+    pub fn sync_custom_from_profile_idx(&mut self, idx: usize, keep_layers: bool) {
+        let Some(prof) = self.settings.get(idx) else {
             return;
         };
+        let prev_stop_at = self.custom.stop_at.clone();
         let get = |k: &str, d: &str| {
             prof.values
                 .get(k)
@@ -143,15 +166,19 @@ impl GenerateState {
                 .unwrap_or(d)
                 .to_string()
         };
-        self.custom.stop_at = get("stopAt", "1800");
-        self.custom.max_resolution = get("maxResolution", "1800");
-        self.custom.random_samples = get("randomSamples", "112000");
-        self.custom.mutated_samples = get("mutatedSamples", "4096");
-        self.custom.save_at = get("saveAt", "300,600,900,1200,1500,1800");
+        self.custom.stop_at = if keep_layers && !prev_stop_at.trim().is_empty() {
+            prev_stop_at
+        } else {
+            get("stopAt", "2600")
+        };
+        self.custom.max_resolution = get("maxResolution", "2560");
+        self.custom.random_samples = get("randomSamples", "212000");
+        self.custom.mutated_samples = get("mutatedSamples", "6144");
+        self.custom.save_at = get("saveAt", "650,1300,1950,2600");
         self.custom.preprocess_mode = get("preprocessMode", "none");
         self.custom.shape_mode = get("shapeMode", "dynamic");
-        self.custom.batch_k = get("batchK", "0");
-        self.custom.perceptual_weight = get("perceptualWeight", "0.45").parse().unwrap_or(0.45);
+        self.custom.batch_k = get("batchK", "2");
+        self.custom.perceptual_weight = get("perceptualWeight", "0.62").parse().unwrap_or(0.62);
         self.custom.enable_gradients = get("enableGradients", "true") == "true";
         self.custom.enable_skew = get("enableSkew", "true") == "true";
         self.custom.force_opaque = get("forceOpaqueShapes", "false") == "true";
@@ -207,19 +234,19 @@ impl GenerateState {
         let check = |k: &str, d: &str, v: &str| {
             prof.values.get(k).map(String::as_str).unwrap_or(d) != v
         };
-        if check("stopAt", "1800", self.custom.stop_at.trim()) {
+        if check("stopAt", "2600", self.custom.stop_at.trim()) {
             n += 1;
         }
-        if check("maxResolution", "1800", self.custom.max_resolution.trim()) {
+        if check("maxResolution", "2560", self.custom.max_resolution.trim()) {
             n += 1;
         }
-        if check("randomSamples", "112000", self.custom.random_samples.trim()) {
+        if check("randomSamples", "212000", self.custom.random_samples.trim()) {
             n += 1;
         }
-        if check("mutatedSamples", "4096", self.custom.mutated_samples.trim()) {
+        if check("mutatedSamples", "6144", self.custom.mutated_samples.trim()) {
             n += 1;
         }
-        if check("saveAt", "300,600,900,1200,1500,1800", self.custom.save_at.trim()) {
+        if check("saveAt", "650,1300,1950,2600", self.custom.save_at.trim()) {
             n += 1;
         }
         if check("preprocessMode", "none", &self.custom.preprocess_mode) {
@@ -228,14 +255,14 @@ impl GenerateState {
         if check("shapeMode", "dynamic", &self.custom.shape_mode) {
             n += 1;
         }
-        if check("batchK", "0", self.custom.batch_k.trim()) {
+        if check("batchK", "2", self.custom.batch_k.trim()) {
             n += 1;
         }
         let base_pw: f32 = prof
             .values
             .get("perceptualWeight")
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0.45);
+            .unwrap_or(0.62);
         if (self.custom.perceptual_weight - base_pw).abs() > 0.005 {
             n += 1;
         }
@@ -558,17 +585,20 @@ fn draw_controls(
                                     }
                                 });
                                 ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new("Quality profile")
-                                        .font(semibold_font(12.0))
-                                        .color(theme.text_secondary),
-                                );
                                 let prev_idx = state.selected_profile_idx;
                                 let sel_label = state
                                     .settings
                                     .get(state.selected_profile_idx)
                                     .map(|p| p.label.as_str())
                                     .unwrap_or("No profiles");
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Quality profile")
+                                            .font(semibold_font(12.0))
+                                            .color(theme.text_secondary),
+                                    );
+                                    widgets::preset_info_badge(ui, theme, sel_label);
+                                });
                                 egui::ComboBox::from_id_salt("gen_profile")
                                     .selected_text(sel_label)
                                     .width(ui.available_width())
@@ -1017,6 +1047,40 @@ fn draw_controls(
 
                                 if state.custom.enabled {
                                     ui.add_space(6.0);
+                                    if state.custom_quality_profile_idx >= state.settings.len() && !state.settings.is_empty() {
+                                        state.custom_quality_profile_idx = state.selected_profile_idx.min(state.settings.len() - 1);
+                                    }
+                                    let prev_custom_prof = state.custom_quality_profile_idx;
+                                    let custom_prof_label = state
+                                        .settings
+                                        .get(state.custom_quality_profile_idx)
+                                        .map(|p| p.label.as_str())
+                                        .unwrap_or("No profiles");
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Preset quality (keeps layers)")
+                                                .font(semibold_font(11.5))
+                                                .color(theme.text_secondary),
+                                        );
+                                        widgets::preset_info_badge(ui, theme, custom_prof_label);
+                                    });
+                                    egui::ComboBox::from_id_salt("gen_custom_profile_quality")
+                                        .selected_text(custom_prof_label)
+                                        .width(ui.available_width())
+                                        .show_ui(ui, |ui| {
+                                            widgets::compact_popup_spacing(ui);
+                                            for (i, prof) in state.settings.iter().enumerate() {
+                                                ui.selectable_value(
+                                                    &mut state.custom_quality_profile_idx,
+                                                    i,
+                                                    &prof.label,
+                                                );
+                                            }
+                                        });
+                                    if state.custom_quality_profile_idx != prev_custom_prof {
+                                        state.sync_custom_from_profile_idx(state.custom_quality_profile_idx, true);
+                                    }
+                                    ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         if widgets::small_button(ui, theme, "Reset", mod_n > 0)
@@ -1366,9 +1430,15 @@ fn draw_controls(
                             )
                             .clicked()
                             {
+                                let active_prof_idx = if state.custom.enabled {
+                                    state.custom_quality_profile_idx
+                                } else {
+                                    state.selected_profile_idx
+                                };
                                 let profile_label = state
                                     .settings
-                                    .get(state.selected_profile_idx)
+                                    .get(active_prof_idx)
+                                    .or_else(|| state.settings.get(state.selected_profile_idx))
                                     .map(|p| p.label.clone())
                                     .unwrap_or_default();
                                 let payload = json!({

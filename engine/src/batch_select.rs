@@ -150,11 +150,11 @@ mod tests {
 
     fn mk_shape(x0: i32, y0: i32, x1: i32, y1: i32, delta: f32) -> GpuShape {
         GpuShape {
-            x: (x0 + x1) / 2,
-            y: (y0 + y1) / 2,
-            w: (x1 - x0) / 2,
-            h: (y1 - y0) / 2,
-            rot_deg: 0,
+            x: ((x0 + x1) / 2) as f32,
+            y: ((y0 + y1) / 2) as f32,
+            w: ((x1 - x0) / 2) as f32,
+            h: ((y1 - y0) / 2) as f32,
+            rot_deg: 0.0,
             shape_type: 16,
             r: 255,
             g: 255,

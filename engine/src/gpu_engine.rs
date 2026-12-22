@@ -11,11 +11,11 @@ pub const NUM_PRIMS: usize = 10;
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GpuShape {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub rot_deg: i32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rot_deg: f32,
     pub shape_type: i32,
     pub r: u8,
     pub g: u8,
@@ -126,11 +126,11 @@ pub fn shape_record_to_gpu(rec: &ShapeRecord, img_w: i32, img_h: i32) -> Option<
         let bx1 = (x + (w + 1) / 2).min(img_w - 1);
         let by1 = (y + (h + 1) / 2).min(img_h - 1);
         Some(GpuShape {
-            x,
-            y,
-            w,
-            h,
-            rot_deg: 0,
+            x: x as f32,
+            y: y as f32,
+            w: w as f32,
+            h: h as f32,
+            rot_deg: 0.0,
             shape_type: 1,
             r: rec.color[0],
             g: rec.color[1],
@@ -154,11 +154,11 @@ pub fn shape_record_to_gpu(rec: &ShapeRecord, img_w: i32, img_h: i32) -> Option<
         let rot = (rec.data[4].round() as i32).rem_euclid(360);
         let (bx0, by0, bx1, by1) = compute_ellipse_bbox(x, y, w, h, rot, img_w, img_h);
         Some(GpuShape {
-            x,
-            y,
-            w,
-            h,
-            rot_deg: rot,
+            x: x as f32,
+            y: y as f32,
+            w: w as f32,
+            h: h as f32,
+            rot_deg: rot as f32,
             shape_type: 16,
             r: rec.color[0],
             g: rec.color[1],
@@ -192,11 +192,11 @@ pub fn shape_record_to_gpu(rec: &ShapeRecord, img_w: i32, img_h: i32) -> Option<
         let (bx0, by0, bx1, by1) =
             compute_sheared_box_bbox(x, y, hw, hh, rot, skew, img_w, img_h);
         Some(GpuShape {
-            x,
-            y,
-            w: hw,
-            h: hh,
-            rot_deg: rot,
+            x: x as f32,
+            y: y as f32,
+            w: hw as f32,
+            h: hh as f32,
+            rot_deg: rot as f32,
             shape_type: stype,
             r: rec.color[0],
             g: rec.color[1],
@@ -218,6 +218,7 @@ pub fn shape_record_to_gpu(rec: &ShapeRecord, img_w: i32, img_h: i32) -> Option<
 }
 
 pub fn gpu_shape_to_record(s: &GpuShape) -> ShapeRecord {
+    let norm_rot = (s.rot_deg as f64).rem_euclid(360.0);
     if s.shape_type == 1 {
         ShapeRecord {
             shape_type: 1,
@@ -231,9 +232,9 @@ pub fn gpu_shape_to_record(s: &GpuShape) -> ShapeRecord {
             data: vec![
                 s.x as f64,
                 s.y as f64,
-                s.w.max(1) as f64,
-                s.h.max(1) as f64,
-                s.rot_deg.rem_euclid(360) as f64,
+                (s.w as f64).max(1.0),
+                (s.h as f64).max(1.0),
+                norm_rot,
             ],
             color: [s.r, s.g, s.b, s.a],
             score: s.delta as f64,
@@ -242,9 +243,9 @@ pub fn gpu_shape_to_record(s: &GpuShape) -> ShapeRecord {
         let mut data = vec![
             s.x as f64,
             s.y as f64,
-            (s.w.max(1) * 2) as f64,
-            (s.h.max(1) * 2) as f64,
-            s.rot_deg.rem_euclid(360) as f64,
+            ((s.w as f64).max(1.0) * 2.0),
+            ((s.h as f64).max(1.0) * 2.0),
+            norm_rot,
         ];
         if supports_skew(s.shape_type) && s.skew.abs() >= 0.005 {
             let rounded_skew = ((s.skew as f64) * 1000.0).round() / 1000.0;
@@ -262,11 +263,11 @@ pub fn gpu_shape_to_record(s: &GpuShape) -> ShapeRecord {
 fn build_shape_precomp(shapes: &[GpuShape]) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(shapes.len());
     for sh in shapes {
-        let theta = (sh.rot_deg as f32).to_radians();
+        let theta = sh.rot_deg.to_radians();
         let sn = theta.sin();
         let cs = theta.cos();
-        let fw = (sh.w.max(1)) as f32;
-        let fh = (sh.h.max(1)) as f32;
+        let fw = sh.w.max(1.0);
+        let fh = sh.h.max(1.0);
         if sh.shape_type == 16 {
             out.push([sn, cs, 1.0 / (fw * fw), 1.0 / (fh * fh)]);
         } else {
@@ -1390,7 +1391,7 @@ impl<'a> GpuSession<'a> {
         let mut best_err = err_0;
         let mut updated = vec![GpuShape::default(); shapes.len()];
 
-        for &semi_damp in &[0.65f32, 0.50f32] {
+        for &semi_damp in &[0.85f32, 0.65f32, 0.50f32, 0.35f32] {
             self.k_polish.set_val(11, &semi_damp)?;
             let mut offset = resume_prefix_drawables;
             while offset < committed.len() {
@@ -1732,7 +1733,7 @@ impl<'a> GpuSession<'a> {
         let round_mults: [f32; 6] = [1.0, 0.85, 0.70, 0.55, 0.45, 0.40];
         let max_dim = self.width.max(self.height) as f32;
         let max_drift: f32 = if k > 1 {
-            20.0
+            (max_dim * 0.018).clamp(24.0, 40.0)
         } else {
             (max_dim * 0.035).clamp(44.0, 96.0)
         };
@@ -1909,9 +1910,9 @@ mod tests {
         };
         let gpu = shape_record_to_gpu(&rec, 400, 400).expect("valid type 2");
         assert_eq!(gpu.shape_type, 2);
-        assert_eq!(gpu.w, 20);
-        assert_eq!(gpu.h, 10);
-        assert_eq!(gpu.rot_deg, 35);
+        assert_eq!(gpu.w, 20.0);
+        assert_eq!(gpu.h, 10.0);
+        assert_eq!(gpu.rot_deg, 35.0);
         assert!(gpu.bx0 < 120 && gpu.bx1 > 120);
         assert!(gpu.by0 < 80 && gpu.by1 > 80);
 
@@ -1936,9 +1937,9 @@ mod tests {
             };
             let gpu = shape_record_to_gpu(&rec, 400, 400).expect("valid new primitive");
             assert_eq!(gpu.shape_type, stype as i32);
-            assert_eq!(gpu.w, 30);
-            assert_eq!(gpu.h, 15);
-            assert_eq!(gpu.rot_deg, 45);
+            assert_eq!(gpu.w, 30.0);
+            assert_eq!(gpu.h, 15.0);
+            assert_eq!(gpu.rot_deg, 45.0);
             let back = gpu_shape_to_record(&gpu);
             assert_eq!(back.shape_type, stype);
             assert_eq!(back.data, data);

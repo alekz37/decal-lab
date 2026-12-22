@@ -31,7 +31,7 @@ impl Default for RegionState {
             image_path: String::new(),
             image_size: [1, 1],
             texture: None,
-            selected_profile_idx: 2,
+            selected_profile_idx: 3,
             polygon: Vec::new(),
             closed: false,
             dragging_vertex: None,
@@ -185,15 +185,19 @@ fn draw_controls(
                             state.selected_profile_idx = 0;
                         }
                         let sel_label = profiles[state.selected_profile_idx].label.as_str();
-                        egui::ComboBox::from_id_salt("reg_profile")
-                            .selected_text(sel_label)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                widgets::compact_popup_spacing(ui);
-                                for (i, p) in profiles.iter().enumerate() {
-                                    ui.selectable_value(&mut state.selected_profile_idx, i, &p.label);
-                                }
-                            });
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - if widgets::preset_info_tooltip(sel_label).is_some() { 22.0 } else { 0.0 }).max(80.0);
+                            egui::ComboBox::from_id_salt("reg_profile")
+                                .selected_text(sel_label)
+                                .width(w)
+                                .show_ui(ui, |ui| {
+                                    widgets::compact_popup_spacing(ui);
+                                    for (i, p) in profiles.iter().enumerate() {
+                                        ui.selectable_value(&mut state.selected_profile_idx, i, &p.label);
+                                    }
+                                });
+                            widgets::preset_info_badge(ui, theme, sel_label);
+                        });
                     }
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {

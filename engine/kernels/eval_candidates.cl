@@ -737,11 +737,11 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     if (S_w < min_sw || S_m2 < min_sm2) {
         if (lane == 0) {
             GpuShape empty_sh;
-            empty_sh.x = cx;
-            empty_sh.y = cy;
-            empty_sh.w = l_w[wid];
-            empty_sh.h = l_h[wid];
-            empty_sh.rot_deg = l_rot[wid];
+            empty_sh.x = (float)cx;
+            empty_sh.y = (float)cy;
+            empty_sh.w = (float)l_w[wid];
+            empty_sh.h = (float)l_h[wid];
+            empty_sh.rot_deg = (float)l_rot[wid];
             empty_sh.shape_type = stype;
             empty_sh.r = 0;
             empty_sh.g = 0;
@@ -877,11 +877,11 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 
     if (lane == 0) {
         GpuShape out_sh;
-        out_sh.x = cx;
-        out_sh.y = cy;
-        out_sh.w = l_w[wid];
-        out_sh.h = l_h[wid];
-        out_sh.rot_deg = l_rot[wid];
+        out_sh.x = (float)cx;
+        out_sh.y = (float)cy;
+        out_sh.w = (float)l_w[wid];
+        out_sh.h = (float)l_h[wid];
+        out_sh.rot_deg = (float)l_rot[wid];
         out_sh.shape_type = stype;
         out_sh.r = (uchar)clamp(best_rgb.x, 0.0f, 255.0f);
         out_sh.g = (uchar)clamp(best_rgb.y, 0.0f, 255.0f);

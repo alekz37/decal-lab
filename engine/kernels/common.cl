@@ -99,11 +99,11 @@ inline void store_lab_w(__global half *buf, int idx, float w) {
 // 69  = linear gradient (0x00D5)
 
 typedef struct __attribute__((aligned(16))) {
-    int x;
-    int y;
-    int w;
-    int h;
-    int rot_deg;
+    float x;
+    float y;
+    float w;
+    float h;
+    float rot_deg;
     int shape_type;
     uchar r;
     uchar g;
@@ -369,10 +369,10 @@ inline void shape_params_from_wh(
 inline float shape_mask_fh6(
     int shape_type,
     int px, int py,
-    int cx, int cy, float w_param, float h_param, float s, float c, float skew
+    float cx, float cy, float w_param, float h_param, float s, float c, float skew
 ) {
-    float dx = (float)(px - cx);
-    float dy = (float)(py - cy);
+    float dx = (float)px - cx;
+    float dy = (float)py - cy;
     if (shape_type == 16) {
         float uw = dx * c + dy * s;
         float uh = dx * s - dy * c;

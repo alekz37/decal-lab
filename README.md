@@ -43,12 +43,12 @@ This is an independent repository based on [`bvzrays/forza-painter-fh6`](https:/
 
 | Preset | Output Layers | Max Resolution | Random Samples | `batchK` | `shapeMode` | Use Case |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
-| **1. Draft** | `800` | `1024 px` | `32,768` | `0` (auto) | `dynamic` | Fast composition preview |
-| **2. Compact** | `1200` | `1600 px` | `80,000` | `4` | `dynamic` | Lower layer count for logos & multi-group liveries |
-| **3. Balanced** | `1800` | `1800 px` | `112,000` | `0` (auto) | `dynamic` | Default preset |
-| **4. High** | `2400` | `2048 px` | `160,000` | `4` | `dynamic` | Crisp final export |
-| **5. Ultra** | `2800` | `2560 px` | `212,000` | `2` | `dynamic` | Fine detail (anime, portraits, illustrations) |
-| **6. Master** | `2950` | `3000 px` | `262,144` | `1` (sequential) | `dynamic` | Maximum quality with headroom under FH6's 3000-layer limit |
+| **1. Draft** | `1200` | `1600 px` | `96,000` | `6` | `dynamic` | Fast crisp composition preview |
+| **2. Compact** | `1600` | `1920 px` | `128,000` | `3` | `dynamic` | Layer-efficient preset for logos & multi-group liveries |
+| **3. Balanced** | `2200` | `2048 px` | `160,000` | `3` | `dynamic` | Balanced speed & detail |
+| **4. High** | `2600` | `2560 px` | `212,000` | `2` | `dynamic` | Default preset — crisp high-detail export |
+| **5. Ultra** | `2800` | `2560 px` | `212,000` | `2` | `dynamic` | Extra layers with same fast sampling as High (+~5% time) |
+| **6. Master** | `2980` | `2560 px` | `212,000` | `2` | `dynamic` | Maximum layers (20-layer headroom under FH6 3000-layer cap, +~8% time) |
 
 ## Quick Start
 

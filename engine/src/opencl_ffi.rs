@@ -368,10 +368,16 @@ impl ClContext {
                 && a.name.to_ascii_lowercase().contains(&want_name);
             let b_name_match = !want_name.is_empty()
                 && b.name.to_ascii_lowercase().contains(&want_name);
-            let a_vendor_match = !want_vendor.is_empty()
-                && a.vendor.to_ascii_lowercase().contains(&want_vendor);
-            let b_vendor_match = !want_vendor.is_empty()
-                && b.vendor.to_ascii_lowercase().contains(&want_vendor);
+            let vendor_matches = |vendor: &str| {
+                if want_vendor.is_empty() {
+                    return false;
+                }
+                let v = vendor.to_ascii_lowercase();
+                v.contains(&want_vendor)
+                    || (want_vendor == "amd" && v.contains("advanced micro devices"))
+            };
+            let a_vendor_match = vendor_matches(&a.vendor);
+            let b_vendor_match = vendor_matches(&b.vendor);
             (
                 b_name_match,
                 b_vendor_match,

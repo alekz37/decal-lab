@@ -663,6 +663,42 @@ pub fn close_icon_button(ui: &mut Ui, theme: &Theme, size: f32) -> Response {
     response
 }
 
+/// Neutral info tooltip text for presets 5 & 6 (layer-only bumps over 4. High).
+pub fn preset_info_tooltip(label: &str) -> Option<&'static str> {
+    let lower = label.to_ascii_lowercase();
+    if lower.starts_with("5.") || lower.contains("ultra") {
+        Some("2800 layers (+200 vs 4. High)\nSame fast sampling as 4. High\nEstimated time: ~+5% vs 4. High")
+    } else if lower.starts_with("6.") || lower.contains("master") {
+        Some("2980 layers (+380 vs 4. High)\nSame fast sampling as 4. High\nEstimated time: ~+8% vs 4. High")
+    } else {
+        None
+    }
+}
+
+/// Subtle neutral info icon (`i`) shown beside preset selectors for presets 5 & 6.
+pub fn preset_info_badge(ui: &mut Ui, theme: &Theme, label: &str) {
+    let Some(tip) = preset_info_tooltip(label) else {
+        return;
+    };
+    let size = 15.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let fg = if response.hovered() {
+        theme.text_primary
+    } else {
+        theme.text_muted
+    };
+    let painter = ui.painter();
+    painter.circle_stroke(rect.center(), size * 0.45, Stroke::new(1.1_f32, fg));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "i",
+        semibold_font(10.0),
+        fg,
+    );
+    response.on_hover_text(tip);
+}
+
 /// Crisp vector pause/play icon button (36×36, matching the Output folder button).
 pub fn pause_play_icon_button(ui: &mut Ui, theme: &Theme, paused: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());

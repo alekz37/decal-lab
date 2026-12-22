@@ -364,6 +364,7 @@ fn draw_controls(
                                                 ui.selectable_value(&mut state.selected_preset_idx, i, &p.label);
                                             }
                                         });
+                                    widgets::preset_info_badge(ui, theme, p_lbl);
                                 });
                             }
                             ui.add_space(6.0);

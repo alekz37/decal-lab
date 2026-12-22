@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.1.3 / 2026-12-22
+
+- **Presets (`config/settings`, `README.md`)**
+  - Upgraded presets `1. Draft` through `4. High` and set **`4. High`** as the recommended default (`2600` layers, `2560px`, `212k` samples, `batchK=2`, `3` prune passes).
+  - Aligned **`5. Ultra`** (`2800` layers) and **`6. Master`** (`2980` layers) to `4. High`'s fast sampling/quality parameters so higher presets add layers without doubling runtime on weaker/integrated GPUs (`~+5%` / `~+8%` time vs `4. High`).
+- **UI (`ui`)**
+  - Added independent `Preset quality (keeps layers)` selector inside *Use custom settings* (`custom_quality_profile_idx`), defaulting to `4. High` when main preset `5` or `6` is selected while keeping custom layer counts intact.
+  - Added neutral info badge (`i`) with tooltip beside preset selectors for `5. Ultra` and `6. Master`.
+  - Fixed `native_dispatch.rs` so `custom_values` only override the base INI when *Use custom settings* is enabled.
+  - Fixed `float_literal_f32_fallback` warning in `ui/src/app.rs` (`1.0_f32`).
+- **Engine (`engine`)**
+  - Converted `GpuShape` coordinates (`x, y, w, h, rot_deg`) to `f32` (preserving 64-byte struct size) across Rust and OpenCL/CUDA kernels.
+  - Upgraded `post_polish_colors` to 4 damping passes `[0.85, 0.65, 0.50, 0.35]` and added 3rd occlusion prune pass when `prunePasses >= 3`.
+  - Fixed `DECAL_LAB_GPU_VENDOR=amd` matching `"Advanced Micro Devices, Inc."` in `opencl_ffi.rs`.
+
 ## v2.1.2 / 2026-12-22
 
 - **Engine (`engine`)**

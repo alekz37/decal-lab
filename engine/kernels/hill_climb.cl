@@ -59,11 +59,11 @@ __kernel void hill_climb_step(
 
     if (lid == 0) {
         GpuShape base = seeds[seed_idx];
-        int cx = base.x;
-        int cy = base.y;
-        int ew = max(1, base.w);
-        int eh = max(1, base.h);
-        int rot = ((base.rot_deg % 360) + 360) % 360;
+        int cx = (int)round(base.x);
+        int cy = (int)round(base.y);
+        int ew = max(1, (int)round(base.w));
+        int eh = max(1, (int)round(base.h));
+        int rot = (((int)round(base.rot_deg) % 360) + 360) % 360;
         int al = (int)base.a;
         int stype = base.shape_type;
         l_coh = base._pad0;
@@ -747,11 +747,11 @@ __kernel void hill_climb_step(
         float uncov_pen = tot_unp * (1.0f - af) * 85.0f * area_scale;
         float delta = (tot_e1 + spill - tot_e0) * area_scale + v_pen + uncov_pen + sliver_pen;
         GpuShape out_sh;
-        out_sh.x = cx;
-        out_sh.y = cy;
-        out_sh.w = l_w;
-        out_sh.h = l_h;
-        out_sh.rot_deg = l_rot;
+        out_sh.x = (float)cx;
+        out_sh.y = (float)cy;
+        out_sh.w = (float)l_w;
+        out_sh.h = (float)l_h;
+        out_sh.rot_deg = (float)l_rot;
         out_sh.shape_type = stype;
         out_sh.r = (uchar)clamp(opt_r, 0.0f, 255.0f);
         out_sh.g = (uchar)clamp(opt_g, 0.0f, 255.0f);
