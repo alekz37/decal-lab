@@ -313,14 +313,24 @@ setlocal DisableDelayedExpansion\r\n\
 set \"PID={pid}\"\r\n\
 set \"SRC={staged}\"\r\n\
 set \"DST={target}\"\r\n\
+set /a WAIT_TRIES=0\r\n\
 :waitloop\r\n\
+set /a WAIT_TRIES+=1\r\n\
 tasklist /FI \"PID eq %PID%\" 2>NUL | findstr /R /C:\" %PID% \" >NUL\r\n\
 if not errorlevel 1 (\r\n\
-  timeout /t 1 /nobreak >NUL\r\n\
+  if %WAIT_TRIES% GEQ 30 goto copyloop\r\n\
+  ping -n 2 127.0.0.1 >NUL\r\n\
   goto waitloop\r\n\
 )\r\n\
-copy /Y \"%SRC%\" \"%DST%\" >NUL\r\n\
-if errorlevel 1 goto cleanup\r\n\
+set /a COPY_TRIES=0\r\n\
+:copyloop\r\n\
+set /a COPY_TRIES+=1\r\n\
+copy /Y \"%SRC%\" \"%DST%\" >NUL 2>&1\r\n\
+if errorlevel 1 (\r\n\
+  if %COPY_TRIES% GEQ 15 goto cleanup\r\n\
+  ping -n 2 127.0.0.1 >NUL\r\n\
+  goto copyloop\r\n\
+)\r\n\
 del /F /Q \"%SRC%\" >NUL 2>&1\r\n\
 start \"\" \"%DST%\"\r\n\
 :cleanup\r\n\

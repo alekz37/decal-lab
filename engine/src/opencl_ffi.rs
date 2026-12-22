@@ -473,6 +473,8 @@ impl ClContext {
                             return Ok(ClProgram { ctx: self, program });
                         }
                         unsafe { (self.api.clReleaseProgram)(program) };
+                    } else if !program.is_null() {
+                        unsafe { (self.api.clReleaseProgram)(program) };
                     }
                 }
             }
@@ -957,6 +959,9 @@ impl ClKernel<'_> {
     }
 
     pub fn dispatch_1d(&self, global: usize, local: Option<usize>) -> Result<(), String> {
+        if global == 0 {
+            return Ok(());
+        }
         let local_ptr = match local.as_ref() {
             Some(l) => l as *const usize,
             None => ptr::null(),
@@ -981,6 +986,9 @@ impl ClKernel<'_> {
     }
 
     pub fn dispatch_2d(&self, global: [usize; 2], local: Option<[usize; 2]>) -> Result<(), String> {
+        if global[0] == 0 || global[1] == 0 {
+            return Ok(());
+        }
         let local_ptr = match local.as_ref() {
             Some(l) => l.as_ptr(),
             None => ptr::null(),

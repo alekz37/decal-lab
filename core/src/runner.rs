@@ -183,12 +183,14 @@ pub fn build_engine_args(
     }
     if let Some(sf) = subject_focus {
         if sf.mask_path.is_file() {
+            let sd = if sf.subject_detail.is_finite() { sf.subject_detail } else { 2.00 };
+            let bd = if sf.bg_detail.is_finite() { sf.bg_detail } else { 0.55 };
             args.push("-subject-mask".into());
             args.push(sf.mask_path.as_os_str().to_os_string());
             args.push("-subject-detail".into());
-            args.push(format!("{:.2}", sf.subject_detail.clamp(0.50, 4.00)).into());
+            args.push(format!("{:.2}", sd.clamp(0.50, 4.00)).into());
             args.push("-bg-detail".into());
-            args.push(format!("{:.2}", sf.bg_detail.clamp(0.20, 1.50)).into());
+            args.push(format!("{:.2}", bd.clamp(0.20, 1.50)).into());
         }
     }
     args

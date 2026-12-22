@@ -525,8 +525,11 @@ impl CudaContext {
         opts.extend_from_slice(extra_opts);
 
         let cache_path = self.program_cache_path(source, &opts, use_cubin);
-        if let Ok(cached) = std::fs::read(&cache_path) {
+        if let Ok(mut cached) = std::fs::read(&cache_path) {
             if !cached.is_empty() {
+                if !use_cubin && cached.last() != Some(&0) {
+                    cached.push(0);
+                }
                 if let Ok(prog) = self.load_module(&cached) {
                     return Ok(prog);
                 }

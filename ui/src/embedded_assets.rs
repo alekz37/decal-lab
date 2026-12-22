@@ -123,9 +123,8 @@ pub fn ensure_engine_exe(paths: &AppPaths) -> PathBuf {
         let tmp = extracted.with_extension(format!("exe.{}.tmp", std::process::id()));
         if fs::write(&tmp, EMBEDDED_ENGINE_EXE).is_ok() {
             let _ = fs::rename(&tmp, &extracted);
-        } else {
-            let _ = fs::remove_file(&tmp);
         }
+        let _ = fs::remove_file(&tmp);
     }
     extracted
 }
@@ -157,9 +156,8 @@ pub fn ensure_u2netp_model(paths: &AppPaths) -> PathBuf {
         let tmp = extracted.with_extension(format!("onnx.{}.tmp", std::process::id()));
         if fs::write(&tmp, EMBEDDED_U2NETP_ONNX).is_ok() {
             let _ = fs::rename(&tmp, &extracted);
-        } else {
-            let _ = fs::remove_file(&tmp);
         }
+        let _ = fs::remove_file(&tmp);
     }
     extracted
 }

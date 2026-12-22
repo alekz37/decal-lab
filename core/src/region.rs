@@ -83,8 +83,10 @@ pub fn crop_normalized_region(
     let ch = ((nh.clamp(0.0, 1.0) * ih as f32).round() as u32).max(1).min(ih - cy);
     let cropped = img.crop_imm(cx, cy, cw, ch);
     if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        }
     }
     cropped
         .save_with_format(out_path, image::ImageFormat::Png)
@@ -143,46 +145,24 @@ pub fn merge_region_shapes_into_json(
     let dy = cy as f64;
 
     let mut translated: Vec<Value> = Vec::with_capacity(region_shapes.len());
-    for mut s in region_shapes {
+    for (idx, mut s) in region_shapes.into_iter().enumerate() {
         let stype = s.get("type").and_then(Value::as_i64).unwrap_or(0);
+        // Skip the crop's background rectangle at index 0 so it doesn't paint over base layers.
+        if idx == 0 && stype == 1 {
+            if let Some(data) = s.get("data").and_then(Value::as_array) {
+                let x = data.first().and_then(Value::as_f64).unwrap_or(f64::NAN);
+                let y = data.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN);
+                if x == 0.0 && y == 0.0 {
+                    continue;
+                }
+            }
+        }
         if let Some(data) = s.get_mut("data").and_then(Value::as_array_mut) {
-            match stype {
-                1 | 2 | 16 | 32 | 64 | 65 | 66 | 67 | 68 | 69 => {
-                    if let Some(v) = data.get(0).and_then(Value::as_f64) {
-                        data[0] = json!(v + dx);
-                    }
-                    if let Some(v) = data.get(1).and_then(Value::as_f64) {
-                        data[1] = json!(v + dy);
-                    }
-                    if stype == 1 {
-                        if let Some(v) = data.get(2).and_then(Value::as_f64) {
-                            data[2] = json!(v + dx);
-                        }
-                        if let Some(v) = data.get(3).and_then(Value::as_f64) {
-                            data[3] = json!(v + dy);
-                        }
-                    }
-                }
-                4 => {
-                    for i in [0, 2, 4] {
-                        if let Some(v) = data.get(i).and_then(Value::as_f64) {
-                            data[i] = json!(v + dx);
-                        }
-                    }
-                    for i in [1, 3, 5] {
-                        if let Some(v) = data.get(i).and_then(Value::as_f64) {
-                            data[i] = json!(v + dy);
-                        }
-                    }
-                }
-                _ => {
-                    if let Some(v) = data.get(0).and_then(Value::as_f64) {
-                        data[0] = json!(v + dx);
-                    }
-                    if let Some(v) = data.get(1).and_then(Value::as_f64) {
-                        data[1] = json!(v + dy);
-                    }
-                }
+            if let Some(v) = data.first().and_then(Value::as_f64) {
+                data[0] = json!(v + dx);
+            }
+            if let Some(v) = data.get(1).and_then(Value::as_f64) {
+                data[1] = json!(v + dy);
             }
         }
         translated.push(s);
@@ -191,17 +171,19 @@ pub fn merge_region_shapes_into_json(
     let total_count = if let Some(arr) = base_val.get_mut("shapes").and_then(Value::as_array_mut) {
         arr.extend(translated);
         arr.len()
-    } else {
+    } else if let Some(obj) = base_val.as_object_mut() {
         let count = translated.len();
-        if let Some(obj) = base_val.as_object_mut() {
-            obj.insert("shapes".to_string(), Value::Array(translated));
-        }
+        obj.insert("shapes".to_string(), Value::Array(translated));
         count
+    } else {
+        return Err("Base JSON root must be an object with a 'shapes' array".to_string());
     };
 
     if let Some(parent) = out_json.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        }
     }
     let text = serde_json::to_string_pretty(&base_val)
         .map_err(|e| format!("Failed to serialize merged JSON: {e}"))?;

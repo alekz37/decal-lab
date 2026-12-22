@@ -13,7 +13,9 @@ where
 {
     let mut seq = serializer.serialize_seq(Some(data.len()))?;
     for &v in data {
-        if (v - v.round()).abs() < 1e-6 {
+        if !v.is_finite() {
+            seq.serialize_element(&0)?;
+        } else if (v - v.round()).abs() < 1e-6 {
             seq.serialize_element(&(v.round() as i64))?;
         } else {
             let rounded = (v * 1000.0).round() / 1000.0;
@@ -31,6 +33,17 @@ where
     Ok(vals)
 }
 
+fn serialize_finite_score<S>(score: &f64, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if score.is_finite() {
+        serializer.serialize_f64(*score)
+    } else {
+        serializer.serialize_f64(0.0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShapeRecord {
     #[serde(rename = "type")]
@@ -38,7 +51,7 @@ pub struct ShapeRecord {
     #[serde(serialize_with = "serialize_shape_data", deserialize_with = "deserialize_shape_data")]
     pub data: Vec<f64>,
     pub color: [u8; 4],
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_finite_score")]
     pub score: f64,
 }
 
@@ -93,9 +106,6 @@ pub(crate) fn replace_file_with_retry(
             Err(e) => {
                 last_err = e.to_string();
                 if dst_path.exists() {
-                    if fs::remove_file(dst_path).is_ok() && fs::rename(tmp_path, dst_path).is_ok() {
-                        return Ok(());
-                    }
                     if fs::copy(tmp_path, dst_path).is_ok() {
                         let _ = fs::remove_file(tmp_path);
                         return Ok(());

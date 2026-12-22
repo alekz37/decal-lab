@@ -76,8 +76,13 @@ pub fn write_manifest(dir: &Path, payload: &Value) -> Result<PathBuf, String> {
     let path = dir.join("manifest.json");
     let text = serde_json::to_string_pretty(payload)
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
-    let tmp = dir.join(format!("manifest.{}.tmp.json", std::process::id()));
-    fs::write(&tmp, text).map_err(|e| format!("Failed to write temp manifest: {e}"))?;
+    static MANIFEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = MANIFEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("manifest.{}.{seq}.tmp.json", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to write temp manifest: {e}")
+    })?;
     fs::rename(&tmp, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed to finalize manifest '{}': {e}", path.display())

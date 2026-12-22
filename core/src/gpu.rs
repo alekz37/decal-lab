@@ -252,7 +252,7 @@ fn enumerate_devices() -> Vec<GpuDevice> {
         }
 
         let mut devices = Vec::new();
-        let mut seen: HashSet<(usize, String, String, String, u64, u32)> = HashSet::new();
+        let mut seen: HashSet<(usize, usize, String, String, String, u64, u32)> = HashSet::new();
         let mut name_counts: HashMap<(String, u64, u32), usize> = HashMap::new();
 
         for (platform_index, &platform) in platforms.iter().enumerate() {
@@ -335,6 +335,7 @@ fn enumerate_devices() -> Vec<GpuDevice> {
                 );
 
                 let fingerprint = (
+                    platform_index,
                     device_index,
                     name.clone(),
                     board_name.clone(),

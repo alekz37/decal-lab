@@ -48,7 +48,13 @@ impl ShapeType {
 
     pub fn from_value(v: &Value) -> Option<Self> {
         match v {
-            Value::Number(n) => n.as_f64().and_then(|f| Self::from_i32(f as i32)),
+            Value::Number(n) => n.as_f64().and_then(|f| {
+                if f.is_finite() && f.fract() == 0.0 {
+                    Self::from_i32(f as i32)
+                } else {
+                    None
+                }
+            }),
             Value::String(s) => {
                 let key = s
                     .trim()
@@ -148,6 +154,7 @@ fn normalize_data(shape: &Map<String, Value>, shape_type: ShapeType) -> Option<V
             pick(data, &["w", "W", "width", "Width", "rx", "radiusX", "radius_x"]),
             pick(data, &["h", "H", "height", "Height", "ry", "radiusY", "radius_y"]),
             pick(data, &["rot", "Rot", "rotation", "Rotation", "angle", "Angle", "theta", "Theta"]),
+            pick(data, &["skew", "Skew"]),
         ],
         Some(Value::Array(arr)) => arr.iter().map(Some).collect(),
         _ => vec![
@@ -156,6 +163,7 @@ fn normalize_data(shape: &Map<String, Value>, shape_type: ShapeType) -> Option<V
             pick(shape, &["w", "W", "width", "Width", "rx", "radiusX", "radius_x"]),
             pick(shape, &["h", "H", "height", "Height", "ry", "radiusY", "radius_y"]),
             pick(shape, &["rot", "Rot", "rotation", "Rotation", "angle", "Angle", "theta", "Theta"]),
+            pick(shape, &["skew", "Skew"]),
         ],
     };
 
@@ -228,8 +236,9 @@ fn normalize_color(value: Option<&Value>) -> Option<[u8; 4]> {
         }
         nums[i] = f;
     }
-    if has_unit_float && nums.iter().all(|&v| (0.0..=1.0).contains(&v)) {
-        for n in &mut nums {
+    let used_len = raw.len().min(4);
+    if has_unit_float && nums[..used_len].iter().all(|&v| (0.0..=1.0).contains(&v)) {
+        for n in &mut nums[..used_len] {
             *n *= 255.0;
         }
     }
@@ -286,8 +295,8 @@ fn infer_size(payload: &Value, shapes: &[Value]) -> (u32, u32) {
         let w = pick(map, &["width", "Width", "imageWidth", "image_width"]).and_then(val_to_f64);
         let h = pick(map, &["height", "Height", "imageHeight", "image_height"]).and_then(val_to_f64);
         if let (Some(wv), Some(hv)) = (w, h) {
-            if wv > 0.0 && hv > 0.0 {
-                return (wv as u32, hv as u32);
+            if wv.is_finite() && hv.is_finite() && wv > 0.0 && hv > 0.0 {
+                return (wv.round().max(1.0) as u32, hv.round().max(1.0) as u32);
             }
         }
     }
@@ -305,7 +314,9 @@ fn infer_size(payload: &Value, shapes: &[Value]) -> (u32, u32) {
             }
         }
     }
-    (max_x.max(1) as u32, max_y.max(1) as u32)
+    let clamped_x = max_x.clamp(1, u32::MAX as i64) as u32;
+    let clamped_y = max_y.clamp(1, u32::MAX as i64) as u32;
+    (clamped_x, clamped_y)
 }
 
 pub fn normalize_geometry_payload(payload: &Value) -> Result<Value, String> {
@@ -503,6 +514,9 @@ pub fn crop_geometry_json_file(
     let bg = &shapes[0];
     let max_w = bg["data"][2].as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).round().max(1.0) as u32;
     let max_h = bg["data"][3].as_f64().filter(|v| v.is_finite()).unwrap_or(1.0).round().max(1.0) as u32;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+        return Err("Crop coordinates must be finite numbers".to_string());
+    }
     let cx = x.round().clamp(0.0, (max_w.saturating_sub(1)) as f64) as u32;
     let cy = y.round().clamp(0.0, (max_h.saturating_sub(1)) as f64) as u32;
     let cw = w.round().clamp(1.0, (max_w - cx) as f64) as u32;

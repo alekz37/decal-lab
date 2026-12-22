@@ -47,7 +47,7 @@ pub fn detect_text_scripts(text: &str) -> Vec<&'static str> {
             has_cjk = true;
         } else if is_rtl_char(ch) {
             has_rtl = true;
-        } else if ch.is_ascii_alphabetic() {
+        } else if ch.is_alphabetic() {
             has_latin = true;
         }
     }
@@ -232,9 +232,13 @@ pub fn render_text_to_rgba(
     let font = FontRef::try_from_slice(&bytes)
         .map_err(|e| format!("Failed to parse font '{}': {e}", resolved.display()))?;
 
-    let px_scale = PxScale::from(font_size.clamp(12.0, 256.0));
+    if !font_size.is_finite() {
+        return Err("Font size must be finite".to_string());
+    }
+    let eff_size = font_size.clamp(12.0, 256.0);
+    let px_scale = PxScale::from(eff_size);
     let scaled = font.as_scaled(px_scale);
-    let line_height = (scaled.ascent() - scaled.descent() + scaled.line_gap()).max(font_size);
+    let line_height = (scaled.ascent() - scaled.descent() + scaled.line_gap()).max(eff_size);
 
     let lines: Vec<&str> = if text.is_empty() {
         vec![" "]
@@ -259,7 +263,7 @@ pub fn render_text_to_rgba(
         }
     }
 
-    let pad = (font_size * 0.35).ceil().max(12.0);
+    let pad = (eff_size * 0.35).ceil().max(12.0);
     let img_w = (max_w + pad * 2.0).ceil().clamp(64.0, 2048.0) as u32;
     let img_h = (line_height * lines.len() as f32 + pad * 2.0)
         .ceil()
@@ -338,6 +342,11 @@ pub fn generate_text_geometry_json(
     let preview_data_url = encode_rgba_data_url(&img)?;
 
     let mut shapes = Vec::new();
+    shapes.push(json!({
+        "type": 1,
+        "data": [0, 0, w, h],
+        "color": [0, 0, 0, 0],
+    }));
     let [cr, cg, cb, ca] = color;
     let alpha_threshold = 96u8;
 
@@ -351,7 +360,12 @@ pub fn generate_text_geometry_json(
                 }
                 shapes.push(json!({
                     "type": 1,
-                    "data": [start_x, y, x, y + 1],
+                    "data": [
+                        (start_x + x) as f64 * 0.5,
+                        y as f64 + 0.5,
+                        (x - start_x) as f64,
+                        1.0
+                    ],
                     "color": [cr, cg, cb, ca],
                 }));
             } else {
@@ -372,8 +386,10 @@ pub fn generate_text_geometry_json(
     });
 
     if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        }
     }
     let json_text = serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("Failed to serialize text JSON: {e}"))?;

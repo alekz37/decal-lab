@@ -1100,7 +1100,7 @@ impl NativeDispatcher {
                                     if let Ok(mut slot) = cmd_slot.lock() {
                                         *slot = None;
                                     }
-                                    let out_json = out_base.with_extension("json");
+                                    let out_json = PathBuf::from(format!("{}.json", out_base.display()));
                                     if ok && out_json.is_file() {
                                         let out_str = out_json.to_string_lossy().to_string();
                                         produced_outputs.push(json!({ "path": out_str }));

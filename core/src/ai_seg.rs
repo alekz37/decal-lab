@@ -226,12 +226,17 @@ pub fn detect_subject_mask_birefnet(
             hi = hi.max(v);
         }
     }
+    if !lo.is_finite() || !hi.is_finite() {
+        return Err("BiRefNet output contains no finite values".to_string());
+    }
     let needs_sigmoid = lo < -0.05 || hi > 1.05;
     let mut mask_small = GrayImage::new(BIREFNET_SIZE, BIREFNET_SIZE);
     for y in 0..sz {
         for x in 0..sz {
             let v = raw[y * sz + x];
-            let p = if needs_sigmoid {
+            let p = if !v.is_finite() {
+                0.0
+            } else if needs_sigmoid {
                 sigmoid(v)
             } else {
                 v.clamp(0.0, 1.0)
@@ -249,7 +254,7 @@ pub fn detect_subject_mask_birefnet(
     // Respect real source alpha transparency.
     let total = (orig_w as usize) * (orig_h as usize);
     let transparent = rgba.pixels().filter(|p| p[3] < 220).count();
-    if transparent > total / 20 && transparent < total * 19 / 20 {
+    if transparent > total / 20 && transparent < total {
         for (x, y, px) in rgba.enumerate_pixels() {
             let a = px[3] as f32 / 255.0;
             let m = mask.get_pixel(x, y)[0] as f32;
@@ -328,10 +333,13 @@ pub fn encode_edgesam_image(
     let outputs = sess
         .run(ort::inputs![input_name.as_str() => input_tensor])
         .map_err(|e| format!("EdgeSAM encoder inference failed: {e}"))?;
+    if outputs.len() == 0 {
+        return Err("EdgeSAM encoder returned no outputs".to_string());
+    }
     let (shape, slice) = outputs[0]
         .try_extract_tensor::<f32>()
         .map_err(|e| format!("EdgeSAM encoder output failed: {e}"))?;
-    if shape.len() != 4 {
+    if shape.len() != 4 || shape.iter().any(|&d| d <= 0) {
         return Err(format!("Unexpected EdgeSAM embedding shape: {shape:?}"));
     }
     let sh = [
@@ -449,13 +457,29 @@ pub fn decode_edgesam_prompts(
     let (msh, mdata) = outputs[m_idx]
         .try_extract_tensor::<f32>()
         .map_err(|e| format!("EdgeSAM mask extract error: {e}"))?;
+    if msh.len() < 4 || msh[1] <= 0 || msh[2] <= 0 || msh[3] <= 0 {
+        return Err(format!("Unexpected EdgeSAM mask shape: {msh:?}"));
+    }
     let num_masks = msh[1] as usize;
     let mh = msh[2] as usize;
     let mw = msh[3] as usize;
     let chosen = best_mask_idx.min(num_masks.saturating_sub(1));
-    let plane = mh * mw;
-    let offset = chosen * plane;
-    let slice = &mdata[offset..offset + plane];
+    let plane = mh
+        .checked_mul(mw)
+        .ok_or_else(|| "EdgeSAM mask dimensions overflow".to_string())?;
+    let offset = chosen
+        .checked_mul(plane)
+        .ok_or_else(|| "EdgeSAM mask offset overflow".to_string())?;
+    let end = offset
+        .checked_add(plane)
+        .ok_or_else(|| "EdgeSAM mask range overflow".to_string())?;
+    if end > mdata.len() {
+        return Err(format!(
+            "EdgeSAM mask buffer too small ({} < {end})",
+            mdata.len()
+        ));
+    }
+    let slice = &mdata[offset..end];
 
     // Crop out the padded region corresponding to (resized_w, resized_h) in the square 1024 space.
     let valid_w = ((emb.resized_w as f32 / EDGESAM_SIZE as f32) * mw as f32)
@@ -474,6 +498,9 @@ pub fn decode_edgesam_prompts(
         }
     }
 
+    if out_w == 0 || out_h == 0 {
+        return Err("EdgeSAM target output dimensions must be > 0".to_string());
+    }
     Ok(if (valid_w, valid_h) != (out_w, out_h) {
         image::imageops::resize(&cropped, out_w, out_h, image::imageops::FilterType::Triangle)
     } else {

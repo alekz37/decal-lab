@@ -1150,7 +1150,7 @@ mod tests {
         let pin = (3 * 7 + 3) * 4;
         rgba[pin + 3] = 110;
         // Exterior rim pixel with only 1 opaque neighbor
-        let ext = (0 * 7 + 3) * 4;
+        let ext = 3 * 4;
         rgba[ext + 3] = 110;
 
         heal_isolated_alpha_pinholes(&mut rgba, 7, 7);

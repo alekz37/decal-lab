@@ -278,7 +278,16 @@ fn build_shape_precomp(shapes: &[GpuShape]) -> Vec<[f32; 4]> {
 }
 
 fn select_red_wg_size(max_wg: usize) -> usize {
-    let cap = max_wg.min(256).max(32);
+    let cap = max_wg.clamp(32, 256);
+    let mut wg = 32usize;
+    while wg * 2 <= cap {
+        wg *= 2;
+    }
+    wg
+}
+
+fn round_down_pow2_wg(val: usize) -> usize {
+    let cap = val.max(32);
     let mut wg = 32usize;
     while wg * 2 <= cap {
         wg *= 2;
@@ -349,8 +358,8 @@ impl GpuEngine {
                 BackendKind::Cuda => {
                     let (cc_maj, cc_min) = dev.compute_cap.unwrap_or((0, 0));
                     let eval_wg = 32usize;
-                    let eval_warps = 4usize;
-                    let hc_wg = 256usize.min(max_wg).max(32);
+                    let eval_warps = (max_wg / 32).clamp(1, 4);
+                    let hc_wg = round_down_pow2_wg(256usize.min(max_wg));
                     let red_wg = select_red_wg_size(max_wg);
                     let wg2 = select_wg_2d(max_wg);
                     println!(
@@ -388,16 +397,14 @@ impl GpuEngine {
                     let eval_wg = if is_nvidia || use_sg {
                         32
                     } else {
-                        64usize.min(max_wg)
-                    }
-                    .max(32);
+                        round_down_pow2_wg(64usize.min(max_wg))
+                    };
                     let eval_warps = 1usize;
                     let hc_wg = if is_nvidia {
-                        256usize.min(max_wg)
+                        round_down_pow2_wg(256usize.min(max_wg))
                     } else {
-                        64usize.min(max_wg)
-                    }
-                    .max(32);
+                        round_down_pow2_wg(64usize.min(max_wg))
+                    };
                     let red_wg = select_red_wg_size(max_wg);
                     let wg2 = select_wg_2d(max_wg);
                     println!(

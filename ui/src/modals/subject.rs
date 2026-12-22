@@ -841,10 +841,10 @@ impl SubjectModal {
             (1, 0, 1.0),
             (0, -1, 1.0),
             (0, 1, 1.0),
-            (-1, -1, 1.4142135),
-            (1, -1, 1.4142135),
-            (-1, 1, 1.4142135),
-            (1, 1, 1.4142135),
+            (-1, -1, std::f32::consts::SQRT_2),
+            (1, -1, std::f32::consts::SQRT_2),
+            (-1, 1, std::f32::consts::SQRT_2),
+            (1, 1, std::f32::consts::SQRT_2),
         ];
 
         while let Some(node) = heap.pop() {
@@ -1311,6 +1311,7 @@ impl SubjectModal {
         if fg_samples.is_empty() {
             self.smart_stroke_mask.clear();
             self.smart_stroke_backup.clear();
+            self.update_overlay_rect(bbox[0], bbox[1], bbox[2], bbox[3]);
             return;
         }
 
@@ -1342,8 +1343,13 @@ impl SubjectModal {
                         d_bg = d;
                     }
                 }
-                let denom = (d_fg + d_bg).max(1e-4);
-                prob[lrow + lx] = (d_bg / denom).clamp(0.0, 1.0);
+                let prob_val = if bg_samples.is_empty() || d_bg.is_infinite() {
+                    1.0
+                } else {
+                    let denom = (d_fg + d_bg).max(1e-4);
+                    (d_bg / denom).clamp(0.0, 1.0)
+                };
+                prob[lrow + lx] = prob_val;
             }
         }
 
@@ -2324,11 +2330,13 @@ pub fn draw(ctx: &egui::Context, theme: &Theme, state: &mut SubjectModal) -> Sub
                         if widgets::small_button(ui, theme, "All", can_edit).clicked() {
                             state.push_undo();
                             state.mask.fill(255);
+                            state.sam_points.clear();
                             state.rebuild_overlay_full();
                         }
                         if widgets::small_button(ui, theme, "Clear", can_edit).clicked() {
                             state.push_undo();
                             state.mask.fill(0);
+                            state.sam_points.clear();
                             state.rebuild_overlay_full();
                         }
                         if (state.zoom - 1.0).abs() > 0.02 || state.pan.length_sq() > 1.0 {

@@ -295,6 +295,12 @@ impl DecalLabApp {
                     self.region_state.status = msg.to_string();
                 }
             }
+            "edgesam_prepare" | "edgesam_predict" => {
+                if self.subject_modal.open {
+                    let err_opt = if msg.is_empty() { None } else { Some(msg.to_string()) };
+                    self.subject_modal.set_sam_ready(false, err_opt);
+                }
+            }
             "detect_subject_mask" | "reset_subject_mask" | "save_subject_mask_edits" => {
                 if self.subject_modal.open {
                     if !msg.is_empty() {
@@ -423,7 +429,8 @@ impl DecalLabApp {
 
                     // Match HTML behavior: opening In-Game Preview from Generate on an image
                     // that already has a generated JSON opens the JSON directly with a toggle back.
-                    let preserve_links = self.igp_modal.open
+                    let preserve_links = (self.igp_modal.open
+                        || self.igp_modal.linked_source_path.is_some())
                         && self.igp_modal.linked_source_path.is_some()
                         && self.igp_modal.linked_json_path.is_some();
                     if !preserve_links && kind == "image" {
@@ -1303,17 +1310,19 @@ impl DecalLabApp {
                             self.import_state.preview_vinyl = dec.parsed_vinyl;
                         }
                         ImageSlot::CropJsonPreview => {
-                            let tex = ctx.load_texture("crop_json_tex", dec.color_image, opts);
-                            self.crop_modal.texture = Some(tex);
-                            // Raster fallback previews are downscaled: keep the true canvas size.
-                            let is_canonical = dec.parsed_vinyl.is_some();
-                            self.crop_modal.vinyl = dec.parsed_vinyl;
-                            if is_canonical {
-                                self.crop_modal.orig_w = dec.orig_size[0].max(1);
-                                self.crop_modal.orig_h = dec.orig_size[1].max(1);
+                            if self.crop_modal.open && self.crop_modal.kind == crate::modals::crop::CropKind::Json {
+                                let tex = ctx.load_texture("crop_json_tex", dec.color_image, opts);
+                                self.crop_modal.texture = Some(tex);
+                                // Raster fallback previews are downscaled: keep the true canvas size.
+                                let is_canonical = dec.parsed_vinyl.is_some();
+                                self.crop_modal.vinyl = dec.parsed_vinyl;
+                                if is_canonical {
+                                    self.crop_modal.orig_w = dec.orig_size[0].max(1);
+                                    self.crop_modal.orig_h = dec.orig_size[1].max(1);
+                                }
+                                self.crop_modal.sync_texts_from_norm();
+                                self.crop_modal.loading = false;
                             }
-                            self.crop_modal.sync_texts_from_norm();
-                            self.crop_modal.loading = false;
                         }
                         ImageSlot::ExportPreview => {
                             self.export_state.preview_texture =

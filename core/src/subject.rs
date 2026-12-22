@@ -312,7 +312,7 @@ pub fn detect_subject_mask_onnx(img: &DynamicImage, model_path: &Path) -> Result
     // Respect source alpha channel if the image has real transparency.
     let total = (orig_w as usize) * (orig_h as usize);
     let transparent = rgba.pixels().filter(|p| p[3] < 220).count();
-    if transparent > total / 20 && transparent < total * 19 / 20 {
+    if transparent > total / 20 && transparent < total {
         for (x, y, px) in rgba.enumerate_pixels() {
             let a = px[3] as f32 / 255.0;
             let m = mask.get_pixel(x, y)[0] as f32;
@@ -338,7 +338,7 @@ pub fn detect_subject_mask_native(img: &DynamicImage) -> GrayImage {
             transparent += 1;
         }
     }
-    if transparent > total_full / 20 && transparent < total_full * 19 / 20 {
+    if transparent > total_full / 20 && transparent < total_full {
         let mut mask = GrayImage::new(fw, fh);
         for (x, y, px) in rgba_full.enumerate_pixels() {
             mask.put_pixel(x, y, Luma([px[3]]));
@@ -574,6 +574,9 @@ pub fn encode_composited_overlay_data_url(
     let bin: Vec<bool> = small_mask.as_raw().iter().map(|&v| v >= 128).collect();
     let w_usize = sw as usize;
     let h_usize = sh as usize;
+    if w_usize == 0 || h_usize == 0 {
+        return Err("Image dimensions must be > 0".to_string());
+    }
     for y in 0..h_usize {
         for x in 0..w_usize {
             let mut min_b = true;

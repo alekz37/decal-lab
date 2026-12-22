@@ -99,7 +99,13 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     {
         let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let cleaned = resolved.to_string_lossy();
-        let arg = cleaned.strip_prefix(r"\\?\").unwrap_or(&cleaned);
+        let unc_owned;
+        let arg = if let Some(rest) = cleaned.strip_prefix(r"\\?\UNC\") {
+            unc_owned = format!(r"\\{rest}");
+            unc_owned.as_str()
+        } else {
+            cleaned.strip_prefix(r"\\?\").unwrap_or(&cleaned)
+        };
         Command::new("explorer.exe")
             .arg(arg)
             .spawn()

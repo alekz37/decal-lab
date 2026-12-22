@@ -188,10 +188,10 @@ impl CropModal {
     fn apply_texts_to_norm(&mut self) {
         let ow = self.orig_w.max(1) as f32;
         let oh = self.orig_h.max(1) as f32;
-        let px_x = self.x_text.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, (ow - 1.0).max(0.0));
-        let px_y = self.y_text.trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, (oh - 1.0).max(0.0));
-        let px_w = self.w_text.trim().parse::<f32>().unwrap_or(1.0).clamp(1.0, (ow - px_x).max(1.0));
-        let px_h = self.h_text.trim().parse::<f32>().unwrap_or(1.0).clamp(1.0, (oh - px_y).max(1.0));
+        let px_x = self.x_text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, (ow - 1.0).max(0.0));
+        let px_y = self.y_text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, (oh - 1.0).max(0.0));
+        let px_w = self.w_text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(1.0, (ow - px_x).max(1.0));
+        let px_h = self.h_text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(1.0, (oh - px_y).max(1.0));
         let min_n = 0.01_f32;
         self.x = (px_x / ow).clamp(0.0, 1.0 - min_n);
         self.y = (px_y / oh).clamp(0.0, 1.0 - min_n);
