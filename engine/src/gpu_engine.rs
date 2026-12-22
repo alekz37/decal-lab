@@ -324,7 +324,16 @@ pub struct GpuEngine {
 impl GpuEngine {
     pub fn new(requested_backend: &str) -> Result<Self, String> {
         let ctx = match requested_backend {
-            "cuda" => GpuContext::Cuda(CudaContext::create_best_gpu()?),
+            "cuda" => match CudaContext::create_best_gpu() {
+                Ok(cuda_ctx) => GpuContext::Cuda(cuda_ctx),
+                Err(err) if err.contains("nvrtc64_") => {
+                    println!(
+                        "CUDA requested, but NVRTC is missing ({err}); falling back to OpenCL."
+                    );
+                    GpuContext::OpenCl(ClContext::create_best_gpu()?)
+                }
+                Err(err) => return Err(err),
+            },
             "opencl" => GpuContext::OpenCl(ClContext::create_best_gpu()?),
             "auto" => match CudaContext::create_best_gpu() {
                 Ok(cuda_ctx) => GpuContext::Cuda(cuda_ctx),
