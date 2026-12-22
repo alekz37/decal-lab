@@ -58,6 +58,7 @@ pub struct DecalLabApp {
     processes: Vec<String>,
     selected_process_idx: usize,
     generator_available: bool,
+    active_backend: Option<String>,
     generation_running: bool,
     generation_paused: bool,
     release_url: String,
@@ -160,6 +161,7 @@ impl DecalLabApp {
                 .collect(),
             selected_process_idx: 0,
             generator_available: engine_available,
+            active_backend: None,
             generation_running: false,
             generation_paused: false,
             release_url: String::new(),
@@ -1382,6 +1384,12 @@ impl DecalLabApp {
 
     fn push_log(&mut self, line: String) {
         const MAX_LOG_LINES: usize = 5000;
+        let trimmed = line.trim();
+        if trimmed == "Backend: CUDA" || trimmed.ends_with("Backend: CUDA") {
+            self.active_backend = Some("CUDA GPU".to_string());
+        } else if trimmed == "Backend: OpenCL" || trimmed.ends_with("Backend: OpenCL") {
+            self.active_backend = Some("OpenCL GPU".to_string());
+        }
         self.logs.push(line);
         if self.logs.len() > MAX_LOG_LINES {
             let drop_n = self.logs.len() - MAX_LOG_LINES;
@@ -1797,15 +1805,17 @@ impl DecalLabApp {
                 .size()
                 .x
                 + 36.0;
-            let gpu_label = if self.generator_available {
-                "OpenCL GPU"
+            let gpu_label = if !self.generator_available {
+                "GPU missing".to_string()
+            } else if let Some(be) = self.active_backend.as_deref() {
+                be.to_string()
             } else {
-                "GPU missing"
+                "GPU ready".to_string()
             };
             let gpu_w = if show_gpu_badge {
                 ui.painter()
                     .layout_no_wrap(
-                        gpu_label.to_string(),
+                        gpu_label.clone(),
                         egui::FontId::proportional(11.0),
                         self.theme.text_primary,
                     )
@@ -1892,7 +1902,7 @@ impl DecalLabApp {
                         widgets::badge_pill(
                             ui,
                             &self.theme,
-                            gpu_label,
+                            &gpu_label,
                             if self.generator_available {
                                 self.theme.text_muted
                             } else {
