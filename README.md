@@ -93,4 +93,4 @@ This project started from and builds upon the work of:
 
 ## License
 
-See [LICENSE](LICENSE) and [LICENSE.custom-importer](LICENSE.custom-importer).
+See [LICENSE](LICENSE) and [LICENSE.custom-importer](LICENSE.custom-importer)
