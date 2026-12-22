@@ -127,21 +127,22 @@ pub struct ProcessMemory {
 impl ProcessMemory {
     pub fn open(pid: u32, writable: bool) -> Result<Self, String> {
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
-            PROCESS_VM_WRITE,
+            OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
         };
         if pid == 0 {
             return Err("Invalid process id: 0".to_string());
         }
-        let access = if writable {
-            PROCESS_QUERY_LIMITED_INFORMATION
-                | PROCESS_VM_READ
-                | PROCESS_VM_WRITE
-                | PROCESS_VM_OPERATION
+        let rw_flags = if writable {
+            PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION
         } else {
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+            PROCESS_VM_READ
         };
-        let handle = unsafe { OpenProcess(access, 0, pid) };
+        // VirtualQueryEx requires PROCESS_QUERY_INFORMATION; fall back to LIMITED if denied.
+        let mut handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | rw_flags, 0, pid) };
+        if handle.is_null() {
+            handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | rw_flags, 0, pid) };
+        }
         if handle.is_null() {
             return Err(format!("Failed to open process {pid}"));
         }
@@ -250,6 +251,55 @@ impl ProcessMemory {
         self.scan_block_all(start_address, block_size, pattern).into_iter().next()
     }
 
+    /// Enumerate committed `MEM_PRIVATE` readable+writable regions via `VirtualQueryEx`,
+    /// sorted by base address ascending.
+    fn private_writable_regions(&self) -> Vec<MemoryRegion> {
+        use std::ffi::c_void;
+        use windows_sys::Win32::System::Memory::{
+            VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_GUARD,
+            PAGE_NOACCESS,
+        };
+        const MIN_ADDR: usize = 0x10000;
+        const MAX_ADDR: usize = 0x7FFF_FFFF_FFFF;
+        const READABLE_WRITABLE_MASK: u32 = 0xCC;
+
+        let mut regions = Vec::new();
+        let mut address = MIN_ADDR;
+        let mbi_size = std::mem::size_of::<MEMORY_BASIC_INFORMATION>();
+        while address < MAX_ADDR {
+            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            let ret = unsafe {
+                VirtualQueryEx(
+                    self.handle,
+                    address as *const c_void,
+                    &mut info,
+                    mbi_size,
+                )
+            };
+            if ret == 0 {
+                break;
+            }
+            let base = info.BaseAddress as usize;
+            let size = info.RegionSize;
+            let protect = info.Protect;
+            if info.State == MEM_COMMIT
+                && info.Type == MEM_PRIVATE
+                && (protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0
+                && (protect & READABLE_WRITABLE_MASK) != 0
+                && size > 0
+            {
+                regions.push(MemoryRegion { base, size });
+            }
+            let next_address = base.saturating_add(size);
+            if next_address <= address {
+                break;
+            }
+            address = next_address;
+        }
+        regions.sort_unstable_by_key(|r| r.base);
+        regions
+    }
+
     /// Scan `start_address..start_address+block_size` in 64 KiB chunks so that a single
     /// uncommitted or guarded page does not cause the entire region read to fail, and return
     /// all matching offsets relative to `start_address`.
@@ -317,6 +367,117 @@ mod tests {
         assert_eq!(&data[0..4], b"PK\x03\x04");
         let _ = std::fs::remove_file(&dir);
     }
+
+    #[test]
+    fn checks_user_region_membership() {
+        let regions = vec![
+            MemoryRegion { base: 0x0010_0000, size: 0x2000 },
+            MemoryRegion { base: 0x0040_0000, size: 0x1000 },
+        ];
+        assert!(is_in_regions(&regions, 0x0010_0000));
+        assert!(is_in_regions(&regions, 0x0010_1FFF));
+        assert!(!is_in_regions(&regions, 0x0010_2000));
+        assert!(!is_in_regions(&regions, 0x0000_0000));
+        assert!(!is_in_regions(&regions, 0x0020_0000));
+        assert!(is_in_regions(&regions, 0x0040_0800));
+        assert!(!is_in_regions(&regions, 0x8000_0000_0000));
+    }
+
+    #[test]
+    fn scores_layer_blob_valid_and_invalid() {
+        let profile = get_profile("fh6").unwrap();
+        let mut raw = vec![0u8; LAYER_PROBE_READ_SIZE];
+        raw[profile.layer_position_offset..profile.layer_position_offset + 4]
+            .copy_from_slice(&12.5f32.to_le_bytes());
+        raw[profile.layer_position_offset + 4..profile.layer_position_offset + 8]
+            .copy_from_slice(&(-3.25f32).to_le_bytes());
+        raw[profile.layer_scale_offset..profile.layer_scale_offset + 4]
+            .copy_from_slice(&1.5f32.to_le_bytes());
+        raw[profile.layer_scale_offset + 4..profile.layer_scale_offset + 8]
+            .copy_from_slice(&2.0f32.to_le_bytes());
+        raw[profile.layer_color_offset..profile.layer_color_offset + 4]
+            .copy_from_slice(&[255, 128, 64, 255]);
+        raw[profile.layer_mask_offset] = 1;
+        raw[profile.layer_shape_id_offset] = 100;
+
+        let (score, is_strict) = score_layer_blob(&raw, profile);
+        assert_eq!(score, 5);
+        assert!(is_strict);
+
+        // Zero scale fails strict check but still has score 5
+        let mut zero_scale = raw.clone();
+        zero_scale[profile.layer_scale_offset..profile.layer_scale_offset + 8].fill(0);
+        let (s2, strict2) = score_layer_blob(&zero_scale, profile);
+        assert_eq!(s2, 5);
+        assert!(!strict2);
+
+        // Too-short buffer yields (0, false)
+        assert_eq!(score_layer_blob(&raw[..16], profile), (0, false));
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MemoryRegion {
+    base: usize,
+    size: usize,
+}
+
+fn is_user_pointer(value: usize) -> bool {
+    (0x10000..=0x7FFF_FFFF_FFFF).contains(&value)
+}
+
+fn is_in_regions(regions_by_base: &[MemoryRegion], addr: usize) -> bool {
+    if !is_user_pointer(addr) {
+        return false;
+    }
+    let idx = regions_by_base.partition_point(|r| r.base <= addr);
+    if idx == 0 {
+        return false;
+    }
+    let r = regions_by_base[idx - 1];
+    addr < r.base.saturating_add(r.size)
+}
+
+const LAYER_PROBE_READ_SIZE: usize = 0x80;
+
+fn score_layer_blob(raw: &[u8], profile: &GameProfile) -> (u32, bool) {
+    if raw.len() < LAYER_PROBE_READ_SIZE {
+        return (0, false);
+    }
+    let p_off = profile.layer_position_offset;
+    let s_off = profile.layer_scale_offset;
+    let c_off = profile.layer_color_offset;
+    let shape_off = profile.layer_shape_id_offset;
+    let mask_off = profile.layer_mask_offset;
+
+    let px = f32::from_le_bytes(raw[p_off..p_off + 4].try_into().unwrap());
+    let py = f32::from_le_bytes(raw[p_off + 4..p_off + 8].try_into().unwrap());
+    let sx = f32::from_le_bytes(raw[s_off..s_off + 4].try_into().unwrap());
+    let sy = f32::from_le_bytes(raw[s_off + 4..s_off + 8].try_into().unwrap());
+    let color = &raw[c_off..c_off + 4];
+    let shape = raw[shape_off];
+    let mask = raw[mask_off];
+
+    let pos_ok = px.is_finite()
+        && py.is_finite()
+        && px > -10000.0
+        && px < 10000.0
+        && py > -10000.0
+        && py < 10000.0;
+    let scale_ok =
+        sx.is_finite() && sy.is_finite() && sx.abs() < 10000.0 && sy.abs() < 10000.0;
+    let scale_nonzero = sx.abs() >= 0.0001 || sy.abs() >= 0.0001;
+    let shape_ok = matches!(shape, 0 | 1 | 2 | 100 | 101 | 102);
+    let mask_ok = mask <= 1;
+    let alpha_strict = color[3] == 0 || color[3] == 255;
+
+    let score = (pos_ok as u32)
+        + (scale_ok as u32)
+        + 1 // color len 4
+        + (shape_ok as u32)
+        + (mask_ok as u32);
+    let is_strict = pos_ok && scale_ok && scale_nonzero && alpha_strict && shape_ok && mask_ok;
+    (score, is_strict)
 }
 
 pub const FULL_LAYER_SIZE: usize = 0x140;
@@ -383,9 +544,288 @@ pub struct LocatedLayerTable {
 }
 
 #[cfg(windows)]
+fn score_table(
+    mem: &ProcessMemory,
+    regions_by_base: &[MemoryRegion],
+    profile: &GameProfile,
+    table_address: usize,
+    sample_count: usize,
+) -> u32 {
+    use std::collections::HashSet;
+
+    if !is_in_regions(regions_by_base, table_address) || sample_count == 0 {
+        return 0;
+    }
+    let sample_total = sample_count.min(64);
+    let table_bytes = mem.read(table_address, sample_total * 8);
+    if table_bytes.len() < sample_total * 8 {
+        return 0;
+    }
+
+    let mut unique_ptrs = HashSet::with_capacity(sample_total);
+    let mut layer_like = 0usize;
+    let mut total = 0u32;
+
+    for chunk in table_bytes.chunks_exact(8) {
+        let ptr = u64::from_le_bytes(chunk.try_into().unwrap()) as usize;
+        if !is_in_regions(regions_by_base, ptr) {
+            return 0;
+        }
+        unique_ptrs.insert(ptr);
+        let raw = mem.read(ptr, LAYER_PROBE_READ_SIZE);
+        let (s, _) = score_layer_blob(&raw, profile);
+        total += s;
+        if s >= 3 {
+            layer_like += 1;
+        }
+    }
+
+    if sample_total >= 16 && unique_ptrs.len() < ((sample_total * 3) / 4).max(8) {
+        return 0;
+    }
+    if sample_total >= 16 && layer_like < (sample_total / 2).max(8) {
+        return 0;
+    }
+    total + layer_like as u32
+}
+
+#[cfg(windows)]
+fn validate_table_layer_coverage(
+    mem: &ProcessMemory,
+    regions_by_base: &[MemoryRegion],
+    profile: &GameProfile,
+    table_address: usize,
+    layer_count: u32,
+) -> Option<usize> {
+    use std::collections::HashSet;
+
+    if !is_in_regions(regions_by_base, table_address) {
+        return None;
+    }
+    let required = (layer_count as usize).min(3000);
+    let scan_limit = (required + 512).max(required.saturating_mul(2)).min(3000);
+    let table_bytes = mem.read(table_address, scan_limit * 8);
+    if table_bytes.len() < required * 8 {
+        return None;
+    }
+
+    let mut seen = HashSet::with_capacity(required);
+    let mut valid = 0usize;
+    let mut strict_valid = 0usize;
+
+    for chunk in table_bytes.chunks_exact(8) {
+        let ptr = u64::from_le_bytes(chunk.try_into().unwrap()) as usize;
+        if !seen.insert(ptr) {
+            continue;
+        }
+        if !is_in_regions(regions_by_base, ptr) {
+            continue;
+        }
+        let raw = mem.read(ptr, LAYER_PROBE_READ_SIZE);
+        let (s, strict) = score_layer_blob(&raw, profile);
+        if s >= 3 {
+            valid += 1;
+            if strict {
+                strict_valid += 1;
+            }
+            if valid >= required {
+                let strict_required = required.min((required / 4).max(32));
+                return (strict_valid >= strict_required).then_some(strict_valid);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn locate_clivery_groups_by_layout_count(
+    mem: &ProcessMemory,
+    regions_by_base: &[MemoryRegion],
+    profile: &GameProfile,
+    layer_count: u32,
+    max_region_size: Option<usize>,
+    sort_size_desc: bool,
+    max_seconds: f64,
+) -> Option<LocatedLayerTable> {
+    use std::time::Instant;
+
+    if layer_count == 0 || layer_count > u16::MAX as u32 {
+        return None;
+    }
+    const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+    const MAX_CANDIDATES: usize = 200_000;
+
+    let started = Instant::now();
+    let pattern = (layer_count as u16).to_le_bytes();
+    let table_delta = profile.layer_table_offset - profile.livery_count_offset;
+
+    let mut regions: Vec<MemoryRegion> = regions_by_base
+        .iter()
+        .copied()
+        .filter(|r| max_region_size.map_or(true, |lim| r.size <= lim))
+        .collect();
+    if sort_size_desc {
+        regions.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    }
+
+    let mut candidates = 0usize;
+    let mut best: Option<(u32, LocatedLayerTable)> = None;
+
+    for region in regions {
+        if started.elapsed().as_secs_f64() > max_seconds {
+            break;
+        }
+        let mut offset = 0usize;
+        let mut carry: Option<u8> = None;
+        let mut found_in_region = false;
+
+        while offset < region.size {
+            if started.elapsed().as_secs_f64() > max_seconds {
+                break;
+            }
+            let to_read = CHUNK_SIZE.min(region.size - offset);
+            let chunk_base = region.base.saturating_add(offset);
+            let memory = mem.read(chunk_base, to_read);
+            if memory.len() < 2 {
+                carry = memory.last().copied();
+                offset = offset.saturating_add(to_read);
+                continue;
+            }
+
+            let (scan_base, scan_buf);
+            let scan: &[u8] = if let Some(prev) = carry {
+                scan_base = chunk_base.saturating_sub(1);
+                let mut tmp = Vec::with_capacity(1 + memory.len());
+                tmp.push(prev);
+                tmp.extend_from_slice(&memory);
+                scan_buf = tmp;
+                &scan_buf
+            } else {
+                scan_base = chunk_base;
+                &memory
+            };
+
+            let mut start = 0usize;
+            while start + 2 <= scan.len() {
+                let Some(rel) = scan[start..].windows(2).position(|w| w == pattern) else {
+                    break;
+                };
+                let pos = start + rel;
+                start = pos + 1;
+                candidates += 1;
+                if candidates > MAX_CANDIDATES {
+                    return best.map(|(_, loc)| loc);
+                }
+                let count_address = scan_base.saturating_add(pos);
+                if count_address < region.base.saturating_add(profile.livery_count_offset) {
+                    continue;
+                }
+                let group_address = count_address - profile.livery_count_offset;
+                let table_field = group_address.saturating_add(profile.layer_table_offset);
+                let table_address = if pos + table_delta + 8 <= scan.len() {
+                    u64::from_le_bytes(
+                        scan[pos + table_delta..pos + table_delta + 8]
+                            .try_into()
+                            .unwrap(),
+                    ) as usize
+                } else {
+                    mem.read_u64(table_field) as usize
+                };
+                if table_address == 0
+                    || (table_address & 7) != 0
+                    || !is_in_regions(regions_by_base, table_address)
+                {
+                    continue;
+                }
+                let score = score_table(
+                    mem,
+                    regions_by_base,
+                    profile,
+                    table_address,
+                    (layer_count as usize).min(64),
+                );
+                if score == 0 {
+                    continue;
+                }
+                if validate_table_layer_coverage(
+                    mem,
+                    regions_by_base,
+                    profile,
+                    table_address,
+                    layer_count,
+                )
+                .is_some()
+                {
+                    let total_score = score + 60;
+                    let loc = LocatedLayerTable {
+                        count_address,
+                        table_address,
+                        group_address,
+                        layer_count,
+                    };
+                    if best.as_ref().map_or(true, |(bs, _)| total_score > *bs) {
+                        best = Some((total_score, loc));
+                    }
+                    found_in_region = true;
+                }
+            }
+
+            carry = memory.last().copied();
+            offset = offset.saturating_add(to_read);
+        }
+
+        if found_in_region {
+            break;
+        }
+    }
+
+    best.map(|(_, loc)| loc)
+}
+
+#[cfg(windows)]
 pub fn locate_layer_table(pid: u32, game: &str, layer_count: u32) -> Result<LocatedLayerTable, String> {
     let profile = get_profile(game)?;
     let mem = ProcessMemory::open(pid, false)?;
+
+    // FH6 uses a dynamic heap-layout CLiveryGroup scan (ported from fh6_probe.py)
+    // because the legacy FH5 signature pointer chain does not hold on live FH6 builds.
+    if profile.key == "fh6" && layer_count > 0 && layer_count <= u16::MAX as u32 {
+        let regions_by_base = mem.private_writable_regions();
+        let region_count = regions_by_base.len();
+
+        // Strategy 1: small/medium private writable regions in ascending address order.
+        if let Some(located) = locate_clivery_groups_by_layout_count(
+            &mem,
+            &regions_by_base,
+            profile,
+            layer_count,
+            Some(256 * 1024 * 1024),
+            false,
+            20.0,
+        ) {
+            return Ok(located);
+        }
+        // Strategy 2: all private writable regions ordered largest-first.
+        if let Some(located) = locate_clivery_groups_by_layout_count(
+            &mem,
+            &regions_by_base,
+            profile,
+            layer_count,
+            None,
+            true,
+            25.0,
+        ) {
+            return Ok(located);
+        }
+
+        return Err(format!(
+            "Could not locate {} layer table with {layer_count} layers in PID {pid}. \
+Scanned {region_count} private writable memory region(s) using the FH6 heap-layout locator. \
+Make sure you are inside the vinyl group editor with the group ungrouped and run Decal Lab as Administrator if access is denied.",
+            profile.label
+        ));
+    }
+
     let base = mem.base_address()?;
 
     let mut sig_hits = 0usize;
