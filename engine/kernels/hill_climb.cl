@@ -50,8 +50,12 @@ __kernel void hill_climb_step(
     __local float l_dudx, l_dudy, l_u0, l_dvdx, l_dvdy, l_v0, l_sn, l_cs, l_skew;
     __local float l_opt_r, l_opt_g, l_opt_b;
     __local float3 l_opaque_lab;
-    __local int l_valid, l_fixed_color, l_coh;
+    __local int l_valid, l_fixed_color, l_coh, l_cand_id;
+#ifdef USE_SUBGROUPS
+    __local float wsmem[12][HC_WG_SIZE / 32];
+#else
     __local float smem[12][HC_WG_SIZE];
+#endif
 
     if (lid == 0) {
         GpuShape base = seeds[seed_idx];
@@ -63,6 +67,7 @@ __kernel void hill_climb_step(
         int al = (int)base.a;
         int stype = base.shape_type;
         l_coh = base._pad0;
+        l_cand_id = base._pad1;
         float skew = supports_skew(stype) ? clamp(base.skew, -0.85f, 0.85f) : 0.0f;
         int fixed_color = 0;
         float fr = (float)base.r;
@@ -383,24 +388,24 @@ __kernel void hill_climb_step(
     float3 fixed_olab = l_opaque_lab;
 
     int off_s = stride >> 1;
-    for (int k = lid; k < scount; k += HC_WG_SIZE) {
-        int gy = (int)((float)k * inv_nx);
-        int gx = k - gy * nx;
-        while (gx >= nx) { gy++; gx -= nx; }
-        while (gx < 0) { gy--; gx += nx; }
-        int px = min(l_bx1, bx0 + gx * stride + off_s);
-        int py = min(l_by1, by0 + gy * stride + off_s);
-        float fpx = (float)px;
-        float fpy = (float)py;
-        float u = fma(fpx, dudx, fma(fpy, dudy, u0));
-        float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
-        float m = shape_mask_uv(stype, u, v);
-        if (m > 0.0f) {
-            int idx = py * img_w + px;
-            float4 tl = LDG_F4(target_lab, idx);
-            if (tl.w > 0.0f) {
-                float w = tl.w;
-                if (solid_opaque) {
+    if (solid_opaque) {
+        for (int k = lid; k < scount; k += HC_WG_SIZE) {
+            int gy = (int)((float)k * inv_nx);
+            int gx = k - gy * nx;
+            while (gx >= nx) { gy++; gx -= nx; }
+            while (gx < 0) { gy--; gx += nx; }
+            int px = min(l_bx1, bx0 + gx * stride + off_s);
+            int py = min(l_by1, by0 + gy * stride + off_s);
+            float fpx = (float)px;
+            float fpy = (float)py;
+            float u = fma(fpx, dudx, fma(fpy, dudy, u0));
+            float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
+            float m = shape_mask_uv(stype, u, v);
+            if (m > 0.0f) {
+                int idx = py * img_w + px;
+                float4 tl = LDG_F4(target_lab, idx);
+                if (tl.w > 0.0f) {
+                    float w = tl.w;
                     if (!fixed_col) {
                         s_m2 += w;
                         s_md0 += w * tl.x;
@@ -409,8 +414,33 @@ __kernel void hill_climb_step(
                     } else {
                         s_e1_fused += w * perceptual_energy(fixed_olab, XYZ(tl));
                     }
+                    s_e0 += LDG_F4(canvas_lab, idx).w;
+                    s_cnt += w;
+                    s_px_cnt += 1.0f;
                 } else {
-                    float4 crgb = canvas_rgb[idx];
+                    s_trans_cnt += (-tl.w) * m;
+                }
+            }
+        }
+    } else {
+        for (int k = lid; k < scount; k += HC_WG_SIZE) {
+            int gy = (int)((float)k * inv_nx);
+            int gx = k - gy * nx;
+            while (gx >= nx) { gy++; gx -= nx; }
+            while (gx < 0) { gy--; gx += nx; }
+            int px = min(l_bx1, bx0 + gx * stride + off_s);
+            int py = min(l_by1, by0 + gy * stride + off_s);
+            float fpx = (float)px;
+            float fpy = (float)py;
+            float u = fma(fpx, dudx, fma(fpy, dudy, u0));
+            float v = fma(fpx, dvdx, fma(fpy, dvdy, v0));
+            float m = shape_mask_uv(stype, u, v);
+            if (m > 0.0f) {
+                int idx = py * img_w + px;
+                float4 tl = LDG_F4(target_lab, idx);
+                if (tl.w > 0.0f) {
+                    float w = tl.w;
+                    float4 crgb = LDG_F4(canvas_rgb, idx);
                     if (!fixed_col) {
                         uchar4 trgba = target_rgba[idx];
                         float dr = (float)trgba.x - crgb.x;
@@ -434,16 +464,113 @@ __kernel void hill_climb_step(
                         s_e1_fused += w * perceptual_energy(rgb255_to_oklab(nr, ng, nb), XYZ(tl));
                     }
                     s_unpainted += w * max(0.0f, 1.0f - crgb.w);
+                    s_e0 += LDG_F4(canvas_lab, idx).w;
+                    s_cnt += w;
+                    s_px_cnt += 1.0f;
+                } else {
+                    s_trans_cnt += (-tl.w) * (is_gradient_shape(stype) ? fmax(m, 0.45f) : m);
                 }
-                s_e0 += canvas_lab[idx].w;
-                s_cnt += w;
-                s_px_cnt += 1.0f;
-            } else {
-                s_trans_cnt += (-tl.w) * (is_gradient_shape(stype) ? fmax(m, 0.45f) : m);
             }
         }
     }
 
+#ifdef USE_SUBGROUPS
+    int hc_wid = lid >> 5;
+    int hc_lane = lid & 31;
+    int hc_nwarps = HC_WG_SIZE >> 5;
+    if (!fixed_col) {
+        s_m2 = sub_group_reduce_add(s_m2);
+        s_md0 = sub_group_reduce_add(s_md0);
+        s_md1 = sub_group_reduce_add(s_md1);
+        s_md2 = sub_group_reduce_add(s_md2);
+        s_m2c0 = sub_group_reduce_add(s_m2c0);
+        s_m2c1 = sub_group_reduce_add(s_m2c1);
+        s_m2c2 = sub_group_reduce_add(s_m2c2);
+        if (hc_lane == 0) {
+            wsmem[0][hc_wid] = s_m2;
+            wsmem[1][hc_wid] = s_md0;
+            wsmem[2][hc_wid] = s_md1;
+            wsmem[3][hc_wid] = s_md2;
+            wsmem[4][hc_wid] = s_m2c0;
+            wsmem[5][hc_wid] = s_m2c1;
+            wsmem[6][hc_wid] = s_m2c2;
+        }
+    } else {
+        s_e1_fused = sub_group_reduce_add(s_e1_fused);
+        if (hc_lane == 0) wsmem[0][hc_wid] = s_e1_fused;
+    }
+    s_e0 = sub_group_reduce_add(s_e0);
+    s_cnt = sub_group_reduce_add(s_cnt);
+    s_trans_cnt = sub_group_reduce_add(s_trans_cnt);
+    s_unpainted = sub_group_reduce_add(s_unpainted);
+    s_px_cnt = sub_group_reduce_add(s_px_cnt);
+    if (hc_lane == 0) {
+        wsmem[7][hc_wid] = s_e0;
+        wsmem[8][hc_wid] = s_cnt;
+        wsmem[9][hc_wid] = s_trans_cnt;
+        wsmem[10][hc_wid] = s_unpainted;
+        wsmem[11][hc_wid] = s_px_cnt;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (hc_wid == 0) {
+        float v0 = (hc_lane < hc_nwarps) ? wsmem[0][hc_lane] : 0.0f;
+        float v1 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[1][hc_lane] : 0.0f;
+        float v2 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[2][hc_lane] : 0.0f;
+        float v3 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[3][hc_lane] : 0.0f;
+        float v4 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[4][hc_lane] : 0.0f;
+        float v5 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[5][hc_lane] : 0.0f;
+        float v6 = (!fixed_col && hc_lane < hc_nwarps) ? wsmem[6][hc_lane] : 0.0f;
+        float v7 = (hc_lane < hc_nwarps) ? wsmem[7][hc_lane] : 0.0f;
+        float v8 = (hc_lane < hc_nwarps) ? wsmem[8][hc_lane] : 0.0f;
+        float v9 = (hc_lane < hc_nwarps) ? wsmem[9][hc_lane] : 0.0f;
+        float v10 = (hc_lane < hc_nwarps) ? wsmem[10][hc_lane] : 0.0f;
+        float v11 = (hc_lane < hc_nwarps) ? wsmem[11][hc_lane] : 0.0f;
+        v0 = sub_group_reduce_add(v0);
+        if (!fixed_col) {
+            v1 = sub_group_reduce_add(v1);
+            v2 = sub_group_reduce_add(v2);
+            v3 = sub_group_reduce_add(v3);
+            v4 = sub_group_reduce_add(v4);
+            v5 = sub_group_reduce_add(v5);
+            v6 = sub_group_reduce_add(v6);
+        }
+        v7 = sub_group_reduce_add(v7);
+        v8 = sub_group_reduce_add(v8);
+        v9 = sub_group_reduce_add(v9);
+        v10 = sub_group_reduce_add(v10);
+        v11 = sub_group_reduce_add(v11);
+        if (hc_lane == 0) {
+            wsmem[0][0] = v0;
+            if (!fixed_col) {
+                wsmem[1][0] = v1;
+                wsmem[2][0] = v2;
+                wsmem[3][0] = v3;
+                wsmem[4][0] = v4;
+                wsmem[5][0] = v5;
+                wsmem[6][0] = v6;
+            }
+            wsmem[7][0] = v7;
+            wsmem[8][0] = v8;
+            wsmem[9][0] = v9;
+            wsmem[10][0] = v10;
+            wsmem[11][0] = v11;
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    float tot_m2 = wsmem[0][0];
+    float tot_md0 = wsmem[1][0];
+    float tot_md1 = wsmem[2][0];
+    float tot_md2 = wsmem[3][0];
+    float tot_m2c0 = wsmem[4][0];
+    float tot_m2c1 = wsmem[5][0];
+    float tot_m2c2 = wsmem[6][0];
+    float tot_e0 = wsmem[7][0];
+    float tot_cnt = wsmem[8][0];
+    float tot_trans = wsmem[9][0];
+    float tot_unp = wsmem[10][0];
+    float tot_px = wsmem[11][0];
+    float tot_e1_fused = wsmem[0][0];
+#else
     if (!fixed_col) {
         smem[0][lid] = s_m2;
         smem[1][lid] = s_md0;
@@ -492,12 +619,20 @@ __kernel void hill_climb_step(
     float tot_unp = smem[10][0];
     float tot_px = smem[11][0];
     float tot_e1_fused = smem[0][0];
+#endif
 
     if (tot_cnt < 1e-3f || (!fixed_col && tot_m2 < 1e-4f) || (stride > 1 && tot_px < 4.0f)) {
         if (lid == 0) {
             GpuShape bad;
             bad.delta = 1e30f;
             bad.a = 0;
+            bad.bx0 = l_bx0;
+            bad.by0 = l_by0;
+            bad.bx1 = l_bx1;
+            bad.by1 = l_by1;
+            bad._pad0 = l_coh;
+            bad._pad1 = l_cand_id;
+            bad._pad2 = 2;
             mutants_out[g] = bad;
         }
         return;
@@ -566,7 +701,7 @@ __kernel void hill_climb_step(
                     if (tl.w > 0.0f) {
                         float eff_a = af * m;
                         float inv_a = 1.0f - eff_a;
-                        float4 crgb = canvas_rgb[idx];
+                        float4 crgb = LDG_F4(canvas_rgb, idx);
                         float nr = inv_a * crgb.x + eff_a * opt_r;
                         float ng = inv_a * crgb.y + eff_a * opt_g;
                         float nb = inv_a * crgb.z + eff_a * opt_b;
@@ -576,6 +711,18 @@ __kernel void hill_climb_step(
             }
         }
 
+#ifdef USE_SUBGROUPS
+        e1 = sub_group_reduce_add(e1);
+        if (hc_lane == 0) wsmem[0][hc_wid] = e1;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (hc_wid == 0) {
+            float v = (hc_lane < hc_nwarps) ? wsmem[0][hc_lane] : 0.0f;
+            v = sub_group_reduce_add(v);
+            if (hc_lane == 0) wsmem[0][0] = v;
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        tot_e1 = wsmem[0][0];
+#else
         smem[0][lid] = e1;
         barrier(CLK_LOCAL_MEM_FENCE);
         for (int off = HC_WG_SIZE >> 1; off > 0; off >>= 1) {
@@ -585,6 +732,7 @@ __kernel void hill_climb_step(
             barrier(CLK_LOCAL_MEM_FENCE);
         }
         tot_e1 = smem[0][0];
+#endif
     }
 
     if (lid == 0) {
@@ -616,7 +764,7 @@ __kernel void hill_climb_step(
         out_sh.by1 = l_by1;
         out_sh.skew = l_skew;
         out_sh._pad0 = l_coh;
-        out_sh._pad1 = 0;
+        out_sh._pad1 = l_cand_id;
         out_sh._pad2 = 0;
         mutants_out[g] = out_sh;
     }
@@ -658,6 +806,27 @@ __kernel void reduce_hc_winners(
         }
     }
 
+#ifdef USE_SUBGROUPS
+    int rw_wid = lid >> 5;
+    int rw_lane = lid & 31;
+    int rw_nwarps = HC_WG_SIZE >> 5;
+    __local float lw_delta[HC_WG_SIZE / 32];
+    __local int lw_idx[HC_WG_SIZE / 32];
+    float wmin = sub_group_reduce_min(best_d);
+    int widx = sub_group_reduce_max((best_i >= 0 && best_d == wmin) ? best_i : -1);
+    if (rw_lane == 0) {
+        lw_delta[rw_wid] = wmin;
+        lw_idx[rw_wid] = widx;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int win_i = -1;
+    if (rw_wid == 0) {
+        float d = (rw_lane < rw_nwarps) ? lw_delta[rw_lane] : 1e30f;
+        int ix = (rw_lane < rw_nwarps) ? lw_idx[rw_lane] : -1;
+        float gmin = sub_group_reduce_min(d);
+        win_i = sub_group_reduce_max((ix >= 0 && d == gmin) ? ix : -1);
+    }
+#else
     __local float l_delta[HC_WG_SIZE];
     __local int l_idx[HC_WG_SIZE];
     l_delta[lid] = best_d;
@@ -674,6 +843,7 @@ __kernel void reduce_hc_winners(
         barrier(CLK_LOCAL_MEM_FENCE);
     }
     int win_i = l_idx[0];
+#endif
 
     if (lid == 0 && win_i >= 0) {
         seeds[seed_idx] = mutants[base + win_i];

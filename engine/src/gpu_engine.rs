@@ -4,7 +4,7 @@ use crate::json_io::ShapeRecord;
 use crate::cuda_ffi::CudaContext;
 use crate::gpu_backend::{BackendKind, GpuBuffer, GpuContext, GpuEvent, GpuKernel, GpuProgram};
 use crate::opencl_ffi::ClContext;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub const NUM_PRIMS: usize = 10;
 
@@ -300,6 +300,7 @@ fn select_wg_2d(max_wg: usize) -> [usize; 2] {
 pub struct GpuEngine {
     pub ctx: GpuContext,
     pub eval_wg_size: usize,
+    pub eval_warps_per_block: usize,
     pub hc_wg_size: usize,
     pub red_wg_size: usize,
     pub wg_2d: [usize; 2],
@@ -342,11 +343,12 @@ impl GpuEngine {
             ));
         }
 
-        let (eval_wg_size, hc_wg_size, red_wg_size, wg_2d, use_subgroups, use_nv_opts) =
+        let (eval_wg_size, eval_warps_per_block, hc_wg_size, red_wg_size, wg_2d, use_subgroups, use_nv_opts) =
             match ctx.kind() {
                 BackendKind::Cuda => {
                     let (cc_maj, cc_min) = dev.compute_cap.unwrap_or((0, 0));
                     let eval_wg = 32usize;
+                    let eval_warps = 4usize;
                     let hc_wg = 256usize.min(max_wg).max(32);
                     let red_wg = select_red_wg_size(max_wg);
                     let wg2 = select_wg_2d(max_wg);
@@ -355,13 +357,14 @@ impl GpuEngine {
                         dev.name, cc_maj, cc_min, dev.vram_mb, dev.compute_units
                     );
                     println!(
-                        "CUDA Optimizations: wg={}/{}, warp_shuffle=on, ldg=on, nvrtc={}",
+                        "CUDA Optimizations: wg={}x{}/{}, warp_shuffle=on, ldg=on, half4_mip0=on, cand_cache=on, nvrtc={}",
                         eval_wg,
+                        eval_warps,
                         hc_wg,
                         dev.nvrtc_path.as_deref().unwrap_or("unknown")
                     );
                     println!("Backend: CUDA");
-                    (eval_wg, hc_wg, red_wg, wg2, true, false)
+                    (eval_wg, eval_warps, hc_wg, red_wg, wg2, true, false)
                 }
                 BackendKind::OpenCl => {
                     let vendor_lc = dev.vendor.to_ascii_lowercase();
@@ -387,6 +390,7 @@ impl GpuEngine {
                         64usize.min(max_wg)
                     }
                     .max(32);
+                    let eval_warps = 1usize;
                     let hc_wg = if is_nvidia {
                         256usize.min(max_wg)
                     } else {
@@ -405,14 +409,14 @@ impl GpuEngine {
                         dev.compute_units
                     );
                     println!(
-                        "OpenCL Optimizations: wg={}/{}, subgroups={}, mip1_mip2_l2=on, nv_opt={}",
+                        "OpenCL Optimizations: wg={}/{}, subgroups={}, mip1_mip2_l2=on, half4_mip0=on, cand_cache=on, nv_opt={}",
                         eval_wg,
                         hc_wg,
                         if use_sg { "on" } else { "off" },
                         if use_nv { "on" } else { "off" }
                     );
                     println!("Backend: OpenCL");
-                    (eval_wg, hc_wg, red_wg, wg2, use_sg, use_nv)
+                    (eval_wg, eval_warps, hc_wg, red_wg, wg2, use_sg, use_nv)
                 }
             };
 
@@ -435,6 +439,7 @@ impl GpuEngine {
         Ok(Self {
             ctx,
             eval_wg_size,
+            eval_warps_per_block,
             hc_wg_size,
             red_wg_size,
             wg_2d,
@@ -511,6 +516,8 @@ impl GpuEngine {
         let d_trans_dist = self.ctx.alloc_ro_copy(&trans_dist)?;
         let d_canvas_rgb = self.ctx.alloc_rw(total_pixels * 16)?;
         let d_canvas_lab = self.ctx.alloc_rw(total_pixels * 16)?;
+        let d_target_lab_h = self.ctx.alloc_rw(total_pixels * 8)?;
+        let d_canvas_lab_h = self.ctx.alloc_rw(total_pixels * 8)?;
         let mip1_w = if img.width >= 512 && img.height >= 512 {
             (img.width + 1) / 2
         } else {
@@ -551,6 +558,7 @@ impl GpuEngine {
             .alloc_rw(128 * MAX_HC_MUTANTS_PER_SEED * std::mem::size_of::<GpuShape>())?;
         let d_hc_orig_boxes = self.ctx.alloc_rw(128 * 4 * 4)?;
         let d_rast_shapes = self.ctx.alloc_rw(64 * std::mem::size_of::<GpuShape>())?;
+        let d_scatter_shapes = self.ctx.alloc_rw(128 * std::mem::size_of::<GpuShape>())?;
 
         let k_init = prog.kernel("init_target_and_canvas")?;
         let total_i32 = total_pixels as i32;
@@ -603,6 +611,7 @@ impl GpuEngine {
         let k_pw_scale = prog.kernel("scale_pixel_weights")?;
         let k_update_pw = prog.kernel("update_perceptual_weights")?;
         let k_refresh_err = prog.kernel("refresh_canvas_errors")?;
+        let k_pack_lab_h = prog.kernel("pack_lab_half_full")?;
 
         let session = GpuSession {
             engine: self,
@@ -613,8 +622,11 @@ impl GpuEngine {
             mip_w,
             mip_h,
             grid_size,
+            cache_valid_len: Cell::new(0),
+            cache_cursor: Cell::new(0),
             st_prim_cdf: RefCell::new(StagingSlot::with_capacity(2 * NUM_PRIMS)),
             st_rast_shapes: RefCell::new(StagingSlot::with_capacity(64)),
+            st_scatter_shapes: RefCell::new(StagingSlot::with_capacity(128)),
             st_dirty_boxes: RefCell::new(StagingSlot::with_capacity(64 * 4)),
             st_hc_seeds: RefCell::new(StagingSlot::with_capacity(128)),
             st_hc_orig_boxes: RefCell::new(StagingSlot::with_capacity(128 * 4)),
@@ -623,6 +635,8 @@ impl GpuEngine {
             d_target_alpha,
             d_canvas_rgb,
             d_canvas_lab,
+            d_target_lab_h,
+            d_canvas_lab_h,
             d_target_lab_mip1,
             d_canvas_lab_mip1,
             d_target_lab_mip2,
@@ -641,8 +655,10 @@ impl GpuEngine {
             d_hc_mutants,
             d_hc_orig_boxes,
             d_rast_shapes,
+            d_scatter_shapes,
             d_preview_rgba,
             k_eval: prog.kernel("generate_and_eval_candidates")?,
+            k_scatter_exact: prog.kernel("scatter_exact_candidates")?,
             k_reduce: prog.kernel("reduce_best_per_chunk")?,
             k_hc: prog.kernel("hill_climb_step")?,
             k_hc_reduce: prog.kernel("reduce_hc_winners")?,
@@ -659,6 +675,7 @@ impl GpuEngine {
             k_pw_reduce,
             k_pw_scale,
             k_refresh_err,
+            k_pack_lab_h,
             k_mip1: prog.kernel("build_lab_mip1_region")?,
             k_mip2: prog.kernel("build_lab_mip2_region")?,
             k_preview: prog.kernel("downsample_canvas_preview")?,
@@ -667,6 +684,7 @@ impl GpuEngine {
         if initial_perceptual_weight > 0.0 || has_subject_mask {
             session.normalize_pixel_weights()?;
         }
+        session.pack_target_lab_half()?;
         session.refresh_errors()?;
         let mip1_w_i = mip1_w as i32;
         let mip1_h_i = mip1_h as i32;
@@ -715,6 +733,12 @@ impl GpuEngine {
         session.k_eval.set_buf(26, &session.d_canvas_lab_mip1)?;
         session.k_eval.set_val(27, &mip1_w_i)?;
         session.k_eval.set_val(28, &mip1_h_i)?;
+        session.k_eval.set_buf(29, &session.d_target_lab_h)?;
+        session.k_eval.set_buf(30, &session.d_canvas_lab_h)?;
+        session.k_eval.set_buf(31, &session.d_dirty_boxes)?;
+
+        session.k_scatter_exact.set_buf(0, &session.d_scatter_shapes)?;
+        session.k_scatter_exact.set_buf(3, &session.d_candidates)?;
 
         session.k_reduce.set_buf(0, &session.d_candidates)?;
         session.k_reduce.set_buf(3, &session.d_reduced)?;
@@ -749,11 +773,13 @@ impl GpuEngine {
         session.k_rast.set_buf(2, &session.d_target_lab)?;
         session.k_rast.set_buf(3, &session.d_rast_shapes)?;
         session.k_rast.set_val(5, &w_i)?;
+        session.k_rast.set_buf(10, &session.d_canvas_lab_h)?;
 
         session.k_reset.set_buf(0, &session.d_canvas_rgb)?;
         session.k_reset.set_buf(1, &session.d_canvas_lab)?;
         session.k_reset.set_buf(2, &session.d_target_lab)?;
         session.k_reset.set_val(3, &total_i32)?;
+        session.k_reset.set_buf(8, &session.d_canvas_lab_h)?;
 
         session.k_preview.set_buf(0, &session.d_canvas_rgb)?;
         session.k_preview.set_buf(1, &session.d_target_rgba)?;
@@ -844,8 +870,11 @@ pub struct GpuSession<'a> {
     pub mip_w: u32,
     pub mip_h: u32,
     pub grid_size: u32,
+    cache_valid_len: Cell<usize>,
+    cache_cursor: Cell<usize>,
     st_prim_cdf: RefCell<StagingSlot<'a, f32>>,
     st_rast_shapes: RefCell<StagingSlot<'a, GpuShape>>,
+    st_scatter_shapes: RefCell<StagingSlot<'a, GpuShape>>,
     st_dirty_boxes: RefCell<StagingSlot<'a, i32>>,
     st_hc_seeds: RefCell<StagingSlot<'a, GpuShape>>,
     st_hc_orig_boxes: RefCell<StagingSlot<'a, i32>>,
@@ -858,6 +887,10 @@ pub struct GpuSession<'a> {
     d_canvas_rgb: GpuBuffer<'a>,
     #[allow(dead_code)]
     d_canvas_lab: GpuBuffer<'a>,
+    #[allow(dead_code)]
+    d_target_lab_h: GpuBuffer<'a>,
+    #[allow(dead_code)]
+    d_canvas_lab_h: GpuBuffer<'a>,
     #[allow(dead_code)]
     d_target_lab_mip1: GpuBuffer<'a>,
     #[allow(dead_code)]
@@ -884,8 +917,10 @@ pub struct GpuSession<'a> {
     d_hc_mutants: GpuBuffer<'a>,
     d_hc_orig_boxes: GpuBuffer<'a>,
     d_rast_shapes: GpuBuffer<'a>,
+    d_scatter_shapes: GpuBuffer<'a>,
     d_preview_rgba: GpuBuffer<'a>,
     k_eval: GpuKernel<'a>,
+    k_scatter_exact: GpuKernel<'a>,
     k_reduce: GpuKernel<'a>,
     k_hc: GpuKernel<'a>,
     k_hc_reduce: GpuKernel<'a>,
@@ -902,6 +937,7 @@ pub struct GpuSession<'a> {
     k_pw_reduce: GpuKernel<'a>,
     k_pw_scale: GpuKernel<'a>,
     k_refresh_err: GpuKernel<'a>,
+    k_pack_lab_h: GpuKernel<'a>,
     k_mip1: GpuKernel<'a>,
     k_mip2: GpuKernel<'a>,
     k_preview: GpuKernel<'a>,
@@ -939,12 +975,27 @@ impl<'a> GpuSession<'a> {
         Ok(())
     }
 
+    pub fn invalidate_candidate_cache(&self) {
+        self.cache_valid_len.set(0);
+        self.cache_cursor.set(0);
+    }
+
+    fn pack_target_lab_half(&self) -> Result<(), String> {
+        let total_pixels = (self.width as usize) * (self.height as usize);
+        let total_i32 = total_pixels as i32;
+        self.k_pack_lab_h.set_buf(0, &self.d_target_lab)?;
+        self.k_pack_lab_h.set_buf(1, &self.d_target_lab_h)?;
+        self.k_pack_lab_h.set_val(2, &total_i32)?;
+        self.k_pack_lab_h.dispatch_1d(total_pixels, None)
+    }
+
     fn refresh_errors(&self) -> Result<(), String> {
         let total_pixels = (self.width as usize) * (self.height as usize);
         let total_i32 = total_pixels as i32;
         self.k_refresh_err.set_buf(0, &self.d_target_lab)?;
         self.k_refresh_err.set_buf(1, &self.d_canvas_lab)?;
         self.k_refresh_err.set_val(2, &total_i32)?;
+        self.k_refresh_err.set_buf(3, &self.d_canvas_lab_h)?;
         self.k_refresh_err.dispatch_1d(total_pixels, None)
     }
 
@@ -972,8 +1023,10 @@ impl<'a> GpuSession<'a> {
         if stage_pw > 0.0 || self.has_subject_mask {
             self.normalize_pixel_weights()?;
         }
+        self.pack_target_lab_half()?;
         self.refresh_errors()?;
         self.update_lab_mip2(None, true)?;
+        self.invalidate_candidate_cache();
         Ok(())
     }
 
@@ -1129,6 +1182,7 @@ impl<'a> GpuSession<'a> {
         self.k_reset.set_val(7, &bg_a)?;
         self.k_reset.dispatch_1d(total_pixels, None)?;
 
+        self.invalidate_candidate_cache();
         self.rasterize_shapes_inner(shapes, false)?;
         self.update_lab_mip2(None, false)
     }
@@ -1414,6 +1468,28 @@ impl<'a> GpuSession<'a> {
         Ok(())
     }
 
+    pub fn scatter_exact_candidates(
+        &self,
+        shapes: &[GpuShape],
+        max_candidates: usize,
+    ) -> Result<(), String> {
+        if shapes.is_empty() {
+            return Ok(());
+        }
+        let max_i = max_candidates as i32;
+        self.k_scatter_exact.set_val(2, &max_i)?;
+        for chunk in shapes.chunks(128) {
+            let n = chunk.len();
+            let n_i = n as i32;
+            self.st_scatter_shapes
+                .borrow_mut()
+                .write(&self.engine.ctx, &self.d_scatter_shapes, chunk)?;
+            self.k_scatter_exact.set_val(1, &n_i)?;
+            self.k_scatter_exact.dispatch_1d(n, None)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_candidates(
         &self,
@@ -1427,9 +1503,12 @@ impl<'a> GpuSession<'a> {
         shape_mode: i32,
         enable_gradients: bool,
         enable_skew: bool,
+        dirty_shapes: Option<&[GpuShape]>,
     ) -> Result<Vec<GpuShape>, String> {
         let count = num_candidates.clamp(64, MAX_CANDIDATES_PER_STEP);
         let wg = self.engine.eval_wg_size;
+        let warps = self.engine.eval_warps_per_block;
+        let block_wg = wg * warps;
         let cur_i = cur_layer as i32;
         let stop_i = stop_at as i32;
         let opaque_i: i32 = if force_opaque { 1 } else { 0 };
@@ -1438,6 +1517,32 @@ impl<'a> GpuSession<'a> {
         let seed_hi = (seed >> 32) as u32;
         let grad_i: i32 = if enable_gradients { 1 } else { 0 };
         let skew_i: i32 = if enable_skew { 1 } else { 0 };
+
+        let prev_valid = self.cache_valid_len.get();
+        let (num_dirty, cache_valid_len, refresh_start, refresh_len): (i32, i32, i32, i32) =
+            match dirty_shapes {
+                Some(list) if !list.is_empty() && list.len() <= 64 && prev_valid == count => {
+                    let mut boxes = Vec::with_capacity(list.len() * 4);
+                    for sh in list {
+                        boxes.push(sh.bx0);
+                        boxes.push(sh.by0);
+                        boxes.push(sh.bx1);
+                        boxes.push(sh.by1);
+                    }
+                    self.st_dirty_boxes
+                        .borrow_mut()
+                        .write(&self.engine.ctx, &self.d_dirty_boxes, &boxes)?;
+                    let rlen = ((count as f32 * 0.20).round() as usize).clamp(4096, count);
+                    let rstart = self.cache_cursor.get() % count;
+                    self.cache_cursor.set((rstart + rlen) % count);
+                    (list.len() as i32, prev_valid as i32, rstart as i32, rlen as i32)
+                }
+                _ => {
+                    self.cache_cursor.set(0);
+                    (0, 0, 0, count as i32)
+                }
+            };
+        let count_i = count as i32;
 
         self.k_eval.set_val(6, &importance_ratio)?;
         self.k_eval.set_val(9, &cur_i)?;
@@ -1449,6 +1554,11 @@ impl<'a> GpuSession<'a> {
         self.k_eval.set_val(17, &shape_mode)?;
         self.k_eval.set_val(18, &grad_i)?;
         self.k_eval.set_val(19, &skew_i)?;
+        self.k_eval.set_val(32, &num_dirty)?;
+        self.k_eval.set_val(33, &cache_valid_len)?;
+        self.k_eval.set_val(34, &refresh_start)?;
+        self.k_eval.set_val(35, &refresh_len)?;
+        self.k_eval.set_val(36, &count_i)?;
 
         let launch_chunk = if self.engine.compute_units >= 40 {
             65536usize
@@ -1460,17 +1570,19 @@ impl<'a> GpuSession<'a> {
             let batch = (count - offset).min(launch_chunk);
             let off_i = offset as i32;
             self.k_eval.set_val(15, &off_i)?;
-            self.k_eval.dispatch_1d(batch * wg, Some(wg))?;
+            let num_groups = (batch + warps - 1) / warps;
+            self.k_eval.dispatch_1d(num_groups * block_wg, Some(block_wg))?;
             offset += batch;
             if offset < count {
                 self.engine.ctx.flush()?;
             }
         }
 
+        self.cache_valid_len.set(count);
+
         let chunk_size = ((count + 511) / 512).max(64);
         let num_chunks = (count + chunk_size - 1) / chunk_size;
         let num_reduced = num_chunks * 2;
-        let count_i = count as i32;
         let chunk_i = chunk_size as i32;
         self.k_reduce.set_val(1, &count_i)?;
         self.k_reduce.set_val(2, &chunk_i)?;

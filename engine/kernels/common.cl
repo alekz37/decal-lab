@@ -19,6 +19,8 @@
 #define UC4(a, b, c, d) (uchar4)((a), (b), (c), (d))
 #define US4(a, b, c, d) (ushort4)((a), (b), (c), (d))
 #define XYZ(v) ((v).xyz)
+#define EVAL_WARPS_PER_BLOCK 1
+#define WARP_SYNC() barrier(CLK_LOCAL_MEM_FENCE)
 #define LDG_F4(ptr, i) ((ptr)[(i)])
 #define LDG_F(ptr, i) ((ptr)[(i)])
 #define LDG_UC(ptr, i) ((ptr)[(i)])

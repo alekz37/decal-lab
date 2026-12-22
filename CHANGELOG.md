@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.2 / 2026-12-22
+
+- **Engine (`engine`)**
+  - Switched default `-backend` CLI option from `opencl` to `auto`.
+  - Updated candidate evaluation and hill-climbing kernels (`eval_candidates.cl`, `hill_climb.cl`, `rasterize.cl`, `common.cl`, `cuda_compat.cuh`) with half-precision `mip0` Lab buffers, dirty-box candidate caching, multi-warp CUDA block scheduling, `scatter_exact_candidates`, and subgroup reductions in `hill_climb_step` / `reduce_hc_winners`.
+  - Propagated candidate IDs through hill-climbing and exact verification to avoid redundant re-scoring.
+  - Rebuilt `bin/decal-lab-engine.exe` and `Decal Lab.exe`.
+- **Stability & Safety (`core`, `engine`)**
+  - Includes validation hardening, overflow guards, atomic cache writes, and Win32 safety fixes from commit `d4e4bc1`.
+
 ## v2.1.1 / 2026-12-21
 
 - **Neural Subject Segmentation & Detail Balance (`core`, `ui`, `engine`)**

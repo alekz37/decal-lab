@@ -16,6 +16,8 @@ typedef unsigned short half;
 #define US4(a, b, c, d) make_ushort4((a), (b), (c), (d))
 #define XYZ(v) make_float3((v).x, (v).y, (v).z)
 
+#define EVAL_WARPS_PER_BLOCK 4
+#define WARP_SYNC() __syncwarp(0xffffffffu)
 #define LDG_F4(ptr, i) __ldg(&(ptr)[(i)])
 #define LDG_F(ptr, i) __ldg(&(ptr)[(i)])
 #define LDG_UC(ptr, i) __ldg(&(ptr)[(i)])

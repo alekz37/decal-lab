@@ -339,10 +339,21 @@ __kernel void scale_pixel_weights(
     }
 }
 
+__kernel void pack_lab_half_full(
+    __global const float4 *src_lab,
+    __global half *dst_lab_h,
+    int total_pixels
+) {
+    int idx = get_global_id(0);
+    if (idx >= total_pixels) return;
+    store_lab4(dst_lab_h, idx, src_lab[idx]);
+}
+
 __kernel void refresh_canvas_errors(
     __global const float4 *target_lab,
     __global float4 *canvas_lab,
-    int total_pixels
+    int total_pixels,
+    __global half *canvas_lab_h
 ) {
     int idx = get_global_id(0);
     if (idx >= total_pixels) return;
@@ -350,6 +361,7 @@ __kernel void refresh_canvas_errors(
     float4 cl = canvas_lab[idx];
     cl.w = (tl.w > 0.0f) ? (tl.w * perceptual_energy(XYZ(cl), XYZ(tl))) : 0.0f;
     canvas_lab[idx] = cl;
+    store_lab4(canvas_lab_h, idx, cl);
 }
 
 __kernel void reset_canvas_to_bg(
@@ -360,7 +372,8 @@ __kernel void reset_canvas_to_bg(
     float bg_r,
     float bg_g,
     float bg_b,
-    float bg_a
+    float bg_a,
+    __global half *canvas_lab_h
 ) {
     int idx = get_global_id(0);
     if (idx >= total_pixels) return;
@@ -371,8 +384,10 @@ __kernel void reset_canvas_to_bg(
     float3 clab = rgb255_to_oklab(cr, cg, cb);
     float4 tl = target_lab[idx];
     float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, XYZ(tl))) : 0.0f;
+    float4 out_cl = F4_31(clab, w_e0);
     canvas_rgb[idx] = F4(cr, cg, cb, alpha);
-    canvas_lab[idx] = F4_31(clab, w_e0);
+    canvas_lab[idx] = out_cl;
+    store_lab4(canvas_lab_h, idx, out_cl);
 }
 
 __kernel void rasterize_shapes_region(
@@ -385,7 +400,8 @@ __kernel void rasterize_shapes_region(
     int ux0,
     int uy0,
     int ux1,
-    int uy1
+    int uy1,
+    __global half *canvas_lab_h
 ) {
     __local float l_sn[64];
     __local float l_cs[64];
@@ -458,7 +474,9 @@ __kernel void rasterize_shapes_region(
         float3 clab = rgb255_to_oklab(cr, cg, cb);
         float4 tl = target_lab[idx];
         float w_e0 = (tl.w > 0.0f) ? (tl.w * perceptual_energy(clab, XYZ(tl))) : 0.0f;
-        canvas_lab[idx] = F4_31(clab, w_e0);
+        float4 out_cl = F4_31(clab, w_e0);
+        canvas_lab[idx] = out_cl;
+        store_lab4(canvas_lab_h, idx, out_cl);
     }
 }
 
@@ -1103,8 +1121,8 @@ __kernel void build_lab_mip2_region(
         int row = py * img_w;
         for (int px = x0; px < x1; ++px) {
             int idx = row + px;
-            float4 tl = target_lab[idx];
-            float4 cl = canvas_lab[idx];
+            float4 tl = LDG_F4(target_lab, idx);
+            float4 cl = LDG_F4(canvas_lab, idx);
             n_tot++;
             if (tl.w > 0.0f) {
                 n_pos++;
@@ -1179,8 +1197,8 @@ __kernel void build_lab_mip1_region(
         int row = py * img_w;
         for (int px = x0; px < x1; ++px) {
             int idx = row + px;
-            float4 tl = target_lab[idx];
-            float4 cl = canvas_lab[idx];
+            float4 tl = LDG_F4(target_lab, idx);
+            float4 cl = LDG_F4(canvas_lab, idx);
             n_tot++;
             if (tl.w > 0.0f) {
                 n_pos++;

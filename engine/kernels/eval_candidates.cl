@@ -85,28 +85,86 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     __global const half *target_lab_mip1,
     __global const half *canvas_lab_mip1,
     int mip1_w,
-    int mip1_h
+    int mip1_h,
+    __global const half *target_lab_h,
+    __global const half *canvas_lab_h,
+    __global const int *dirty_boxes,
+    int num_dirty_boxes,
+    int cache_valid_len,
+    int refresh_start,
+    int refresh_len,
+    int total_candidates
 ) {
     int g = get_group_id(0);
     int lid = get_local_id(0);
+#if EVAL_WARPS_PER_BLOCK > 1
+    int wid = lid >> 5;
+    int lane = lid & 31;
+    int cand_id = candidate_offset + g * EVAL_WARPS_PER_BLOCK + wid;
+#else
+    int wid = 0;
+    int lane = lid;
     int cand_id = candidate_offset + g;
+#endif
+    if (cand_id >= total_candidates) return;
 
-    __local int l_cx, l_cy, l_w, l_h, l_rot, l_shape_type;
-    __local int l_bx0, l_by0, l_bx1, l_by1, l_stride, l_nx, l_sample_count;
-    __local int l_mbx0, l_mby0, l_mbx1, l_mby1, l_mip_mode, l_is_coarse;
-    __local int l_x0, l_y0, l_cw, l_ch, l_do_snap, l_smart_prop;
-    __local float l_dudx, l_dudy, l_u0, l_dvdx, l_dvdy, l_v0, l_skew, l_v_spill;
-    __local float l_base_ang, l_tol, l_r_probe_max;
-    __local float3 l_ref_lab;
-    __local uint l_seed_rng;
+    __local int l_skip[EVAL_WARPS_PER_BLOCK];
+    __local int l_cx[EVAL_WARPS_PER_BLOCK], l_cy[EVAL_WARPS_PER_BLOCK];
+    __local int l_w[EVAL_WARPS_PER_BLOCK], l_h[EVAL_WARPS_PER_BLOCK];
+    __local int l_rot[EVAL_WARPS_PER_BLOCK], l_shape_type[EVAL_WARPS_PER_BLOCK];
+    __local int l_bx0[EVAL_WARPS_PER_BLOCK], l_by0[EVAL_WARPS_PER_BLOCK];
+    __local int l_bx1[EVAL_WARPS_PER_BLOCK], l_by1[EVAL_WARPS_PER_BLOCK];
+    __local int l_stride[EVAL_WARPS_PER_BLOCK], l_nx[EVAL_WARPS_PER_BLOCK], l_sample_count[EVAL_WARPS_PER_BLOCK];
+    __local int l_mbx0[EVAL_WARPS_PER_BLOCK], l_mby0[EVAL_WARPS_PER_BLOCK];
+    __local int l_mbx1[EVAL_WARPS_PER_BLOCK], l_mby1[EVAL_WARPS_PER_BLOCK];
+    __local int l_mip_mode[EVAL_WARPS_PER_BLOCK], l_is_coarse[EVAL_WARPS_PER_BLOCK];
+    __local int l_x0[EVAL_WARPS_PER_BLOCK], l_y0[EVAL_WARPS_PER_BLOCK];
+    __local int l_cw[EVAL_WARPS_PER_BLOCK], l_ch[EVAL_WARPS_PER_BLOCK];
+    __local int l_do_snap[EVAL_WARPS_PER_BLOCK], l_smart_prop[EVAL_WARPS_PER_BLOCK], l_coh_q[EVAL_WARPS_PER_BLOCK];
+    __local float l_dudx[EVAL_WARPS_PER_BLOCK], l_dudy[EVAL_WARPS_PER_BLOCK], l_u0[EVAL_WARPS_PER_BLOCK];
+    __local float l_dvdx[EVAL_WARPS_PER_BLOCK], l_dvdy[EVAL_WARPS_PER_BLOCK], l_v0[EVAL_WARPS_PER_BLOCK];
+    __local float l_skew[EVAL_WARPS_PER_BLOCK], l_v_spill[EVAL_WARPS_PER_BLOCK];
+    __local float l_base_ang[EVAL_WARPS_PER_BLOCK], l_tol[EVAL_WARPS_PER_BLOCK], l_r_probe_max[EVAL_WARPS_PER_BLOCK];
+    __local float3 l_ref_lab[EVAL_WARPS_PER_BLOCK];
+    __local uint l_seed_rng[EVAL_WARPS_PER_BLOCK];
 
 #ifdef USE_SUBGROUPS
-    __local float smem_ray[32];
+    __local float smem_ray[EVAL_WARPS_PER_BLOCK][32];
 #else
     __local float smem[12][EVAL_WG_SIZE];
 #endif
 
-    if (lid == 0) {
+    if (lane == 0) {
+        int skip = 0;
+        if (cand_id < cache_valid_len) {
+            int dist = cand_id - refresh_start;
+            if (dist < 0) dist += total_candidates;
+            if (dist >= refresh_len) {
+                GpuShape cached = candidates_out[cand_id];
+                bool overlaps = false;
+                if (cached.a > 0) {
+                    for (int d = 0; d < num_dirty_boxes; ++d) {
+                        int dx0 = dirty_boxes[d * 4 + 0];
+                        int dy0 = dirty_boxes[d * 4 + 1];
+                        int dx1 = dirty_boxes[d * 4 + 2];
+                        int dy1 = dirty_boxes[d * 4 + 3];
+                        if (!(cached.bx1 < dx0 || dx1 < cached.bx0 || cached.by1 < dy0 || dy1 < cached.by0)) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                }
+                if (!overlaps) {
+                    skip = 1;
+                }
+            }
+        }
+        l_skip[wid] = skip;
+    }
+    WARP_SYNC();
+    if (l_skip[wid] != 0) return;
+
+    if (lane == 0) {
         uint rng = pcg32_hash(seed_lo ^ ((uint)cur_layer * 0x9E3779B9u) ^ ((uint)cand_id * 0x85EBCA6Bu));
         rng ^= pcg32_hash(seed_hi ^ ((uint)cand_id * 0xC2B2AE35u));
         rng_next(&rng);
@@ -144,79 +202,71 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             cy = clamp((int)(rng_f01(&rng) * (float)img_h), 0, img_h - 1);
         }
 
-        float progress = (stop_at > 0) ? clamp((float)cur_layer / (float)stop_at, 0.0f, 1.0f) : 0.0f;
-        float max_dim = (float)max(img_w, img_h);
-        float r_min = (progress < 0.65f)
-            ? max(1.2f, max_dim * 0.0020f)
-            : max(1.0f, max_dim * 0.0011f);
-        float log_min = log(r_min);
-
-        l_cx = cx;
-        l_cy = cy;
-        l_x0 = x0;
-        l_y0 = y0;
-        l_cw = cw;
-        l_ch = ch;
-        l_do_snap = (do_snap != 0 && rng_f01(&rng) < 0.32f) ? 1 : 0;
-        l_smart_prop = (rng_f01(&rng) < 0.28f) ? 1 : 0;
-        l_seed_rng = rng;
-        (void)log_min;
+        l_cx[wid] = cx;
+        l_cy[wid] = cy;
+        l_x0[wid] = x0;
+        l_y0[wid] = y0;
+        l_cw[wid] = cw;
+        l_ch[wid] = ch;
+        l_do_snap[wid] = (do_snap != 0 && rng_f01(&rng) < 0.32f) ? 1 : 0;
+        l_smart_prop[wid] = (rng_f01(&rng) < 0.28f) ? 1 : 0;
+        l_seed_rng[wid] = rng;
     }
-    barrier(CLK_LOCAL_MEM_FENCE);
+    WARP_SYNC();
 
     // Cooperative sub-cell peak snapping
-    if (l_do_snap != 0) {
-        uint prng = pcg32_hash(l_seed_rng ^ ((uint)lid * 0x27D4EB2Du));
-        int qx = clamp(l_x0 + (int)(rng_f01(&prng) * (float)l_cw), 0, img_w - 1);
-        int qy = clamp(l_y0 + (int)(rng_f01(&prng) * (float)l_ch), 0, img_h - 1);
+    if (l_do_snap[wid] != 0) {
+        uint prng = pcg32_hash(l_seed_rng[wid] ^ ((uint)lane * 0x27D4EB2Du));
+        int qx = clamp(l_x0[wid] + (int)(rng_f01(&prng) * (float)l_cw[wid]), 0, img_w - 1);
+        int qy = clamp(l_y0[wid] + (int)(rng_f01(&prng) * (float)l_ch[wid]), 0, img_h - 1);
         int qidx = qy * img_w + qx;
-        float qtw = LDG_F4(target_lab, qidx).w;
-        float qerr = (qtw > 0.0f) ? (canvas_lab[qidx].w / max(0.25f, qtw)) : -1.0f;
+        float qtw = load_lab_w(target_lab_h, qidx);
+        float qerr = (qtw > 0.0f) ? (load_lab_w(canvas_lab_h, qidx) / max(0.25f, qtw)) : -1.0f;
 #ifdef USE_SUBGROUPS
         float max_err = sub_group_reduce_max(qerr);
         int best_idx = sub_group_reduce_max((qerr == max_err && max_err > 0.0f) ? qidx : -1);
-        if (lid == 0 && best_idx >= 0) {
-            l_cy = best_idx / img_w;
-            l_cx = best_idx - l_cy * img_w;
+        if (lane == 0 && best_idx >= 0) {
+            l_cy[wid] = best_idx / img_w;
+            l_cx[wid] = best_idx - l_cy[wid] * img_w;
         }
 #else
-        smem[0][lid] = qerr;
-        smem[1][lid] = as_float((uint)qidx);
-        barrier(CLK_LOCAL_MEM_FENCE);
+        smem[0][lane] = qerr;
+        smem[1][lane] = as_float((uint)qidx);
+        WARP_SYNC();
 
         for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
-            if (lid < off) {
-                if (smem[0][lid + off] > smem[0][lid]) {
-                    smem[0][lid] = smem[0][lid + off];
-                    smem[1][lid] = smem[1][lid + off];
+            if (lane < off) {
+                if (smem[0][lane + off] > smem[0][lane]) {
+                    smem[0][lane] = smem[0][lane + off];
+                    smem[1][lane] = smem[1][lane + off];
                 }
             }
-            barrier(CLK_LOCAL_MEM_FENCE);
+            WARP_SYNC();
         }
-        if (lid == 0 && smem[0][0] > 0.0f) {
+        if (lane == 0 && smem[0][0] > 0.0f) {
             int best_idx = (int)as_uint(smem[1][0]);
-            l_cy = best_idx / img_w;
-            l_cx = best_idx - l_cy * img_w;
+            l_cy[wid] = best_idx / img_w;
+            l_cx[wid] = best_idx - l_cy[wid] * img_w;
         }
 #endif
-        barrier(CLK_LOCAL_MEM_FENCE);
+        WARP_SYNC();
     }
 
     // Cooperative 8-ray residual & color-coherence marching for Smart Proposals
-    if (l_smart_prop != 0) {
-        if (lid == 0) {
-            uint rng = l_seed_rng;
+    if (l_smart_prop[wid] != 0) {
+        if (lane == 0) {
+            uint rng = l_seed_rng[wid];
             float progress = (stop_at > 0) ? clamp((float)cur_layer / (float)stop_at, 0.0f, 1.0f) : 0.0f;
             float max_dim = (float)max(img_w, img_h);
-            int p_idx = l_cy * img_w + l_cx;
+            int p_idx = l_cy[wid] * img_w + l_cx[wid];
             float4 st = LDG_F4(struct_tensor, p_idx);
-            l_ref_lab = XYZ(LDG_F4(target_lab, p_idx));
+            l_ref_lab[wid] = XYZ(load_lab4(target_lab_h, p_idx));
             float base_ang = (st.z > 0.35f) ? st.x : ((st.y > 2.0f) ? st.w : (rng_f01(&rng) * 360.0f));
             if (rng_f01(&rng) < 0.20f) {
                 base_ang += (rng_f01(&rng) * 2.0f - 1.0f) * 18.0f;
             }
-            l_base_ang = base_ang;
-            l_tol = mix(13.0f, 4.5f, progress) + rng_f01(&rng) * 7.0f;
+            l_base_ang[wid] = base_ang;
+            l_tol[wid] = mix(13.0f, 4.5f, progress) + rng_f01(&rng) * 7.0f;
             float r_min_p = max(1.5f, max_dim * mix(0.0022f, 0.0012f, progress));
             float u_scale = rng_f01(&rng);
             float scale_cap = (u_scale < 0.12f)
@@ -224,40 +274,40 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                 : max(6.0f, max_dim * mix(0.20f, 0.032f, progress));
             float log_pmin = log(r_min_p);
             float log_pmax = log(max(r_min_p + 1.0f, scale_cap));
-            l_r_probe_max = exp(mix(log_pmin, log_pmax, rng_f01(&rng)));
-            l_seed_rng = rng;
+            l_r_probe_max[wid] = exp(mix(log_pmin, log_pmax, rng_f01(&rng)));
+            l_seed_rng[wid] = rng;
         }
-        barrier(CLK_LOCAL_MEM_FENCE);
+        WARP_SYNC();
 
-        if (lid < 32) {
-            int ray = lid >> 2;
-            int step = lid & 3;
+        if (lane < 32) {
+            int ray = lane >> 2;
+            int step = lane & 3;
             const float fracs[4] = {0.14f, 0.30f, 0.58f, 1.00f};
-            float dist = l_r_probe_max * fracs[step];
-            float ang = (l_base_ang + (float)ray * 45.0f) * (M_PI_F / 180.0f);
-            int qx = l_cx + (int)round(dist * cos(ang));
-            int qy = l_cy + (int)round(dist * sin(ang));
+            float dist = l_r_probe_max[wid] * fracs[step];
+            float ang = (l_base_ang[wid] + (float)ray * 45.0f) * (M_PI_F / 180.0f);
+            int qx = l_cx[wid] + (int)round(dist * cos(ang));
+            int qy = l_cy[wid] + (int)round(dist * sin(ang));
             bool ok = false;
             if (qx >= 0 && qx < img_w && qy >= 0 && qy < img_h) {
                 int qidx = qy * img_w + qx;
-                float4 qtl = LDG_F4(target_lab, qidx);
-                if (qtl.w > 0.0f && oklab_dist(XYZ(qtl), l_ref_lab) <= l_tol) {
+                float4 qtl = load_lab4(target_lab_h, qidx);
+                if (qtl.w > 0.0f && oklab_dist(XYZ(qtl), l_ref_lab[wid]) <= l_tol[wid]) {
                     ok = true;
                 }
             }
 #ifdef USE_SUBGROUPS
-            smem_ray[lid] = ok ? dist : -1.0f;
+            smem_ray[wid][lane] = ok ? dist : -1.0f;
 #else
-            smem[0][lid] = ok ? dist : -1.0f;
+            smem[0][lane] = ok ? dist : -1.0f;
 #endif
         }
-        barrier(CLK_LOCAL_MEM_FENCE);
+        WARP_SYNC();
     }
 
-    if (lid == 0) {
-        uint rng = l_seed_rng;
-        int cx = l_cx;
-        int cy = l_cy;
+    if (lane == 0) {
+        uint rng = l_seed_rng[wid];
+        int cx = l_cx[wid];
+        int cy = l_cy[wid];
         int p_idx = cy * img_w + cx;
         float4 st = LDG_F4(struct_tensor, p_idx);
         float coh = st.z;
@@ -272,14 +322,14 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         float skew = 0.0f;
         bool edge_aligned = false;
 
-        if (l_smart_prop != 0) {
+        if (l_smart_prop[wid] != 0) {
             float rays[8];
-            float min_r = max(2.0f, 0.06f * l_r_probe_max);
+            float min_r = max(2.0f, 0.06f * l_r_probe_max[wid]);
             for (int r_i = 0; r_i < 8; ++r_i) {
                 float best_d = min_r;
                 for (int s_i = 0; s_i < 4; ++s_i) {
 #ifdef USE_SUBGROUPS
-                    float val = smem_ray[r_i * 4 + s_i];
+                    float val = smem_ray[wid][r_i * 4 + s_i];
 #else
                     float val = smem[0][r_i * 4 + s_i];
 #endif
@@ -288,7 +338,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                 }
                 rays[r_i] = best_d;
             }
-            float ang_deg = l_base_ang;
+            float ang_deg = l_base_ang[wid];
             float ang_rad = ang_deg * (M_PI_F / 180.0f);
             float cb = cos(ang_rad);
             float sb = sin(ang_rad);
@@ -451,60 +501,64 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             ny = (bh + eff_stride - 1) / eff_stride;
         }
 
-        l_cx = cx;
-        l_cy = cy;
-        l_w = ew;
-        l_h = eh;
-        l_rot = rot;
-        l_shape_type = stype;
-        l_bx0 = bx0;
-        l_by0 = by0;
-        l_bx1 = bx1;
-        l_by1 = by1;
-        l_mbx0 = mbx0;
-        l_mby0 = mby0;
-        l_mbx1 = mbx1;
-        l_mby1 = mby1;
-        l_mip_mode = mip_mode;
-        l_is_coarse = is_coarse;
-        l_stride = eff_stride;
-        l_nx = nx;
-        l_sample_count = nx * ny;
-        l_ref_lab = XYZ(LDG_F4(target_lab, p_idx));
+        l_cx[wid] = cx;
+        l_cy[wid] = cy;
+        l_w[wid] = ew;
+        l_h[wid] = eh;
+        l_rot[wid] = rot;
+        l_shape_type[wid] = stype;
+        l_bx0[wid] = bx0;
+        l_by0[wid] = by0;
+        l_bx1[wid] = bx1;
+        l_by1[wid] = by1;
+        l_mbx0[wid] = mbx0;
+        l_mby0[wid] = mby0;
+        l_mbx1[wid] = mbx1;
+        l_mby1[wid] = mby1;
+        l_mip_mode[wid] = mip_mode;
+        l_is_coarse[wid] = is_coarse;
+        l_stride[wid] = eff_stride;
+        l_nx[wid] = nx;
+        l_sample_count[wid] = nx * ny;
+        l_ref_lab[wid] = XYZ(load_lab4(target_lab_h, p_idx));
         float dudx, dudy, u0, dvdx, dvdy, v0;
         shape_affine_from_params(stype, cx, cy, ew, eh, sn, cs, skew, &dudx, &dudy, &u0, &dvdx, &dvdy, &v0);
-        l_dudx = dudx;
-        l_dudy = dudy;
-        l_u0 = u0;
-        l_dvdx = dvdx;
-        l_dvdy = dvdy;
-        l_v0 = v0;
-        l_skew = skew;
-        l_v_spill = (has_transparency != 0)
+        l_dudx[wid] = dudx;
+        l_dudy[wid] = dudy;
+        l_u0[wid] = u0;
+        l_dvdx[wid] = dvdx;
+        l_dvdy[wid] = dvdy;
+        l_v0[wid] = v0;
+        l_skew[wid] = skew;
+        l_coh_q[wid] = (int)round(coh * 1000.0f);
+        l_v_spill[wid] = (has_transparency != 0)
             ? eval_vertex_spill(target_lab, img_w, img_h, stype, cx, cy, ew, eh, sn, cs, skew)
             : 0.0f;
     }
-    barrier(CLK_LOCAL_MEM_FENCE);
+    WARP_SYNC();
 
-    int scount = l_sample_count;
-    int nx = l_nx;
+    int scount = l_sample_count[wid];
+    int nx = l_nx[wid];
     float inv_nx = 1.0f / (float)nx;
-    int stride = l_stride;
-    int mip_mode = l_mip_mode;
-    int is_coarse = l_is_coarse;
+    int stride = l_stride[wid];
+    int mip_mode = l_mip_mode[wid];
+    int is_coarse = l_is_coarse[wid];
     int mip_w_cur = (mip_mode == 2) ? mip_w : mip1_w;
     int mip_shift = mip_mode;
     int mip_off = (mip_mode == 2) ? 2 : 1;
     __global const half *t_mip = (mip_mode == 2) ? target_lab_mip2 : target_lab_mip1;
     __global const half *c_mip = (mip_mode == 2) ? canvas_lab_mip2 : canvas_lab_mip1;
-    int bx0 = l_bx0;
-    int by0 = l_by0;
-    int mbx0 = l_mbx0;
-    int mby0 = l_mby0;
-    int stype = l_shape_type;
-    float dudx = l_dudx, dudy = l_dudy, u0 = l_u0;
-    float dvdx = l_dvdx, dvdy = l_dvdy, v0 = l_v0;
-    float3 ref_lab = l_ref_lab;
+    int bx0 = l_bx0[wid];
+    int by0 = l_by0[wid];
+    int bx1 = l_bx1[wid];
+    int mbx0 = l_mbx0[wid];
+    int mby0 = l_mby0[wid];
+    int mbx1 = l_mbx1[wid];
+    int mby1 = l_mby1[wid];
+    int stype = l_shape_type[wid];
+    float dudx = l_dudx[wid], dudy = l_dudy[wid], u0 = l_u0[wid];
+    float dvdx = l_dvdx[wid], dvdy = l_dvdy[wid], v0 = l_v0[wid];
+    float3 ref_lab = l_ref_lab[wid];
 
     float s_w = 0.0f;
     float s_m2 = 0.0f;
@@ -516,20 +570,20 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     int off_s = stride >> 1;
     bool is_grad = is_gradient_shape(stype);
     if (!is_grad) {
-        for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
+        for (int k = lane; k < scount; k += EVAL_WG_SIZE) {
             int gy = (int)((float)k * inv_nx);
             int gx = k - gy * nx;
             while (gx >= nx) { gy++; gx -= nx; }
             while (gx < 0) { gy--; gx += nx; }
             int px, py, mx = 0, my = 0;
             if (mip_mode != 0) {
-                mx = min(l_mbx1, mbx0 + gx * stride + off_s);
-                my = min(l_mby1, mby0 + gy * stride + off_s);
+                mx = min(mbx1, mbx0 + gx * stride + off_s);
+                my = min(mby1, mby0 + gy * stride + off_s);
                 px = min(img_w - 1, (mx << mip_shift) + mip_off);
                 py = min(img_h - 1, (my << mip_shift) + mip_off);
             } else {
-                px = min(l_bx1, bx0 + gx * stride + off_s);
-                py = min(l_by1, by0 + gy * stride + off_s);
+                px = min(bx1, bx0 + gx * stride + off_s);
+                py = min(l_by1[wid], by0 + gy * stride + off_s);
             }
             float fpx = (float)px;
             float fpy = (float)py;
@@ -543,8 +597,8 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                     cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
-                    tl = LDG_F4(target_lab, idx);
-                    cl = canvas_lab[idx];
+                    tl = load_lab4(target_lab_h, idx);
+                    cl = load_lab4(canvas_lab_h, idx);
                 }
                 if (tl.w > 0.0f) {
                     float w = tl.w;
@@ -568,20 +622,20 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
         }
         s_m2 = s_w;
     } else {
-        for (int k = lid; k < scount; k += EVAL_WG_SIZE) {
+        for (int k = lane; k < scount; k += EVAL_WG_SIZE) {
             int gy = (int)((float)k * inv_nx);
             int gx = k - gy * nx;
             while (gx >= nx) { gy++; gx -= nx; }
             while (gx < 0) { gy--; gx += nx; }
             int px, py, mx = 0, my = 0;
             if (mip_mode != 0) {
-                mx = min(l_mbx1, mbx0 + gx * stride + off_s);
-                my = min(l_mby1, mby0 + gy * stride + off_s);
+                mx = min(mbx1, mbx0 + gx * stride + off_s);
+                my = min(mby1, mby0 + gy * stride + off_s);
                 px = min(img_w - 1, (mx << mip_shift) + mip_off);
                 py = min(img_h - 1, (my << mip_shift) + mip_off);
             } else {
-                px = min(l_bx1, bx0 + gx * stride + off_s);
-                py = min(l_by1, by0 + gy * stride + off_s);
+                px = min(bx1, bx0 + gx * stride + off_s);
+                py = min(l_by1[wid], by0 + gy * stride + off_s);
             }
             float fpx = (float)px;
             float fpy = (float)py;
@@ -596,8 +650,8 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
                     cl = load_lab4(c_mip, midx);
                 } else {
                     int idx = py * img_w + px;
-                    tl = LDG_F4(target_lab, idx);
-                    cl = canvas_lab[idx];
+                    tl = load_lab4(target_lab_h, idx);
+                    cl = load_lab4(canvas_lab_h, idx);
                 }
                 if (tl.w > 0.0f) {
                     float w = tl.w;
@@ -626,7 +680,7 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 
 #ifdef USE_SUBGROUPS
     float S_w = sub_group_reduce_add(s_w);
-    float S_m2 = sub_group_reduce_add(s_m2);
+    float S_m2 = is_grad ? sub_group_reduce_add(s_m2) : S_w;
     float S_mdX = sub_group_reduce_add(s_mdX);
     float S_mdY = sub_group_reduce_add(s_mdY);
     float S_mdZ = sub_group_reduce_add(s_mdZ);
@@ -638,27 +692,27 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     float S_m2cc = sub_group_reduce_add(s_m2cc);
     float trans_cnt = sub_group_reduce_add(s_trans);
 #else
-    smem[0][lid] = s_w;
-    smem[1][lid] = s_m2;
-    smem[2][lid] = s_mdX;
-    smem[3][lid] = s_mdY;
-    smem[4][lid] = s_mdZ;
-    smem[5][lid] = s_m2cX;
-    smem[6][lid] = s_m2cY;
-    smem[7][lid] = s_m2cZ;
-    smem[8][lid] = s_dd;
-    smem[9][lid] = s_mdc;
-    smem[10][lid] = s_m2cc;
-    smem[11][lid] = s_trans;
-    barrier(CLK_LOCAL_MEM_FENCE);
+    smem[0][lane] = s_w;
+    smem[1][lane] = s_m2;
+    smem[2][lane] = s_mdX;
+    smem[3][lane] = s_mdY;
+    smem[4][lane] = s_mdZ;
+    smem[5][lane] = s_m2cX;
+    smem[6][lane] = s_m2cY;
+    smem[7][lane] = s_m2cZ;
+    smem[8][lane] = s_dd;
+    smem[9][lane] = s_mdc;
+    smem[10][lane] = s_m2cc;
+    smem[11][lane] = s_trans;
+    WARP_SYNC();
 
     for (int off = EVAL_WG_SIZE >> 1; off > 0; off >>= 1) {
-        if (lid < off) {
+        if (lane < off) {
             for (int c = 0; c < 12; ++c) {
-                smem[c][lid] += smem[c][lid + off];
+                smem[c][lane] += smem[c][lane + off];
             }
         }
-        barrier(CLK_LOCAL_MEM_FENCE);
+        WARP_SYNC();
     }
 
     float S_w = smem[0][0];
@@ -675,32 +729,32 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
     float trans_cnt = smem[11][0];
 #endif
 
-    int cx = l_cx;
-    int cy = l_cy;
-    float skew = l_skew;
+    int cx = l_cx[wid];
+    int cy = l_cy[wid];
+    float skew = l_skew[wid];
     float min_sw = (is_coarse != 0) ? fmax(6.0f, 3.0f * (float)stride) : 1e-3f;
     float min_sm2 = (is_coarse != 0 && is_grad) ? fmax(3.0f, 1.5f * (float)stride) : 1e-4f;
     if (S_w < min_sw || S_m2 < min_sm2) {
-        if (lid == 0) {
+        if (lane == 0) {
             GpuShape empty_sh;
             empty_sh.x = cx;
             empty_sh.y = cy;
-            empty_sh.w = l_w;
-            empty_sh.h = l_h;
-            empty_sh.rot_deg = l_rot;
+            empty_sh.w = l_w[wid];
+            empty_sh.h = l_h[wid];
+            empty_sh.rot_deg = l_rot[wid];
             empty_sh.shape_type = stype;
             empty_sh.r = 0;
             empty_sh.g = 0;
             empty_sh.b = 0;
             empty_sh.a = 0;
             empty_sh.delta = 1e30f;
-            empty_sh.bx0 = l_bx0;
-            empty_sh.by0 = l_by0;
-            empty_sh.bx1 = l_bx1;
-            empty_sh.by1 = l_by1;
+            empty_sh.bx0 = l_bx0[wid];
+            empty_sh.by0 = l_by0[wid];
+            empty_sh.bx1 = l_bx1[wid];
+            empty_sh.by1 = l_by1[wid];
             empty_sh.skew = skew;
             empty_sh._pad0 = 0;
-            empty_sh._pad1 = 0;
+            empty_sh._pad1 = cand_id;
             empty_sh._pad2 = 0;
             candidates_out[cand_id] = empty_sh;
         }
@@ -709,16 +763,16 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 
     float3 S_md = F3(S_mdX, S_mdY, S_mdZ);
     float3 S_m2c = F3(S_m2cX, S_m2cY, S_m2cZ);
-    float v_spill = l_v_spill;
-    float sliver_pen = (min(l_w, l_h) <= 1 && (is_grad || stype == 67 || fabs(skew) > 0.35f)) ? 600.0f : 0.0f;
-    float area_scale = ((float)(l_bx1 - l_bx0 + 1) * (float)(l_by1 - l_by0 + 1)) / max(1.0f, (float)scount);
+    float v_spill = l_v_spill[wid];
+    float sliver_pen = (min(l_w[wid], l_h[wid]) <= 1 && (is_grad || stype == 67 || fabs(skew) > 0.35f)) ? 600.0f : 0.0f;
+    float area_scale = ((float)(l_bx1[wid] - l_bx0[wid] + 1) * (float)(l_by1[wid] - l_by0[wid] + 1)) / max(1.0f, (float)scount);
 
     float best_delta = 1e30f;
     float3 best_rgb = F3(0.0f, 0.0f, 0.0f);
     float best_a = 255.0f;
 
     if (force_opaque != 0) {
-        if (lid == 0) {
+        if (lane == 0) {
             best_delta = eval_masked_oklab_delta(
                 255.0f, S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
                 trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &best_rgb
@@ -731,19 +785,19 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 #ifdef USE_SUBGROUPS
         float d_lane = 1e30f;
         float3 rgb_lane = F3(0.0f, 0.0f, 0.0f);
-        if (lid < 10 && cand_a[lid] >= min_screen_a) {
+        if (lane < 10 && cand_a[lane] >= min_screen_a) {
             d_lane = eval_masked_oklab_delta(
-                cand_a[lid], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
+                cand_a[lane], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
                 trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &rgb_lane
             );
         }
         float min_d = sub_group_reduce_min(d_lane);
-        int best_idx = sub_group_reduce_max((lid < 10 && d_lane == min_d) ? lid : -1);
+        int best_idx = sub_group_reduce_max((lane < 10 && d_lane == min_d) ? lane : -1);
         if (best_idx < 0) best_idx = 9;
         float best_rx = sub_group_broadcast(rgb_lane.x, (uint)best_idx);
         float best_ry = sub_group_broadcast(rgb_lane.y, (uint)best_idx);
         float best_rz = sub_group_broadcast(rgb_lane.z, (uint)best_idx);
-        if (lid == 0) {
+        if (lane == 0) {
             best_delta = min_d;
             best_rgb = F3(best_rx, best_ry, best_rz);
             best_a = cand_a[best_idx];
@@ -767,27 +821,27 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
             }
         }
 #else
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (lid < 10) {
-            if (cand_a[lid] < min_screen_a) {
-                smem[0][lid] = 1e30f;
-                smem[1][lid] = 0.0f;
-                smem[2][lid] = 0.0f;
-                smem[3][lid] = 0.0f;
+        WARP_SYNC();
+        if (lane < 10) {
+            if (cand_a[lane] < min_screen_a) {
+                smem[0][lane] = 1e30f;
+                smem[1][lane] = 0.0f;
+                smem[2][lane] = 0.0f;
+                smem[3][lane] = 0.0f;
             } else {
                 float3 rgb_m;
                 float d = eval_masked_oklab_delta(
-                    cand_a[lid], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
+                    cand_a[lane], S_w, S_m2, S_md, S_m2c, S_dd, S_mdc, S_m2cc,
                     trans_cnt, v_spill, sliver_pen, area_scale, ref_lab, posterize_levels, &rgb_m
                 );
-                smem[0][lid] = d;
-                smem[1][lid] = rgb_m.x;
-                smem[2][lid] = rgb_m.y;
-                smem[3][lid] = rgb_m.z;
+                smem[0][lane] = d;
+                smem[1][lane] = rgb_m.x;
+                smem[2][lane] = rgb_m.y;
+                smem[3][lane] = rgb_m.z;
             }
         }
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (lid == 0) {
+        WARP_SYNC();
+        if (lane == 0) {
             int best_idx = 9;
             for (int m = 0; m < 10; ++m) {
                 float d = smem[0][m];
@@ -821,28 +875,42 @@ __kernel EVAL_SG_ATTR void generate_and_eval_candidates(
 #endif
     }
 
-    if (lid == 0) {
+    if (lane == 0) {
         GpuShape out_sh;
         out_sh.x = cx;
         out_sh.y = cy;
-        out_sh.w = l_w;
-        out_sh.h = l_h;
-        out_sh.rot_deg = l_rot;
+        out_sh.w = l_w[wid];
+        out_sh.h = l_h[wid];
+        out_sh.rot_deg = l_rot[wid];
         out_sh.shape_type = stype;
         out_sh.r = (uchar)clamp(best_rgb.x, 0.0f, 255.0f);
         out_sh.g = (uchar)clamp(best_rgb.y, 0.0f, 255.0f);
         out_sh.b = (uchar)clamp(best_rgb.z, 0.0f, 255.0f);
         out_sh.a = (uchar)clamp(round(best_a), 1.0f, 255.0f);
         out_sh.delta = best_delta;
-        out_sh.bx0 = l_bx0;
-        out_sh.by0 = l_by0;
-        out_sh.bx1 = l_bx1;
-        out_sh.by1 = l_by1;
+        out_sh.bx0 = l_bx0[wid];
+        out_sh.by0 = l_by0[wid];
+        out_sh.bx1 = l_bx1[wid];
+        out_sh.by1 = l_by1[wid];
         out_sh.skew = skew;
-        out_sh._pad0 = (int)round(LDG_F4(struct_tensor, cy * img_w + cx).z * 1000.0f);
-        out_sh._pad1 = 0;
+        out_sh._pad0 = l_coh_q[wid];
+        out_sh._pad1 = cand_id;
         out_sh._pad2 = 0;
         candidates_out[cand_id] = out_sh;
+    }
+}
+
+__kernel void scatter_exact_candidates(
+    __global const GpuShape *exact_shapes,
+    int num_shapes,
+    int max_candidates,
+    __global GpuShape *candidates_out
+) {
+    int i = get_global_id(0);
+    if (i >= num_shapes) return;
+    GpuShape sh = exact_shapes[i];
+    if (sh._pad1 >= 0 && sh._pad1 < max_candidates) {
+        candidates_out[sh._pad1] = sh;
     }
 }
 

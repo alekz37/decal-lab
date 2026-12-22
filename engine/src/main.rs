@@ -463,7 +463,8 @@ fn is_compact_shape(s: &GpuShape) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn evaluate_and_verify_wave(
     session: &GpuSession<'_>,
-    mut wave: Vec<GpuShape>,
+    wave: Vec<GpuShape>,
+    sample_count: usize,
     limit_k: usize,
     force_opaque_shapes: bool,
     posterize_levels: u32,
@@ -474,14 +475,36 @@ fn evaluate_and_verify_wave(
     if wave.is_empty() {
         return Ok(Vec::new());
     }
-    session.eval_exact_batch(
-        &mut wave,
-        force_opaque_shapes,
-        posterize_levels,
-        shape_mode_i32,
-        effective_gradients,
-        effective_skew,
-    )?;
+    let mut already_scored = Vec::new();
+    let mut need_exact = Vec::new();
+    for s in wave {
+        if s._pad2 >= 1 {
+            already_scored.push(s);
+        } else {
+            need_exact.push(s);
+        }
+    }
+    let mut updated_cache: Vec<GpuShape> = Vec::new();
+    if !need_exact.is_empty() {
+        session.eval_exact_batch(
+            &mut need_exact,
+            force_opaque_shapes,
+            posterize_levels,
+            shape_mode_i32,
+            effective_gradients,
+            effective_skew,
+        )?;
+        for s in &mut need_exact {
+            s._pad2 = if is_compact_shape(s) || s.a == 0 || !s.delta.is_finite() || s.delta >= 0.0 {
+                2
+            } else {
+                1
+            };
+        }
+        updated_cache.extend(need_exact.iter().copied());
+    }
+    already_scored.extend(need_exact);
+    let mut wave = already_scored;
     wave.sort_by(|a, b| a.delta.partial_cmp(&b.delta).unwrap_or(std::cmp::Ordering::Equal));
 
     let giant_verify_cap = if limit_k == 1 { 12 } else { 8 };
@@ -489,7 +512,7 @@ fn evaluate_and_verify_wave(
         .iter()
         .enumerate()
         .filter_map(|(idx, s)| {
-            if s.a == 0 || !s.delta.is_finite() || s.delta >= 0.0 || is_compact_shape(s) {
+            if s._pad2 >= 2 || s.a == 0 || !s.delta.is_finite() || s.delta >= 0.0 || is_compact_shape(s) {
                 None
             } else {
                 Some(idx)
@@ -498,7 +521,6 @@ fn evaluate_and_verify_wave(
         .take(giant_verify_cap)
         .collect();
 
-    let mut verified_giants = vec![false; wave.len()];
     if !giant_indices.is_empty() {
         let mut giant_cands: Vec<GpuShape> = giant_indices.iter().map(|&i| wave[i]).collect();
         session.verify_exact_stride1(
@@ -509,26 +531,20 @@ fn evaluate_and_verify_wave(
             effective_gradients,
             effective_skew,
         )?;
-        for (idx, gsh) in giant_indices.into_iter().zip(giant_cands.into_iter()) {
+        for (idx, mut gsh) in giant_indices.into_iter().zip(giant_cands.into_iter()) {
+            gsh._pad2 = 2;
             wave[idx] = gsh;
-            verified_giants[idx] = true;
+            updated_cache.push(gsh);
         }
+    }
+
+    if !updated_cache.is_empty() {
+        session.scatter_exact_candidates(&updated_cache, sample_count)?;
     }
 
     let mut verified: Vec<GpuShape> = wave
         .into_iter()
-        .enumerate()
-        .filter_map(|(idx, s)| {
-            if s.a > 0
-                && s.delta.is_finite()
-                && s.delta < 0.0
-                && (is_compact_shape(&s) || verified_giants[idx])
-            {
-                Some(s)
-            } else {
-                None
-            }
-        })
+        .filter(|s| s.a > 0 && s.delta.is_finite() && s.delta < 0.0 && s._pad2 == 2)
         .collect();
     verified.sort_by(|a, b| a.delta.partial_cmp(&b.delta).unwrap_or(std::cmp::Ordering::Equal));
     Ok(verified)
@@ -805,6 +821,7 @@ fn run_single_job(
     }
 
     let mut consecutive_misses = 0u32;
+    let mut last_committed_shapes: Vec<GpuShape> = Vec::new();
     let mut bandit = PrimitiveBandit::new();
     let mut cdf_buf = bandit.build_cdf(effective_gradients && shape_mode_i32 != 10);
     session.update_prim_cdf(&cdf_buf)?;
@@ -929,6 +946,7 @@ fn run_single_job(
                             if args.importance_ratio > 0.0 {
                                 session.update_error_grid_and_cdf(None)?;
                             }
+                            last_committed_shapes.clear();
                             println!(
                                 "[{}/{}] Recycled {} occluded/low-impact layer(s)",
                                 cur_layer, stop_at, culled
@@ -969,6 +987,7 @@ fn run_single_job(
                 if args.importance_ratio > 0.0 {
                     session.update_error_grid_and_cdf(None)?;
                 }
+                last_committed_shapes.clear();
             }
         }
 
@@ -995,6 +1014,11 @@ fn run_single_job(
         } else {
             None
         };
+        let dirty_opt = if consecutive_misses == 0 && !last_committed_shapes.is_empty() {
+            Some(last_committed_shapes.as_slice())
+        } else {
+            None
+        };
         let mut candidates = session.evaluate_candidates(
             sample_count,
             cur_layer,
@@ -1006,6 +1030,7 @@ fn run_single_job(
             shape_mode_i32,
             effective_gradients,
             effective_skew,
+            dirty_opt,
         )?;
         if let Some(t) = t_ev {
             prof_eval += t.elapsed();
@@ -1060,6 +1085,7 @@ fn run_single_job(
         let mut verified = evaluate_and_verify_wave(
             &session,
             exact_wave,
+            sample_count,
             limit_k,
             settings.force_opaque_shapes,
             settings.posterize_levels,
@@ -1073,6 +1099,7 @@ fn run_single_job(
             verified = evaluate_and_verify_wave(
                 &session,
                 fallback_wave,
+                sample_count,
                 limit_k,
                 settings.force_opaque_shapes,
                 settings.posterize_levels,
@@ -1094,6 +1121,7 @@ fn run_single_job(
         );
         if picked.is_empty() {
             consecutive_misses += 1;
+            last_committed_shapes.clear();
             if shape_mode_i32 == 1 || shape_mode_i32 == 10 {
                 bandit.relax_toward_prior(0.35);
                 cdf_buf = bandit.build_cdf(effective_gradients && shape_mode_i32 != 10);
@@ -1139,6 +1167,7 @@ fn run_single_job(
         }
         if picked.is_empty() {
             consecutive_misses += 1;
+            last_committed_shapes.clear();
             if shape_mode_i32 == 1 || shape_mode_i32 == 10 {
                 bandit.relax_toward_prior(0.35);
                 cdf_buf = bandit.build_cdf(effective_gradients && shape_mode_i32 != 10);
@@ -1166,6 +1195,7 @@ fn run_single_job(
             let _ = engine.ctx.finish();
             prof_rast += t.elapsed();
         }
+        last_committed_shapes = picked.clone();
         if args.importance_ratio > 0.0 && cur_layer + (picked.len() as u32) < stop_at {
             let t_eg = if has_profile { Some(Instant::now()) } else { None };
             session.update_error_grid_and_cdf(Some(&picked))?;
