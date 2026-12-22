@@ -1611,17 +1611,34 @@ impl NativeDispatcher {
                 }
             }
             "use_generated_outputs" => {
-                let out_dir = self.paths.output_dir();
-                let mut added = 0usize;
-                if let Ok(entries) = std::fs::read_dir(&out_dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("json")).unwrap_or(false)
-                            && !self.json_files.contains(&p)
-                        {
-                            self.json_files.push(p);
-                            added += 1;
+                fn collect_json_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+                    if depth == 0 {
+                        return;
+                    }
+                    if let Ok(entries) = std::fs::read_dir(dir) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                collect_json_files(&p, out, depth - 1);
+                            } else if p
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(|s| s.eq_ignore_ascii_case("json"))
+                                .unwrap_or(false)
+                            {
+                                out.push(p);
+                            }
                         }
+                    }
+                }
+                let out_dir = self.paths.output_dir();
+                let mut found: Vec<PathBuf> = Vec::new();
+                collect_json_files(&out_dir, &mut found, 3);
+                let mut added = 0usize;
+                for p in found {
+                    if !self.json_files.contains(&p) {
+                        self.json_files.push(p);
+                        added += 1;
                     }
                 }
                 let payload = self.serialized_json_files();

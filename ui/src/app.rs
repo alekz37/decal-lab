@@ -1192,6 +1192,21 @@ impl DecalLabApp {
 
     fn apply_json_files(&mut self, val: &Value, _ctx: &egui::Context) {
         if let Some(outs) = val.get("outputs").and_then(Value::as_array) {
+            for item in outs {
+                if let Some(p) = item.get("path").and_then(Value::as_str) {
+                    if !self.import_state.json_files.iter().any(|j| j.path == p) {
+                        let name = Path::new(p)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(p)
+                            .to_string();
+                        self.import_state.json_files.push(JsonEntry {
+                            path: p.to_string(),
+                            name,
+                        });
+                    }
+                }
+            }
             if let Some(last) = outs.last() {
                 if let Some(p) = last.get("path").and_then(Value::as_str) {
                     self.gen_state.last_generated_json = Some(p.to_string());
@@ -1199,6 +1214,16 @@ impl DecalLabApp {
                         self.gen_state.showing_live_preview = true;
                     }
                     self.maybe_load_gen_preview_vinyl();
+                }
+            }
+            if self.import_state.selected_json.is_none() {
+                if let Some(last) = self.import_state.json_files.last() {
+                    let p = last.path.clone();
+                    self.import_state.selected_json = Some(p.clone());
+                    self.import_state.preview_label = last.name.clone();
+                    self.import_state.preview_texture = None;
+                    self.import_state.preview_vinyl = None;
+                    self.request_json_preview(ImageSlot::ImportPreview, &p, 1280);
                 }
             }
         }
